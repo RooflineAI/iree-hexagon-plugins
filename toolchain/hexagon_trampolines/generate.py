@@ -21,9 +21,10 @@ tools = [
 # than hardcoding it, the trampoline resolves the path at execution time via
 # the unquoted glob in exec's argument, which the shell expands to the unique
 # external/<canonical>hexagon_sdk directory before invoking exec.
+# run_sdk_tool runs the Linux-only SDK binary in a container on macOS.
 TRAMPOLINE_TEMPLATE = """\
 #! /bin/sh
-exec external/*hexagon_sdk/tools/HEXAGON_Tools/19.0.04/Tools/bin/{tool} "$@"
+exec "$(dirname "$0")/run_sdk_tool" external/*hexagon_sdk/tools/HEXAGON_Tools/19.0.04/Tools/bin/{tool} "$@"
 """
 
 

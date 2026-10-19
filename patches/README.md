@@ -5,11 +5,11 @@ Submodule patches are applied to working trees by
 filename order within each folder. Keep changes here rather than committing
 inside `third-party/`.
 
-- [IREE](iree/README.md): embedded Bazel builds, Hexagon integration and
-  APIs needed by the plugin.
 - [Tracy](tracy/README.md): client bug fixes, applied to IREE's nested
   `third_party/tracy` checkout.
-- [LLVM](llvm-project/README.md): no active source patches after the upgrade.
+
+IREE and LLVM are not patched: their RooflineAI fork branches carry the
+changes as commits.
 
 hexagon-mlir is not patched here. Its changes (LLVM compatibility, conversion
 APIs reused by the plugin, and runtime/compiler fixes) are carried as commits on

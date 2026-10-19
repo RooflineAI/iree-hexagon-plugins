@@ -1,0 +1,35 @@
+#! /bin/sh
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Runs a Hexagon SDK tool, which exists only as a Linux x86_64 binary: directly
+# on Linux, and on macOS in an Apple container (amd64 under Rosetta, see
+# Containerfile). Bazel's output base and the workspace are mounted at their
+# own paths, so the action's relative paths and the sandbox's symlinks resolve
+# unchanged. One long-lived container per output base and image serves all
+# actions; stop it with `container stop <name>`. A stopped one is restarted.
+set -eu
+[ "$(uname -s)" = Darwin ] || exec "$@"
+
+container=$(command -v container || echo /opt/homebrew/bin/container)
+cwd=$(pwd -P)
+base=${cwd%%/sandbox/*}
+base=${base%%/execroot/*}
+workspace=$(dirname "$(readlink "$base/execroot/_main/MODULE.bazel")")
+# Built at fetch time by build_tools/bazel/hexagon_sdk_container.bzl.
+image=$(cat external/*hexagon_sdk_container/image)
+name=hexagon-sdk-$(basename "$base" | cut -c1-8)-${image#*:}
+
+if ! "$container" list -q | grep -qx "$name"; then
+  # Parallel actions race to start the container; serialize them.
+  lockf -t 900 "/tmp/$name.lock" sh -c '
+    "$1" list -q | grep -qx "$2" && exit 0
+    "$1" start "$2" >/dev/null 2>&1 && exit 0
+    "$1" run -d --name "$2" --arch amd64 --cpus 8 --memory 8G \
+      -v "$4:$4" -v "$5:$5" "$3" sleep infinity >/dev/null
+  ' sh "$container" "$name" "$image" "$base" "$workspace"
+fi
+exec "$container" exec -w "$cwd" "$name" "$@"

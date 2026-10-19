@@ -37,3 +37,23 @@ https://skia.googlesource.com/skia/+/c5c98fc67cc4/toolchain/linux_amd64_toolchai
 
 The generate.py script is a generator for the trampolines, which have almost
 the same contents.
+
+## macOS
+
+The SDK tools exist only as Linux x86_64 binaries. Every trampoline, and the
+`qaic` rule, calls them through `run_sdk_tool`, which execs them directly on
+Linux and on macOS runs them in an Apple container (amd64 under Rosetta):
+
+```sh
+brew install container
+container system start
+```
+
+Fetching `@hexagon_sdk_container` builds the image from `Containerfile`
+(Ubuntu 24.04 pinned by digest, plus `libatomic1`); image builds cannot run
+inside Bazel's macOS sandbox, so this happens at fetch time
+(`build_tools/bazel/hexagon_sdk_container.bzl`). The first Hexagon action then
+starts one long-lived container per Bazel output base, named
+`hexagon-sdk-<output base>-<image>`. Bazel's output base and the workspace are
+mounted at their own paths, so action paths and sandbox symlinks resolve
+unchanged. Stop it with `container stop <name>`; the next action restarts it.

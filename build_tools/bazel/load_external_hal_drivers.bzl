@@ -6,8 +6,8 @@
 
 """Workspace-specific external HAL driver configuration.
 
-Loaded by @iree//runtime/src/iree/hal/drivers:BUILD.bazel (patched in
-patches/iree/ to support this root-provided override) via "@//..." - only
+Loaded by @iree//runtime/src/iree/hal/drivers:BUILD.bazel (the IREE fork
+supports this root-provided override) via "@//..." - only
 resolvable because IREE is referenced through the "@iree" local_repository
 alias (root's own repo mapping), not the "iree_core" bzlmod module. See
 MODULE.bazel's comment on the "@iree" alias for why.

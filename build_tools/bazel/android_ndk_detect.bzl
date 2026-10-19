@@ -27,17 +27,14 @@ Typical usage in BUILD files:
     srcs = ["@android_ndk_detect//:libcxx_shared"]
 """
 
-_LIBCXX_REL_PATH = (
-    "toolchains/llvm/prebuilt/linux-x86_64/sysroot" +
-    "/usr/lib/aarch64-linux-android/libc++_shared.so"
-)
-
 def _android_ndk_detect_impl(repo_ctx):
     existing_dirs = [d for d in repo_ctx.attr.ndk_dirs if repo_ctx.path(d).exists]
     ndk_found = len(existing_dirs) > 0
     ndk_dir = existing_dirs[0] if ndk_found else "not_found"
 
-    toolchain_dir = ndk_dir + "/toolchains/llvm/prebuilt/linux-x86_64"
+    # The macOS NDK names its universal (arm64 and x86_64) binaries darwin-x86_64.
+    host = "darwin-x86_64" if repo_ctx.os.name.startswith("mac") else "linux-x86_64"
+    toolchain_dir = ndk_dir + "/toolchains/llvm/prebuilt/" + host
 
     # _android_ndk_flag defaults to True when the NDK is present and False when
     # absent.  android_ndk_available matches iff the flag is True, so select()
@@ -47,7 +44,7 @@ def _android_ndk_detect_impl(repo_ctx):
     if ndk_found:
         # Symlink libc++_shared.so from the NDK sysroot into this repo so it
         # can be exposed as a filegroup target.
-        repo_ctx.symlink(ndk_dir + "/" + _LIBCXX_REL_PATH, "libc++_shared.so")
+        repo_ctx.symlink(toolchain_dir + "/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so", "libc++_shared.so")
         libcxx_srcs = '["libc++_shared.so"]'
 
         ndk_version = ndk_dir.split("/")[-1].split(".")[0]

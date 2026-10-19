@@ -1,0 +1,7 @@
+# Linux x86_64 userland for the Hexagon SDK tools, which run_sdk_tool runs in
+# an Apple container (amd64 under Rosetta) on macOS. The base is pinned by
+# digest; the SDK's clang and linker only need libatomic on top of it.
+FROM docker.io/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*

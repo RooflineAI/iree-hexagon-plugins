@@ -24,8 +24,11 @@ build --copt=-DMLIR_USE_FALLBACK_TYPE_IDS=1
 #    deprecated, which LLVM's Unix/Process.inc still calls as a fallback.
 #  - implicit-fallthrough: vendored SPIRV-Cross has a couple of switch
 #    fallthroughs without a [[fallthrough]] annotation.
+#  - thread-safety-analysis: Apple clang flags LLVM's ORC
+#    MapperJITLinkMemoryManager.cpp, which locks and unlocks across helpers.
 build --copt=-Wno-error=deprecated-declarations
 build --copt=-Wno-error=implicit-fallthrough
+build --per_file_copt=external/.*llvm.project.*/MapperJITLinkMemoryManager[.]cpp@-Wno-error=thread-safety-analysis
 
 # Build only the local CPU runtimes and the Hexagon runtimes.
 build --@iree//runtime/src/iree/hal/drivers:enabled_drivers=local-sync,local-task,hexagon

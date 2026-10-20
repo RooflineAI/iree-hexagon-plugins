@@ -66,6 +66,18 @@ void iree_hexagon_hmx_mma_f16(const _Float16 *activation,
 // large stack allocation is used; compiler-generated spills are not included.
 void iree_hexagon_hmx_acc_read_f16(_Float16 *output);
 
+// The m_tiles x n_tiles grid of 32x32 output tiles of `lhs` (m_tiles x k_tiles
+// packed activation tiles) times `rhs` (k_tiles x n_tiles packed weight
+// tiles), each read out into `out` as iree_hexagon_hmx_acc_read_f16 does.
+// Within a grid row tiles are adjacent; the row strides count f16 elements.
+// The read-out must be set up first (iree_hexagon_hmx_acc_setup_read_f16).
+void iree_hexagon_hmx_matmul_grid_f16(_Float16 *out, const _Float16 *lhs,
+                                      const _Float16 *rhs, uint32_t m_tiles,
+                                      uint32_t n_tiles, uint32_t k_tiles,
+                                      uint32_t lhs_row_stride,
+                                      uint32_t rhs_row_stride,
+                                      uint32_t out_row_stride);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

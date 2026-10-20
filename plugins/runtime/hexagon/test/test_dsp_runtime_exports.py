@@ -49,6 +49,7 @@ SYMBOLS = [
     "iree_hexagon_hmx_unpack_acc_f16_to_f16",
     "iree_hexagon_hmx_mma_f16",
     "iree_hexagon_hmx_acc_read_f16",
+    "iree_hexagon_hmx_matmul_grid_f16",
 ]
 
 

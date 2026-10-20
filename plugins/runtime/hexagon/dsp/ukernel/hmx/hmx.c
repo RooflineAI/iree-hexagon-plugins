@@ -470,3 +470,29 @@ void iree_hexagon_hmx_acc_read_f16(_Float16 *output) {
   // clear+swap behavior after converting the HMX accumulator to FP16 memory.
   Q6_mxmem_AR_after_hf(output, HMX_CVT_RS);
 }
+
+void iree_hexagon_hmx_matmul_grid_f16(_Float16 *out, const _Float16 *lhs,
+                                      const _Float16 *rhs, uint32_t m_tiles,
+                                      uint32_t n_tiles, uint32_t k_tiles,
+                                      uint32_t lhs_row_stride,
+                                      uint32_t rhs_row_stride,
+                                      uint32_t out_row_stride) {
+  // One call for the whole grid: the per-tile sequence of
+  // iree_hexagon_hmx_acc_clear_f16, k_tiles iree_hexagon_hmx_mma_f16 and
+  // iree_hexagon_hmx_acc_read_f16, without a call per 32x32x32 multiply.
+  const uint32_t tile = HMX_TILE_BYTES / sizeof(_Float16);
+  for (uint32_t m = 0; m < m_tiles; ++m) {
+    const _Float16 *activation = lhs + m * lhs_row_stride;
+    for (uint32_t n = 0; n < n_tiles; ++n) {
+      const _Float16 *weight = rhs + n * tile;
+      Q6_mxclracc_hf();
+      for (uint32_t k = 0; k < k_tiles; ++k) {
+        Q6_activation_hf_mxmem_RR((uint32_t)(uintptr_t)(activation + k * tile),
+                                  HMX_ACT_RT);
+        Q6_weight_hf_mxmem_RR(
+            (uint32_t)(uintptr_t)(weight + k * rhs_row_stride), HMX_WEI_RT);
+      }
+      Q6_mxmem_AR_after_hf(out + m * out_row_stride + n * tile, HMX_CVT_RS);
+    }
+  }
+}

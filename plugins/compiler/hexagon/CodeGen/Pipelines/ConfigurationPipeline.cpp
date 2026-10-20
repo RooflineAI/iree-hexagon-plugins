@@ -17,6 +17,7 @@
 #include "iree/compiler/Codegen/Common/Passes.h"
 #include "iree/compiler/Utils/PassUtils.h"
 #include "mlir/Pass/PassManager.h"
+#include "mlir/Pass/PassRegistry.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 
@@ -28,6 +29,12 @@ static llvm::cl::opt<bool> clHexagonUseSoftmaxInterFusion(
     "iree-hexagon-use-decompose-softmax-fuse",
     llvm::cl::desc("Enables inter-pass fusion for the DecomposeSoftmax pass."),
     llvm::cl::init(true));
+
+static llvm::cl::opt<std::string> clHexagonExtraConfigurationPasses(
+    "iree-hexagon-extra-configuration-passes",
+    llvm::cl::desc("Textual module pass pipeline run before Hexagon lowering "
+                   "strategy selection"),
+    llvm::cl::init(""));
 
 namespace {
 
@@ -59,6 +66,12 @@ buildHexagonCodegenConfigurationPassPipeline(OpPassManager &modulePassManager) {
         .addPass(createHexagonSpecializeHmxContractionsPass);
   }
 
+  if (!clHexagonExtraConfigurationPasses.empty() &&
+      failed(parsePassPipeline(clHexagonExtraConfigurationPasses,
+                               modulePassManager))) {
+    llvm::reportFatalUsageError(
+        "invalid --iree-hexagon-extra-configuration-passes");
+  }
   modulePassManager.addPass(createHexagonSelectLoweringStrategyPass());
   LLVM_DEBUG({
     llvm::dbgs() << "Hexagon codegen configuration pass pipeline:\n";

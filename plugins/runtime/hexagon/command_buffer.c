@@ -645,12 +645,25 @@ static iree_status_t iree_hal_hexagon_command_buffer_dispatch(
   uint8_t *cmd_data =
       (uint8_t *)cmd_dispatch_entry + sizeof(*cmd_dispatch_entry);
 
+  // Immutable buffers need no cache maintenance on the DSP where the dispatch
+  // only reads them; the commands that write them (initializers, copies) keep
+  // it.
+  uint64_t immutable_bindings = 0;
+  for (iree_host_size_t idx = 0; idx < bindings.count && idx < 64; ++idx) {
+    iree_hal_buffer_t *buffer = bindings.values[idx].buffer;
+    if (buffer && iree_all_bits_set(iree_hal_buffer_allowed_usage(buffer),
+                                    IREE_HAL_BUFFER_USAGE_SHARING_IMMUTABLE)) {
+      immutable_bindings |= (uint64_t)1 << idx;
+    }
+  }
+
   // serialize dispatch command
   // The function token is the DSP function handle returned by the executable's
   // lookup_function_by_name.
   iree_status_t status_serialize = iree_hal_hexagon_cmd_dispatch_serialize_exec(
       (rpc_function_handle_t)function.value, &config, &constants, &bindings,
-      iree_hal_hexagon_buffer_get_fd_for_dsp, cmd_data, cmd_size);
+      immutable_bindings, iree_hal_hexagon_buffer_get_fd_for_dsp, cmd_data,
+      cmd_size);
   if (!iree_status_is_ok(status_serialize)) {
     iree_allocator_free(command_buffer->host_allocator, cmd_dispatch_entry);
     return status_serialize;

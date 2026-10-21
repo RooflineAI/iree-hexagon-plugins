@@ -50,6 +50,7 @@ iree_status_t iree_hal_hexagon_cmd_copy_serialize_exec(
   copy->src.offset = normalized_source_ref.offset;
   copy->src.length = normalized_source_ref.length;
   copy->src.alloc_size = src_alloc_size;
+  copy->src.flags = 0;
 
   // fill in target buffer
   int trgt_fd = -1; // stays at -1 if no buffer, means to use slot
@@ -63,6 +64,7 @@ iree_status_t iree_hal_hexagon_cmd_copy_serialize_exec(
   copy->trgt.offset = normalized_target_ref.offset;
   copy->trgt.length = normalized_target_ref.length;
   copy->trgt.alloc_size = trgt_alloc_size;
+  copy->trgt.flags = 0;
 
   return iree_ok_status();
 }

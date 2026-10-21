@@ -25,7 +25,7 @@ static iree_status_t iree_hal_hexagon_cmd_dispatch_get_constant_count(
   iree_host_size_t constant_count = constants->data_length / sizeof(uint32_t);
   if (constant_count > UINT16_MAX) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "too many constants %" PRIu64 "u for Hexagon",
+                            "too many constants %" PRIhsz " for Hexagon",
                             constant_count);
   }
   *out_constant_count = constant_count;
@@ -49,7 +49,7 @@ iree_status_t iree_hal_hexagon_cmd_dispatch_serialize_exec(
     rpc_function_handle_t function_handle,
     const iree_hal_dispatch_config_t *config,
     const iree_const_byte_span_t *constants,
-    const iree_hal_buffer_ref_list_t *bindings,
+    const iree_hal_buffer_ref_list_t *bindings, uint64_t immutable_bindings,
     iree_hal_hexagon_get_buffer_fd_t get_buffer_fd, uint8_t *cmd_data,
     iree_host_size_t cmd_size) {
 
@@ -115,6 +115,9 @@ iree_status_t iree_hal_hexagon_cmd_dispatch_serialize_exec(
     bndg->offset = normalized_binding.offset;
     bndg->length = normalized_binding.length;
     bndg->alloc_size = alloc_size;
+    bndg->flags = fd != -1 && b < 64 && ((immutable_bindings >> b) & 1)
+                      ? HEXAGON_RT_ARM_DSP_BUF_REF_FLAG_IMMUTABLE
+                      : 0;
   }
 
   return iree_ok_status();

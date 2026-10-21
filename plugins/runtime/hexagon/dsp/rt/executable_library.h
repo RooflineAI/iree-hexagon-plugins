@@ -47,9 +47,11 @@ typedef uint32_t hexagon_executable_library_version_t;
 // Hexagon versions carry 'HX' in the upper half so they can not be confused
 // with an upstream IREE version (0x0000000N).
 #define HEXAGON_EXECUTABLE_LIBRARY_VERSION_1 0x48580001u
+// Dispatch attrs gain read_only_bindings.
+#define HEXAGON_EXECUTABLE_LIBRARY_VERSION_2 0x48580002u
 
 #define HEXAGON_EXECUTABLE_LIBRARY_VERSION_LATEST                              \
-  HEXAGON_EXECUTABLE_LIBRARY_VERSION_1
+  HEXAGON_EXECUTABLE_LIBRARY_VERSION_2
 
 // A header present at the top of all versions of the library API used by the
 // runtime to ensure version compatibility.
@@ -204,18 +206,25 @@ typedef struct hexagon_executable_dispatch_attrs_t {
   // Only meaningful if `hexagon_flags` has
   // HEXAGON_DISPATCH_FLAG_RESOURCES_VALID set.
   uint64_t threads;
+  // Bit b is set when the dispatch only reads binding b; bindings past 64
+  // count as written. The runtime gives a constant that a command buffer only
+  // reads no cache maintenance.
+  uint64_t read_only_bindings;
 } hexagon_executable_dispatch_attrs_t;
 static_assert(sizeof(hexagon_executable_dispatch_attrs_t) <= 64,
               "try keeping dispatch attrs small enough to fit in a cache line");
 // The compiler's LibraryBuilder emits this layout as an LLVM struct
 // (makeDispatchAttrsType); keep both in sync.
-static_assert(sizeof(hexagon_executable_dispatch_attrs_t) == 24,
+static_assert(sizeof(hexagon_executable_dispatch_attrs_t) == 32,
               "Hexagon dispatch attrs layout changed");
 static_assert(offsetof(hexagon_executable_dispatch_attrs_t, hexagon_flags) == 0,
               "Hexagon dispatch attrs layout changed");
 static_assert(offsetof(hexagon_executable_dispatch_attrs_t, vtcm_bytes) == 8,
               "Hexagon dispatch attrs layout changed");
 static_assert(offsetof(hexagon_executable_dispatch_attrs_t, threads) == 16,
+              "Hexagon dispatch attrs layout changed");
+static_assert(offsetof(hexagon_executable_dispatch_attrs_t,
+                       read_only_bindings) == 24,
               "Hexagon dispatch attrs layout changed");
 
 // A table of exported functions arranged as a struct-of-arrays for more

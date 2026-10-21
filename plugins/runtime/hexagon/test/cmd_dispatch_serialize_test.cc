@@ -61,11 +61,13 @@ TEST(CmdDispatchSerializeTest, Serialize) {
       &constants, &bindings, &cmd_size));
   EXPECT_EQ(expected_size, cmd_size);
 
-  // Serialization.
+  // Serialization. Bindings 1 (indirect) and 3 (direct) are immutable; only
+  // the direct one is marked.
   std::vector<uint8_t> buffer(cmd_size);
   IREE_EXPECT_OK(iree_hal_hexagon_cmd_dispatch_serialize_exec(
       rpc_function_handle, &config, &constants, &bindings,
-      hexagon_test_get_buffer_fd, buffer.data(), buffer.size()));
+      /*immutable_bindings=*/0b1010, hexagon_test_get_buffer_fd, buffer.data(),
+      buffer.size()));
 
   const auto *cmd_dispatch =
       reinterpret_cast<const hexagon_rt_arm_dsp_cmd_dispatch_t *>(
@@ -104,6 +106,8 @@ TEST(CmdDispatchSerializeTest, Serialize) {
     EXPECT_EQ(binding_values[i].length, binding->length);
     EXPECT_EQ(binding->fd == -1 ? 0 : HEXAGON_TEST_ALLOC_SIZE(binding->fd),
               binding->alloc_size);
+    EXPECT_EQ(i == 3 ? HEXAGON_RT_ARM_DSP_BUF_REF_FLAG_IMMUTABLE : 0u,
+              binding->flags);
   }
 
   // Ensure we consumed exactly the serialized buffer.

@@ -301,14 +301,22 @@ def import_model(
         input_files.append(input_file)
 
     ops = decompositions if decompositions is not None else DEFAULT_DECOMPOSITIONS
-    exported_program = torch.export.export(model, args=inputs, strict=True)
+    # Sizes a model names in its `dynamic_shapes`, in torch.export's form, stay
+    # dynamic.
+    exported_program = torch.export.export(
+        model,
+        args=inputs,
+        dynamic_shapes=getattr(model, "dynamic_shapes", None),
+        strict=True,
+    )
     exported_program = exported_program.run_decompositions(
         build_decomposition_table(ops)
     )
     # aot.export takes the decomposed program from here; iree-turbine still
     # applies its own default table on top, which is where the batch-norm and
     # _to_copy decompositions a conv net needs come from.
-    exported = aot.export(exported_program)
+    # The symbols' ranges become IREE's bounds on the dynamic sizes.
+    exported = aot.export(exported_program, import_symbolic_shape_expressions=True)
 
     model_mlir = output_dir / "model.mlir"
     exported.save_mlir(model_mlir)

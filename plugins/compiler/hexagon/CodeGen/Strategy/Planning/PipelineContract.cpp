@@ -71,6 +71,12 @@ getPipelineContract(IREE::Hexagon::LoweringPipeline pipeline) {
     contract.usesConfiguredVectorSizes = true;
     contract.loopPeeling = LoopPeelingSupport::TranslationInfoControlled;
     return contract;
+  case Pipeline::LinalgExtTileAndVectorize:
+    contract.requiresUniqueRootAnchor = true;
+    contract.vectorCommonParallel = LoopTilingScope::Root;
+    contract.vectorReduction = LoopTilingScope::Root;
+    contract.usesConfiguredVectorSizes = true;
+    return contract;
   case Pipeline::Default:
     contract.vectorCommonParallel =
         LoopTilingScope::LastConfiguredOnEachSideOfRoot;

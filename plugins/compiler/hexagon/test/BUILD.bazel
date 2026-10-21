@@ -60,6 +60,7 @@ iree_lit_test_suite(
             "codegen/strategy/hexagon_plan_encoding_inner_parallel.mlir",
             "codegen/strategy/hexagon_plan_verification_last_tiling_anchor.mlir",
             "codegen/strategy/hexagon_root_tile_propagation.mlir",
+            "codegen/strategy/hexagon_strategy_attention.mlir",
             "codegen/strategy/hexagon_strategy_buffer_copy.mlir",
             "codegen/strategy/hexagon_strategy_contraction.mlir",
             "codegen/strategy/hexagon_strategy_convolution.mlir",

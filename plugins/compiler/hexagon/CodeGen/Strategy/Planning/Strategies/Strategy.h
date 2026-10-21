@@ -73,6 +73,8 @@ FailureOr<std::optional<DispatchStrategy>>
 selectUnsupportedContractionFallback(const PlanningContext &,
                                      const DispatchShape &);
 FailureOr<std::optional<DispatchStrategy>>
+selectAttentionStrategy(const PlanningContext &, const DispatchShape &);
+FailureOr<std::optional<DispatchStrategy>>
 selectGenericStrategy(const PlanningContext &, const DispatchShape &);
 FailureOr<std::optional<DispatchStrategy>>
 selectDefaultTilingInterfaceStrategy(const PlanningContext &,

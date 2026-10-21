@@ -19,6 +19,7 @@ static const StrategyCandidate candidates[] = {
     {"hmx-contraction", selectHmxStrategy},
     {"contraction", selectContractionStrategy},
     {"unsupported-contraction", selectUnsupportedContractionFallback},
+    {"attention", selectAttentionStrategy},
     {"generic", selectGenericStrategy},
     {"tiling-interface", selectDefaultTilingInterfaceStrategy},
 };

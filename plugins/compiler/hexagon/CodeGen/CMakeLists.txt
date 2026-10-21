@@ -79,6 +79,7 @@ iree_cc_library(
     "Strategy/Planning/PlanEncoding.cpp"
     "Strategy/Planning/PlanVerification.cpp"
     "Strategy/Planning/RootTilePropagation.cpp"
+    "Strategy/Planning/Strategies/AttentionStrategy.cpp"
     "Strategy/Planning/Strategies/BufferCopyStrategy.cpp"
     "Strategy/Planning/Strategies/ContractionStrategy.cpp"
     "Strategy/Planning/Strategies/ConvolutionStrategy.cpp"
@@ -100,6 +101,8 @@ iree_cc_library(
     iree::compiler::Codegen::Dialect::Codegen::IR::IREECodegenDialect
     iree::compiler::Codegen::Utils
     iree::compiler::Dialect::HAL::IR
+    iree::compiler::Dialect::LinalgExt::IR
+    iree::compiler::Dialect::LinalgExt::Utils
     iree::compiler::Dialect::Util::IR
     iree_hexagon_plugins::plugins::compiler::hexagon::CodeGen::IR::HexagonIR
     iree_hexagon_plugins::plugins::runtime::hexagon::dsp::rt::vtcm_allocation

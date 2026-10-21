@@ -31,4 +31,15 @@ iree_status_t iree_hal_hexagon_executable_create(
 rpc_executable_handle_t iree_hal_hexagon_executable_get_rpc_executable(
     iree_hal_executable_t *base_executable);
 
+// Return the DSP function handle of |function|, a token of
+// |base_executable|'s lookup_function_by_name. Must be called with a Hexagon
+// executable.
+iree_status_t iree_hal_hexagon_executable_function_handle(
+    iree_hal_executable_t *base_executable,
+    iree_hal_executable_function_t function, rpc_function_handle_t *out_handle);
+
+// Returns the process-local nonzero id naming |base_executable| in profiles.
+uint64_t
+iree_hal_hexagon_executable_profile_id(iree_hal_executable_t *base_executable);
+
 #endif // IREE_HAL_DRIVERS_HEXAGON_EXECUTABLE_H_

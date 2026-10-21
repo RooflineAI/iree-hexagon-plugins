@@ -183,23 +183,33 @@ int hexagon_dsp_executable_close(remote_handle64 rpc_handle,
   return AEE_SUCCESS;
 }
 
-int hexagon_dsp_executable_lookup_function(remote_handle64 rpc_handle,
-                                           int64 executable_handle,
-                                           const char *name,
-                                           int64 *function_handle) {
-  if (!executable_handle || !name || !function_handle) {
+int hexagon_dsp_executable_get_function(remote_handle64 rpc_handle,
+                                        int64 executable_handle, int index,
+                                        char *name, int name_len,
+                                        int64 *function_handle) {
+  if (!executable_handle || !name || name_len <= 0 || !function_handle) {
     return AEE_EBADPARM;
   }
   hexagon_dsp_executable_t *executable =
       (hexagon_dsp_executable_t *)executable_handle;
-  for (uint32_t i = 0; i < executable->function_count; ++i) {
-    hexagon_dsp_function_t *function = &executable->functions[i];
-    if (function->name && strcmp(function->name, name) == 0) {
-      *function_handle = (int64)function;
-      return AEE_SUCCESS;
-    }
+  if (index < 0) {
+    return AEE_EBADPARM;
   }
-  return AEE_ERESOURCENOTFOUND;
+  // Past the last export: FastRPC hands the host AEE_ERPC for any error a
+  // method returns, so the end is a success with no handle.
+  if ((uint32_t)index >= executable->function_count) {
+    name[0] = '\0';
+    *function_handle = 0;
+    return AEE_SUCCESS;
+  }
+  hexagon_dsp_function_t *function = &executable->functions[index];
+  size_t length = strlen(function->name);
+  if (length >= (size_t)name_len) {
+    return AEE_EBUFFERTOOSMALL;
+  }
+  memcpy(name, function->name, length + 1);
+  *function_handle = (int64)function;
+  return AEE_SUCCESS;
 }
 
 hexagon_executable_dispatch_fn_t

@@ -37,12 +37,6 @@
  *     Both of this happens in non-threaded environment.
  */
 typedef struct hexagon_rt_prof_context_s {
-// Nothing of this structure gets used if tracing is disabled, so an empty
-// structure would be fine, just standard C does not permit it, so make it
-// small.
-#if !defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
-  char dummy;
-#else
   hexagon_rt_prof_header_t *header;  /**< profiler headers passed by ARM host */
   hexagon_rt_prof_record_t *records; /**< records storage passed by ARM host */
   /** index of next record to use, out of records if equal to num_records,
@@ -50,7 +44,6 @@ typedef struct hexagon_rt_prof_context_s {
   unsigned int next_record_idx;
   /** number of dropped records due to insufficient number of records */
   unsigned int dropped_records;
-#endif
 } hexagon_rt_prof_context_t;
 
 /**

@@ -18,12 +18,14 @@
 #include "hexagon/utils.h"
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/internal/arena.h"
+#include "iree/base/internal/atomics.h"
 #include "iree/base/status.h"
 #include "iree/base/string_builder.h"
 #include "iree/base/string_view.h"
 #include "iree/base/tracing.h"
 #include "iree/hal/allocator.h"
 #include "iree/hal/channel_provider.h"
+#include "iree/hal/local/profile.h"
 #include "iree/hal/resource.h"
 #include "iree/hal/semaphore.h"
 #include "iree/hal/utils/file_registry.h"
@@ -122,6 +124,12 @@ struct iree_hal_hexagon_device_t {
   iree_hal_hexagon_tracy_lanes_t tracy_lanes;
   iree_tracing_context_t *tracy_plot_context;
 #endif
+
+  // Active HAL profiling session, or NULL.
+  iree_hal_local_profile_recorder_t *profile_recorder;
+  uint64_t next_profile_session_id;
+  // Submission id of the next profiled execution.
+  iree_atomic_int64_t next_profile_submission_id;
 
   // + trailing identifier string storage
 };
@@ -710,11 +718,17 @@ static iree_status_t iree_hal_hexagon_device_create_command_buffer(
   iree_hal_hexagon_device_t *device = iree_hal_hexagon_device_cast(base_device);
   // TODO(hexagon): pass any additional resources required to create the command
   // buffer. The implementation could pool command buffers here.
+  // A one-shot command buffer runs once, right after its recording, and some
+  // are recorded on every call: they keep profile records only in a session.
+  const bool keep_profile_records =
+      !iree_all_bits_set(mode, IREE_HAL_COMMAND_BUFFER_MODE_ONE_SHOT) ||
+      device->profile_recorder != NULL;
   return iree_hal_hexagon_command_buffer_create(
       iree_hal_device_allocator(base_device), mode, command_categories,
       queue_affinity, binding_capacity, device->host_allocator,
       device->rpc_session_handle, &device->block_pool,
-      device->options.profiler_extra_records_per_dispatch, out_command_buffer);
+      device->options.profiler_extra_records_per_dispatch, keep_profile_records,
+      out_command_buffer);
 }
 
 static iree_status_t iree_hal_hexagon_device_create_event(
@@ -980,11 +994,26 @@ static iree_status_t iree_hal_hexagon_device_queue_dispatch(
       executable, function, config, constants, bindings, flags);
 }
 
+// The one queue profiles name: the DSP runs one command buffer at a time.
+static iree_hal_local_profile_queue_scope_t
+iree_hal_hexagon_device_profile_scope(const iree_hal_hexagon_device_t *device) {
+  const uint32_t ordinal =
+      device->topology_info.topology ? device->topology_info.topology_index : 0;
+  iree_hal_local_profile_queue_scope_t scope = {
+      .physical_device_ordinal = ordinal,
+      .queue_ordinal = 0,
+      .stream_id = (uint64_t)ordinal << 32,
+  };
+  return scope;
+}
+
+// Executes |command_buffer| on the DSP; |profile_submission_id| names the
+// execution in the active profile.
 static iree_status_t iree_hal_hexagon_device_queue_execute_cmd_buf(
     iree_hal_hexagon_device_t *device,
     iree_hal_command_buffer_t *command_buffer,
     iree_hal_buffer_binding_table_t binding_table,
-    iree_hal_execute_flags_t flags) {
+    uint64_t profile_submission_id, iree_hal_execute_flags_t flags) {
   rpc_command_buffer_handle_t rpc_command_buffer_handle = 0;
   IREE_RETURN_IF_ERROR(iree_hal_hexagon_command_buffer_get_rpc_handle(
       command_buffer, &rpc_command_buffer_handle));
@@ -1020,59 +1049,71 @@ static iree_status_t iree_hal_hexagon_device_queue_execute_cmd_buf(
     return status_serialize_exec;
   }
 
+  // The DSP fills timer records when the Tracy build traces or a profile
+  // takes dispatch events.
+  iree_hal_local_profile_recorder_t *recorder = device->profile_recorder;
+  const bool record_dispatches = iree_hal_local_profile_recorder_is_enabled(
+      recorder, IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS);
 #if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
+  const bool profiled = true;
+#else
+  const bool profiled = record_dispatches;
+#endif
   uint8_t *profiler_data = NULL;
   iree_host_size_t profiler_data_size = 0;
-  iree_status_t status_profiler = iree_hal_hexagon_alloc_and_init_profiler_data(
-      command_buffer, &device->options, &profiler_data, &profiler_data_size);
-  if (!iree_status_is_ok(status_profiler)) {
-    rpcmem_free(bind_tab_data);
-    return status_profiler;
+  if (profiled) {
+    iree_status_t status_profiler =
+        iree_hal_hexagon_alloc_and_init_profiler_data(
+            command_buffer, &device->options, &profiler_data,
+            &profiler_data_size);
+    if (!iree_status_is_ok(status_profiler)) {
+      rpcmem_free(bind_tab_data);
+      return status_profiler;
+    }
   }
-#endif
 
-#if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
   IREE_TRACE_ZONE_BEGIN_NAMED(z0, "RPC call");
-  // Call RPC on DSP to execute the kernel with profiler
-  int dsp_err = hexagon_dsp_command_buffer_execute_profiler(
-      device->rpc_session_handle, rpc_command_buffer_handle, bind_tab_data,
-      bind_tab_size, profiler_data, profiler_data_size);
-  rpcmem_free(bind_tab_data);
-
-  if (dsp_err != AEE_SUCCESS) {
-    rpcmem_free(profiler_data);
-    IREE_TRACE_ZONE_END(z0);
-    return IREE_HAL_HEXAGON_MAKE_STATUS_FROM_DSP_ERR(
-        dsp_err, "could not execute command buffer on DSP");
-  }
+  const iree_time_t call_start_ns = record_dispatches ? iree_time_now() : 0;
+  // Call RPC on DSP to execute the kernel, with the profiler if asked.
+  int dsp_err =
+      profiled
+          ? hexagon_dsp_command_buffer_execute_profiler(
+                device->rpc_session_handle, rpc_command_buffer_handle,
+                bind_tab_data, bind_tab_size, profiler_data, profiler_data_size)
+          : hexagon_dsp_command_buffer_execute(device->rpc_session_handle,
+                                               rpc_command_buffer_handle,
+                                               bind_tab_data, bind_tab_size);
+  const iree_time_t call_end_ns = record_dispatches ? iree_time_now() : 0;
   IREE_TRACE_ZONE_END(z0);
-#else
-  // Call RPC on DSP to execute the kernel.
-  int dsp_err = hexagon_dsp_command_buffer_execute(
-      device->rpc_session_handle, rpc_command_buffer_handle, bind_tab_data,
-      bind_tab_size);
-
   rpcmem_free(bind_tab_data);
 
   if (dsp_err != AEE_SUCCESS) {
+    if (profiler_data) {
+      rpcmem_free(profiler_data);
+    }
     return IREE_HAL_HEXAGON_MAKE_STATUS_FROM_DSP_ERR(
         dsp_err, "could not execute command buffer on DSP");
   }
-#endif
 
+  status = iree_ok_status();
+  if (record_dispatches) {
+    status = iree_hal_hexagon_record_profiler_data(
+        recorder, iree_hal_hexagon_device_profile_scope(device),
+        profile_submission_id, command_buffer, profiler_data, call_start_ns,
+        call_end_ns);
+  }
 #if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
-  iree_status_t status_exporting = iree_hal_hexagon_export_profiler_data(
-      device->host_allocator, profiler_data, &device->tracy_lanes,
-      &device->tracy_plot_context);
-
-  rpcmem_free(profiler_data);
-
-  if (!iree_status_is_ok(status_exporting)) {
-    return status_exporting;
+  // After the recorder: the export rebases the records in place.
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_hexagon_export_profiler_data(
+        device->host_allocator, profiler_data, &device->tracy_lanes,
+        &device->tracy_plot_context);
   }
 #endif
-
-  return iree_ok_status();
+  if (profiler_data) {
+    rpcmem_free(profiler_data);
+  }
+  return status;
 }
 
 static iree_status_t iree_hal_hexagon_device_queue_execute(
@@ -1110,8 +1151,34 @@ static iree_status_t iree_hal_hexagon_device_queue_execute(
   // nothing to be executed. Just wait skip the execution part. (Still handle
   // the semaphores.)
   if (command_buffer) {
+    iree_hal_local_profile_recorder_t *recorder = device->profile_recorder;
+    iree_hal_local_profile_host_execution_event_info_t event =
+        iree_hal_local_profile_host_execution_event_info_default();
+    if (recorder) {
+      event.type = IREE_HAL_PROFILE_QUEUE_EVENT_TYPE_EXECUTE;
+      event.scope = iree_hal_hexagon_device_profile_scope(device);
+      event.submission_id = (uint64_t)iree_atomic_fetch_add(
+          &device->next_profile_submission_id, 1, iree_memory_order_relaxed);
+      event.command_buffer_id =
+          iree_hal_command_buffer_profile_id(command_buffer);
+      const iree_hal_profile_command_operation_record_t *operations = NULL;
+      iree_host_size_t operation_count = 0;
+      iree_hal_hexagon_command_buffer_profile_operations(
+          command_buffer, &operations, &operation_count);
+      event.operation_count = (uint32_t)operation_count;
+      IREE_RETURN_IF_ERROR(
+          iree_hal_hexagon_command_buffer_record_profile_metadata(
+              command_buffer, recorder, event.scope.physical_device_ordinal));
+      event.start_host_time_ns = iree_time_now();
+    }
     IREE_RETURN_IF_ERROR(iree_hal_hexagon_device_queue_execute_cmd_buf(
-        device, command_buffer, binding_table, flags));
+        device, command_buffer, binding_table, event.submission_id, flags));
+    if (recorder) {
+      event.end_host_time_ns = iree_time_now();
+      event.status_code = IREE_STATUS_OK;
+      iree_hal_local_profile_recorder_append_host_execution_event(
+          recorder, &event, /*out_event_id=*/NULL);
+    }
   }
 
   // Signal all semaphores we can signal now.
@@ -1140,33 +1207,64 @@ iree_hal_hexagon_device_queue_flush(iree_hal_device_t *base_device,
 static iree_status_t iree_hal_hexagon_device_profiling_begin(
     iree_hal_device_t *base_device,
     const iree_hal_device_profiling_options_t *options) {
-  // Currently, allocations are happening before command buffer execution, when
-  // we already know the number of dispatches and can therefore allocate the
-  // necessary size. This assumes we only have a single command buffer being
-  // executed simultaneously (this is also assumed by the PMU configuration in
-  // the DSP side).
-  // While working with synchronous command buffer execution, this
-  // is ok, but will need to be changed in the future in case we switch to
-  // multiple command buffers running asynchronously. An example of this is
-  // available in the Vulkan runtime.
-  // These functions are meant to be used with fixed size and global allocations
-  // per benchmark
+  iree_hal_hexagon_device_t *device = iree_hal_hexagon_device_cast(base_device);
+  if (device->profile_recorder) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "cannot nest Hexagon profile captures");
+  }
+  const iree_hal_device_profiling_data_families_t recorded =
+      IREE_HAL_DEVICE_PROFILING_DATA_HOST_EXECUTION_EVENTS |
+      IREE_HAL_DEVICE_PROFILING_DATA_EXECUTABLE_METADATA |
+      IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS;
+  if (!iree_all_bits_set(recorded, options->data_families)) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "Hexagon profiles record only host-execution, "
+                            "executable-metadata and dispatch-events");
+  }
 
+  const iree_hal_local_profile_queue_scope_t scope =
+      iree_hal_hexagon_device_profile_scope(device);
+  iree_hal_profile_device_record_t device_record =
+      iree_hal_profile_device_record_default();
+  device_record.physical_device_ordinal = scope.physical_device_ordinal;
+  device_record.queue_count = 1;
+  iree_hal_profile_queue_record_t queue_record =
+      iree_hal_profile_queue_record_default();
+  queue_record.physical_device_ordinal = scope.physical_device_ordinal;
+  queue_record.queue_ordinal = scope.queue_ordinal;
+  queue_record.stream_id = scope.stream_id;
+  iree_hal_local_profile_recorder_options_t recorder_options = {
+      .name = device->identifier,
+      .session_id = ++device->next_profile_session_id,
+      .device_record_count = 1,
+      .device_records = &device_record,
+      .queue_record_count = 1,
+      .queue_records = &queue_record,
+      // The DSP times the dispatches; the host appends them after a call.
+      .producer_data_families = IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS,
+  };
+  IREE_RETURN_IF_ERROR(iree_hal_local_profile_recorder_create(
+      &recorder_options, options, device->host_allocator,
+      &device->profile_recorder));
+  iree_atomic_store(&device->next_profile_submission_id, 1,
+                    iree_memory_order_relaxed);
   return iree_ok_status();
 }
 
 static iree_status_t
 iree_hal_hexagon_device_profiling_flush(iree_hal_device_t *base_device) {
-  // Read iree_hal_hexagon_device_profiling_begin.
-
-  return iree_ok_status();
+  iree_hal_hexagon_device_t *device = iree_hal_hexagon_device_cast(base_device);
+  return iree_hal_local_profile_recorder_flush(device->profile_recorder);
 }
 
 static iree_status_t
 iree_hal_hexagon_device_profiling_end(iree_hal_device_t *base_device) {
-  // Read iree_hal_hexagon_device_profiling_begin.
-
-  return iree_ok_status();
+  iree_hal_hexagon_device_t *device = iree_hal_hexagon_device_cast(base_device);
+  iree_hal_local_profile_recorder_t *recorder = device->profile_recorder;
+  device->profile_recorder = NULL;
+  iree_status_t status = iree_hal_local_profile_recorder_end(recorder);
+  iree_hal_local_profile_recorder_destroy(recorder);
+  return status;
 }
 
 static const iree_hal_device_vtable_t iree_hal_hexagon_device_vtable = {

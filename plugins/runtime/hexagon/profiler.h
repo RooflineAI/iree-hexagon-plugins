@@ -12,6 +12,7 @@
 #include "hexagon/api.h"
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
+#include "iree/hal/local/profile.h"
 
 #if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
 #include "iree/base/tracing.h"
@@ -38,10 +39,23 @@ typedef struct iree_hal_hexagon_tracy_lanes_t {
   uint32_t count;
 } iree_hal_hexagon_tracy_lanes_t;
 
+// Allocates the records the DSP fills while executing |command_buffer|.
 iree_status_t iree_hal_hexagon_alloc_and_init_profiler_data(
     iree_hal_command_buffer_t *command_buffer,
     const iree_hal_hexagon_device_options_t *device_options,
     uint8_t **profiler_data, iree_host_size_t *profiler_data_size);
+
+// Writes a dispatch event per dispatch of |command_buffer| to |recorder|, and
+// clock samples mapping the DSP's timer to host time, from the records the DSP
+// filled in |profiler_data| executing it as submission |submission_id| in a
+// call from |start_host_time_ns| to |end_host_time_ns|.
+iree_status_t iree_hal_hexagon_record_profiler_data(
+    iree_hal_local_profile_recorder_t *recorder,
+    iree_hal_local_profile_queue_scope_t scope, uint64_t submission_id,
+    iree_hal_command_buffer_t *command_buffer, const uint8_t *profiler_data,
+    iree_time_t start_host_time_ns, iree_time_t end_host_time_ns);
+
+// Turns the records into Tracy zones; rebases their timestamps in place.
 
 iree_status_t iree_hal_hexagon_export_profiler_data(
     iree_allocator_t host_allocator, uint8_t *profiler_data,

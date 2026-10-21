@@ -5,57 +5,16 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "hexagon/dsp/rt/profiler.h"
-#include "hexagon/arm_dsp/profiler.h"
-#include "qurt_atomic_ops.h"
-#include <string.h>
-
-#if !defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
-
-void profiler_context_init(hexagon_rt_prof_header_t *header,
-                           hexagon_rt_prof_record_t *records,
-                           hexagon_rt_prof_context_t *out_prof_context) {
-  (void)header;
-  (void)records;
-  (void)out_prof_context;
-}
-
-void profiler_context_deinit(hexagon_rt_prof_context_t *prof_context) {
-  (void)prof_context;
-}
-
-inline hexagon_rt_prof_record_t *
-profiler_measurement_start(hexagon_rt_prof_context_t *prof_context,
-                           uint32_t zone_type, const char *extra_info) {
-  (void)prof_context;
-  (void)zone_type;
-  (void)extra_info;
-  return NULL;
-}
-
-inline void
-profiler_measurement_finish_and_record(hexagon_rt_prof_record_t *record) {
-  (void)record;
-}
-
-hexagon_rt_prof_record_t *hexagon_runtime_profiler_zone_begin(
-    const hexagon_executable_dispatch_state_t *dispatch_state,
-    uint32_t zone_type, const char *extra_info) {
-  (void)dispatch_state;
-  (void)zone_type;
-  (void)extra_info;
-  return NULL;
-}
-
-void hexagon_runtime_profiler_zone_end(hexagon_rt_prof_record_t *record) {
-  (void)record;
-};
-
-#else
-
 #include "HAP_farf.h"
-#include "hexagon/dsp/pmu/hexagon_pmu.h"
+#include "hexagon/arm_dsp/profiler.h"
 #include "hexagon/dsp/pmu/hexagon_timer.h"
+#include "qurt_atomic_ops.h"
 #include "qurt_thread.h"
+#include <string.h>
+#if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
+// The Tracy build also reads PMU counters around each record.
+#include "hexagon/dsp/pmu/hexagon_pmu.h"
+#endif
 
 void profiler_context_init(hexagon_rt_prof_header_t *header,
                            hexagon_rt_prof_record_t *records,
@@ -134,9 +93,8 @@ profiler_context_get_fresh_record(hexagon_rt_prof_context_t *prof_context) {
 hexagon_rt_prof_record_t *
 profiler_measurement_start(hexagon_rt_prof_context_t *prof_context,
                            uint32_t zone_type, const char *extra_info) {
+  // Executions without profiling pass no context.
   if (!prof_context) {
-    FARF(RUNTIME_HIGH, "HEXAGON-RUNTIME-ERROR: Unexpected null pointer during "
-                       "profiler, ignoring profiler marker");
     return NULL;
   }
 
@@ -149,7 +107,9 @@ profiler_measurement_start(hexagon_rt_prof_context_t *prof_context,
   record->zone_type = zone_type;
   record->thread_id = (uint32_t)qurt_thread_get_id();
   record->start_timer_ticks_timestamp = read_timer();
+#if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
   hexagon_pmu_read(&record->start_pmu_registers_stamp);
+#endif
   // The null terminators are not needed since everything is initialized to 0
   // already. Keeping them anyway, in case that changes in the future
   if (extra_info) {
@@ -172,7 +132,9 @@ void profiler_measurement_finish_and_record(hexagon_rt_prof_record_t *record) {
     return;
   }
   record->stop_timer_ticks_timestamp = read_timer();
+#if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
   hexagon_pmu_read(&record->stop_pmu_registers_stamp);
+#endif
   record->record_completed = 1;
 }
 
@@ -189,5 +151,3 @@ hexagon_rt_prof_record_t *hexagon_runtime_profiler_zone_begin(
 void hexagon_runtime_profiler_zone_end(hexagon_rt_prof_record_t *record) {
   profiler_measurement_finish_and_record(record);
 }
-
-#endif

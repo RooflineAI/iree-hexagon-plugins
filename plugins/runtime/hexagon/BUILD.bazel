@@ -27,6 +27,7 @@ IREE_RUNTIME_LIBS = [
     "@iree//runtime/src/iree/base",
     "@iree//runtime/src/iree/base/internal",
     "@iree//runtime/src/iree/hal",
+    "@iree//runtime/src/iree/hal/local:profile",
     "@iree//runtime/src/iree/hal/utils:file_transfer",
     "@iree//runtime/src/iree/hal/utils:files",
     "@iree//runtime/src/iree/hal/utils:queue_emulation",

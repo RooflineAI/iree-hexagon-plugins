@@ -98,6 +98,10 @@ typedef struct hexagon_rt_prof_record_s {
   // DSP thread that started the record. Must stay 4 byte aligned and keep the
   // record size a multiple of 4 (for the PMU stamps of the following records).
   uint32_t thread_id;
+  // For KERNEL records, the index of the dispatch's command in its command
+  // buffer: dispatches may run concurrently, so records are not in command
+  // order.
+  uint32_t command_index;
 } __attribute__((packed)) hexagon_rt_prof_record_t;
 
 _Static_assert(sizeof(hexagon_rt_prof_record_t) % 4 == 0,

@@ -28,8 +28,6 @@ from typing import Any
 
 import numpy as np
 import torch
-from iree.turbine import aot
-from iree.turbine.aot import current_aot_decompositions
 from torch._decomp import get_decompositions
 from torch._export.utils import (
     _collect_all_valid_cia_ops_for_aten_namespace,
@@ -138,6 +136,10 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
         no registry entry but do have an implementation the exporter can be told
         to inline (`aten.conv2d.default`, `aten.__and__.Tensor`).
     """
+    # iree-turbine is imported where the export needs it, so that loading a
+    # model and building its inputs work without it.
+    from iree.turbine.aot import current_aot_decompositions
+
     table = dict(current_aot_decompositions())
     table.update(get_decompositions(ops))
     cia_ops = _collect_all_valid_cia_ops_for_aten_namespace()
@@ -316,6 +318,8 @@ def import_model(
     # applies its own default table on top, which is where the batch-norm and
     # _to_copy decompositions a conv net needs come from.
     # The symbols' ranges become IREE's bounds on the dynamic sizes.
+    from iree.turbine import aot
+
     exported = aot.export(exported_program, import_symbolic_shape_expressions=True)
 
     model_mlir = output_dir / "model.mlir"

@@ -150,12 +150,13 @@ void iree_hexagon_hmx_pack_f16(_Float16 *dest, const _Float16 *source,
 // with one within-vector offset bit), so a fixed sequence of these stages
 // realizes the transpose. Ported from the playground transposed HMX kernel
 // (hmx_matmul_hexkl_dma_hoisted_transposed.c), bit-verified on the simulator.
-//
-// The pairs are disjoint, so each pair is shuffled in place. The stage is
-// inlined, so `d` is a constant and the division folds away.
+// The pairs are disjoint, so the stage runs in place; unrolled, with the loads
+// and stores around it, the tile stays in vector registers instead of the
+// stack.
 static inline void
 iree_hexagon_hmx_vshuff_cross_stage(HVX_Vector v[HMX_TILE_VECTORS], uint32_t d,
                                     int32_t rt) {
+#pragma unroll
   for (uint32_t i = 0; i < HMX_TILE_VECTORS; ++i) {
     if ((i / d) % 2u == 0u) {
       HVX_VectorPair w = Q6_W_vshuff_VVR(v[i + d], v[i], rt);
@@ -182,6 +183,7 @@ static void iree_hexagon_hmx_pack_transposed_full_tile(uint8_t *dest,
                                                        uint32_t base_interleave,
                                                        uint32_t base_other) {
   HVX_Vector v[HMX_TILE_VECTORS];
+#pragma unroll
   for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p) {
     const _Float16 *o0 = source +
                          (size_t)(base_other + 2u * p) * source_stride +
@@ -200,6 +202,7 @@ static void iree_hexagon_hmx_pack_transposed_full_tile(uint8_t *dest,
   iree_hexagon_hmx_vshuff_cross_stage(v, 1u, -4);
 
   HVX_Vector *packed = (HVX_Vector *)dest;
+#pragma unroll
   for (uint32_t q = 0; q < HMX_TILE_VECTORS; ++q) {
     packed[q] = v[q];
   }

@@ -7,6 +7,7 @@
 #include "hexagon/Target/HexagonSession.h"
 
 #include "hexagon/CodeGen/Bufferization/HexagonBufferizableOpInterfaceImpl.h"
+#include "hexagon/CodeGen/Encoding/HexagonEncodingExternalModels.h"
 #include "hexagon/CodeGen/IR/HexagonDialect.h"
 #include "hexagon/CodeGen/Passes.h"
 #include "hexagon/Target/HexagonOptions.h"
@@ -45,6 +46,8 @@ struct HexagonSession
 
     // iree_hexagon bufferization external models (e.g. hmx.matmul).
     IREE::Hexagon::registerBufferizableOpInterfaceExternalModels(registry);
+    // The layout interfaces of #iree_hexagon.encoding_resolver.
+    IREE::Hexagon::registerEncodingExternalModels(registry);
 
     // Hexagon-mlir hooks
     // Reusing hexagon-mlir external models for bufferization

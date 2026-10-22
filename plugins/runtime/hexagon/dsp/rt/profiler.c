@@ -141,11 +141,14 @@ void profiler_measurement_finish_and_record(hexagon_rt_prof_record_t *record) {
 hexagon_rt_prof_record_t *hexagon_runtime_profiler_zone_begin(
     const hexagon_executable_dispatch_state_t *dispatch_state,
     uint32_t zone_type, const char *extra_info) {
-  if (!dispatch_state || !dispatch_state->prof_context) {
-    return NULL;
+#if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
+  // Only the Tracy build reads markers: elsewhere none is recorded.
+  if (dispatch_state && dispatch_state->prof_context) {
+    return profiler_measurement_start(dispatch_state->prof_context, zone_type,
+                                      extra_info);
   }
-  return profiler_measurement_start(dispatch_state->prof_context, zone_type,
-                                    extra_info);
+#endif
+  return NULL;
 }
 
 void hexagon_runtime_profiler_zone_end(hexagon_rt_prof_record_t *record) {

@@ -76,13 +76,12 @@ static iree_status_t iree_hal_hexagon_record_clock_samples(
   }
   const uint64_t ticks = execution->stop_timer_ticks_timestamp -
                          execution->start_timer_ticks_timestamp;
+  // The timer runs a little faster than nominal (19.23 MHz by a clock fit),
+  // so a long execution can come out longer than its call: fit it in.
   const iree_time_t dsp_ns =
-      (iree_time_t)((double)ticks * 1000.0 / tick_timer_freq_MHz);
+      iree_min((iree_time_t)((double)ticks * 1000.0 / tick_timer_freq_MHz),
+               end_host_time_ns - start_host_time_ns);
   const iree_time_t slack = end_host_time_ns - start_host_time_ns - dsp_ns;
-  if (slack < 0) {
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "the DSP's execution outlasted its call");
-  }
   iree_hal_profile_clock_correlation_record_t samples[2];
   for (int i = 0; i < 2; ++i) {
     samples[i] = iree_hal_profile_clock_correlation_record_default();

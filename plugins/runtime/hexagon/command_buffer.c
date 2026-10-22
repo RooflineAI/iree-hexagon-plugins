@@ -785,6 +785,9 @@ static iree_status_t iree_hal_hexagon_command_buffer_dispatch(
   // Immutable buffers need no cache maintenance on the DSP where the dispatch
   // only reads them; the commands that write them (initializers, copies) keep
   // it.
+  // shortcut: a host write through a mapping would need a DSP invalidate;
+  // constants and parameters arrive by queue copies (import_buffer is
+  // unimplemented), so revisit when import_buffer or host writes land.
   uint64_t immutable_bindings = 0;
   for (iree_host_size_t idx = 0; idx < bindings.count && idx < 64; ++idx) {
     iree_hal_buffer_t *buffer = bindings.values[idx].buffer;

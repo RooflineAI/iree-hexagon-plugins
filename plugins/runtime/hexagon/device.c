@@ -58,7 +58,10 @@ IREE_API_EXPORT void iree_hal_hexagon_device_options_initialize(
   // not be used as multiple devices may be configured within the process or the
   // hosting application may be authored in python/etc that does not use a flags
   // mechanism accessible here.
+#if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
+  // Only the Tracy build reads the markers generated code records.
   out_options->profiler_extra_records_per_dispatch = 256;
+#endif
   out_options->dsp_residency_budget_mib =
       IREE_HAL_HEXAGON_DEFAULT_DSP_RESIDENCY_BUDGET_MIB;
 }
@@ -548,6 +551,10 @@ static void iree_hal_hexagon_device_destroy(iree_hal_device_t *base_device) {
 
   iree_hal_channel_provider_release(device->channel_provider);
 
+  // Before the session closes: a caching allocator frees its pooled buffers
+  // now, which unmaps them from the DSP.
+  iree_hal_allocator_release(device->device_allocator);
+
   if (device->rpc_session_handle) {
     hexagon_dsp_close(device->rpc_session_handle);
   }
@@ -558,7 +565,6 @@ static void iree_hal_hexagon_device_destroy(iree_hal_device_t *base_device) {
 
   iree_async_proactor_pool_release(device->proactor_pool);
   iree_arena_block_pool_deinitialize(&device->block_pool);
-  iree_hal_allocator_release(device->device_allocator);
 
   iree_allocator_free(host_allocator, device);
 
@@ -1220,6 +1226,11 @@ static iree_status_t iree_hal_hexagon_device_profiling_begin(
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                             "Hexagon profiles record only host-execution, "
                             "executable-metadata and dispatch-events");
+  }
+  if (!iree_hal_profile_capture_filter_is_default(&options->capture_filter)) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "Hexagon profiles record every dispatch: no "
+                            "capture filter");
   }
 
   const iree_hal_local_profile_queue_scope_t scope =

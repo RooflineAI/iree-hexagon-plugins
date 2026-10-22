@@ -1241,8 +1241,9 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
  * @retval AEE_SUCCESS for success
  *
  * Cache maintenance is done once for the whole command buffer: all buffers
- * (binding table entries and direct buffer references) are invalidated before
- * the first command and flushed after the last one. The commands in between
+ * (binding table entries and direct buffer references) but read-only
+ * constants are invalidated before the first command and flushed after the
+ * last one. The commands in between
  * all run on the DSP and thus share the same view of the caches.
  *
  * Each file descriptor is acquired from the session's residency cache once for

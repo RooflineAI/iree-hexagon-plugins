@@ -27,6 +27,13 @@
 // CHECK: linalg.generic
 // CHECK-SAME: outs(%{{.+}} : tensor<2x1536xf16>)
 
+// So is a runtime number of rows.
+// CHECK-LABEL: util.func public @dynamic_rows
+// CHECK: linalg.pack %{{.+}} outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [32, 32]
+// CHECK-SAME: tensor<576x1536xf16> -> tensor<18x48x32x32xf16>
+// CHECK: linalg.generic
+// CHECK-SAME: outs(%{{.+}} : tensor<?x1536xf32>)
+
 // One row is left to HVX, the HMX schedules take no batch matmul, and a B
 // that isn't constant is packed by the dispatch that reads it.
 // CHECK-LABEL: util.func public @one_row
@@ -39,8 +46,7 @@
 // CHECK-NOT: linalg.pack
 // CHECK: linalg.matmul ins(%{{.+}}, %{{.+}} : tensor<128x576xf16>, tensor<576x1536xf16>)
 
-// Nor do they take a transposed A, a ragged N or K, a K over 8192 or a
-// runtime number of rows.
+// Nor do they take a transposed A, a ragged N or K, or a K over 8192.
 // CHECK-LABEL: util.func public @transposed_a
 // CHECK-NOT: linalg.pack
 // CHECK: linalg.matmul
@@ -51,9 +57,6 @@
 // CHECK-NOT: linalg.pack
 // CHECK: linalg.matmul
 // CHECK-LABEL: util.func public @deep
-// CHECK-NOT: linalg.pack
-// CHECK: linalg.matmul
-// CHECK-LABEL: util.func public @dynamic_rows
 // CHECK-NOT: linalg.pack
 // CHECK: linalg.matmul
 
@@ -91,6 +94,17 @@ module attributes {stream.affinity.default = #hal.device.affinity<@device>} {
     %fill = linalg.fill ins(%zero : f16) outs(%empty : tensor<2x1536xf16>) -> tensor<2x1536xf16>
     %mm = linalg.matmul ins(%a, %w : tensor<2x576xf16>, tensor<576x1536xf16>) outs(%fill : tensor<2x1536xf16>) -> tensor<2x1536xf16>
     util.return %mm : tensor<2x1536xf16>
+  }
+
+  util.func public @dynamic_rows(%a: tensor<?x576xf16>) -> tensor<?x1536xf32> {
+    %w = util.global.load @w2 : tensor<576x1536xf16>
+    %zero = arith.constant 0.0 : f32
+    %c0 = arith.constant 0 : index
+    %rows = tensor.dim %a, %c0 : tensor<?x576xf16>
+    %empty = tensor.empty(%rows) : tensor<?x1536xf32>
+    %fill = linalg.fill ins(%zero : f32) outs(%empty : tensor<?x1536xf32>) -> tensor<?x1536xf32>
+    %mm = linalg.matmul ins(%a, %w : tensor<?x576xf16>, tensor<576x1536xf16>) outs(%fill : tensor<?x1536xf32>) -> tensor<?x1536xf32>
+    util.return %mm : tensor<?x1536xf32>
   }
 
   util.func public @one_row(%a: tensor<1x576xf16>) -> tensor<1x1536xf16> {
@@ -154,17 +168,6 @@ module attributes {stream.affinity.default = #hal.device.affinity<@device>} {
     %fill = linalg.fill ins(%zero : f32) outs(%empty : tensor<128x64xf32>) -> tensor<128x64xf32>
     %mm = linalg.matmul ins(%a, %w : tensor<128x8224xf16>, tensor<8224x64xf16>) outs(%fill : tensor<128x64xf32>) -> tensor<128x64xf32>
     util.return %mm : tensor<128x64xf32>
-  }
-
-  util.func public @dynamic_rows(%a: tensor<?x576xf16>) -> tensor<?x1536xf32> {
-    %w = util.global.load @w2 : tensor<576x1536xf16>
-    %zero = arith.constant 0.0 : f32
-    %c0 = arith.constant 0 : index
-    %rows = tensor.dim %a, %c0 : tensor<?x576xf16>
-    %empty = tensor.empty(%rows) : tensor<?x1536xf32>
-    %fill = linalg.fill ins(%zero : f32) outs(%empty : tensor<?x1536xf32>) -> tensor<?x1536xf32>
-    %mm = linalg.matmul ins(%a, %w : tensor<?x576xf16>, tensor<576x1536xf16>) outs(%fill : tensor<?x1536xf32>) -> tensor<?x1536xf32>
-    util.return %mm : tensor<?x1536xf32>
   }
 
   util.func public @two_k(%a: tensor<64x3x512xf32>) -> tensor<64x1024xf32> {

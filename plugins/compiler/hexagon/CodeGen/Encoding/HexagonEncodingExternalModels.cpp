@@ -56,8 +56,9 @@ MaterializeEncodingInfo getHmxEncodingInfo(RankedTensorType type) {
       maps[2] != AffineMap::get(3, 0, {mDim, nDim}, context)) {
     return {};
   }
+  // A runtime M is fine: the schedules take row blocks of any size.
   int64_t m = sizes[0], n = sizes[1], k = sizes[2];
-  if (ShapedType::isDynamic(m) || m < 2 || ShapedType::isDynamic(n) ||
+  if ((!ShapedType::isDynamic(m) && m < 2) || ShapedType::isDynamic(n) ||
       n % kHmxLogicalTileSize != 0 || ShapedType::isDynamic(k) ||
       k % kHmxLogicalTileSize != 0 || k > kMaxPackedK) {
     return {};

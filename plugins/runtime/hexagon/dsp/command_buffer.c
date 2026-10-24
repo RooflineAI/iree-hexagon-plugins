@@ -564,8 +564,11 @@ typedef struct hexa_cmd_buf_task_s {
   /// index of the dispatch's command in the command buffer, for profiling
   uint32_t command_index;
   /// allocation holding the arrays the dispatch state points to (constants,
-  /// binding pointers and lengths), freed when finished
+  /// binding pointers and lengths): the slot's dispatches share it, grown to
+  /// the largest, and it is freed with the slots. An allocation per dispatch
+  /// cost about 1 us each.
   uint8_t *dispatch_arrays;
+  size_t dispatch_arrays_size;
   /// completion notification of the master
   hexa_cmd_buf_done_t *done_notify;
   /// set by the worker once the dispatch has been executed, guarded by
@@ -647,11 +650,10 @@ static int hexa_cmd_buf_prepare_dispatch(
   const hexagon_executable_environment_t *environment =
       hexagon_dsp_function_get_environment(function);
 
-  // Allocate buffer for nested arrays in dispatch state.
+  // Place the nested arrays of the dispatch state in the slot's buffer.
   // The dispatch state contains some pointers, which are arrays semantically.
-  // These pointers need to point to actual arrays, which are allocated here.
-  // To reduce the number of HAL_malloc calls, the arrays are allocated in the
-  // same buffer and the start addresses are computed based on their size.
+  // The arrays share the buffer and the start addresses are computed based on
+  // their size.
   size_t constants_offset = 0;
   size_t constants_size = cmd_dispatch->constant_count * sizeof(uint32_t);
   size_t binding_ptrs_offset =
@@ -660,15 +662,22 @@ static int hexa_cmd_buf_prepare_dispatch(
   size_t binding_lengths_offset = HEXAGON_ALIGN_SIZE_FOR_TYPE(
       binding_ptrs_offset + binding_ptrs_size, size_t);
   size_t binding_lengths_size = num_buf_refs * sizeof(size_t);
-  uint8_t *dispatch_arrays = NULL;
-  int err = HAP_malloc(binding_lengths_offset + binding_lengths_size,
-                       (void **)&dispatch_arrays);
-  if (err != AEE_SUCCESS) {
-    return err;
+  size_t arrays_size = binding_lengths_offset + binding_lengths_size;
+  int err = AEE_SUCCESS;
+  if (arrays_size > task->dispatch_arrays_size) {
+    HAP_free(task->dispatch_arrays);
+    task->dispatch_arrays = NULL;
+    task->dispatch_arrays_size = 0;
+    err = HAP_malloc(arrays_size, (void **)&task->dispatch_arrays);
+    if (err != AEE_SUCCESS) {
+      return err;
+    }
+    if (!task->dispatch_arrays) {
+      return AEE_ENOMEMORY;
+    }
+    task->dispatch_arrays_size = arrays_size;
   }
-  if (!dispatch_arrays) {
-    return AEE_ENOMEMORY;
-  }
+  uint8_t *dispatch_arrays = task->dispatch_arrays;
   uint32_t *constants = (uint32_t *)(dispatch_arrays + constants_offset);
   void **binding_ptrs = (void **)(dispatch_arrays + binding_ptrs_offset);
   size_t *binding_lengths =
@@ -694,7 +703,6 @@ static int hexa_cmd_buf_prepare_dispatch(
   task->dispatch_func = dispatch_func;
   task->environment = environment;
   task->func_name = NULL;
-  task->dispatch_arrays = dispatch_arrays;
 
   // Obtain constants from serialized data
   for (uint16_t c = 0; c < cmd_dispatch->constant_count; ++c) {
@@ -710,7 +718,6 @@ static int hexa_cmd_buf_prepare_dispatch(
     hexa_cmd_buf_res_buf_t res_buf = {};
     err = hexa_cmd_buf_resolve(buf_ref, bufs, &res_buf);
     if (err != AEE_SUCCESS) {
-      HAP_free(dispatch_arrays);
       return err;
     }
     binding_ptrs[idx_buf_ref] = (void *)(res_buf.dsp_vaddr + res_buf.offset);
@@ -819,7 +826,6 @@ static void hexa_cmd_buf_finish_dispatch(hexa_cmd_buf_sched_t *sched,
   }
   sched->vtcm_in_use -= task->vtcm_partition.size;
   hexagon_rt_release_vtcm_partition(&task->vtcm_partition);
-  HAP_free(task->dispatch_arrays);
   task->in_flight = false;
 }
 
@@ -1058,14 +1064,28 @@ static int hexa_cmd_buf_exec_fill(const uint8_t **cmd_buf_data,
   }
 
   // fill buffer with pattern (cache maintenance is done for whole command
-  // buffer)
-  uint8_t p = 0;
-  for (uint64_t i = 0; i < cmd_fill->trgt.length; ++i) {
-    dest.dsp_vaddr[dest.offset + i] = cmd_fill->pattern[p];
-    ++p;
-    if (p >= cmd_fill->pattern_length) {
-      p = 0;
-    }
+  // buffer), eight bytes a store: a byte at a time took about 10 ns a byte.
+  // A pattern of 1, 2 or 4 bytes, as IREE's, repeats within each word.
+  const uint8_t *pattern = cmd_fill->pattern;
+  const uint8_t pattern_length = cmd_fill->pattern_length;
+  if (pattern_length != 1 && pattern_length != 2 && pattern_length != 4) {
+    return AEE_EBADITEM;
+  }
+  uint8_t *bytes = dest.dsp_vaddr + dest.offset;
+  const uint64_t length = cmd_fill->trgt.length;
+  uint64_t i = 0;
+  for (; i < length && ((uintptr_t)(bytes + i) & 7) != 0; ++i) {
+    bytes[i] = pattern[i % pattern_length];
+  }
+  uint64_t word = 0;
+  for (int b = 0; b < 8; ++b) {
+    word |= (uint64_t)pattern[(i + b) % pattern_length] << (8 * b);
+  }
+  for (; i + 8 <= length; i += 8) {
+    *(uint64_t *)(bytes + i) = word;
+  }
+  for (; i < length; ++i) {
+    bytes[i] = pattern[i % pattern_length];
   }
   return AEE_SUCCESS;
 }
@@ -1228,6 +1248,9 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
 
   qurt_cond_destroy(&sched.done_notify.cond);
   qurt_mutex_destroy(&sched.done_notify.mutex);
+  for (uint32_t idx = 0; idx < max_concurrent; ++idx) {
+    HAP_free(sched.tasks[idx].dispatch_arrays);
+  }
   HAP_free(tasks_allocation);
   return err;
 }

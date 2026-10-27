@@ -53,6 +53,8 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert("iree_hexagon_hmx_mma_f16");
     set.insert("iree_hexagon_hmx_acc_read_f16");
     set.insert("iree_hexagon_hmx_matmul_grid_f16");
+    set.insert("iree_hexagon_hmx_matmul_pairs_grid_f16");
+    set.insert("iree_hexagon_hmx_pack_strided_f16");
     return set;
   }();
   return names;

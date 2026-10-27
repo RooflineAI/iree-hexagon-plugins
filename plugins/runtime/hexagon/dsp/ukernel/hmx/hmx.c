@@ -57,17 +57,79 @@ static inline uint32_t iree_hexagon_hmx_tile_extent(uint32_t actual,
   return rem < HMX_TILE ? rem : HMX_TILE;
 }
 
-// Boundary/ragged tile of iree_hexagon_hmx_pack_rm_tile_to_hmx_layout: gather
-// the valid sub-region into a zeroed 32x32 scratch (scalar,
-// alignment-agnostic), then shuffle the padded scratch. Not inlined, so that
-// the 2 KiB scratch is only on the stack while a ragged tile is packed, and not
-// below the full-tile path, which runs within the deep call chain of a
-// dispatch.
-static __attribute__((noinline)) void
-iree_hexagon_hmx_pack_rm_ragged_tile(HVX_Vector *packed, const _Float16 *source,
-                                     uint32_t source_stride, uint32_t base_row,
-                                     uint32_t base_col, uint32_t valid_rows,
-                                     uint32_t valid_cols) {
+// Whether rows `stride` elements apart, the first at `first`, all start at a
+// multiple of `bytes`, as HVX's aligned loads and stores of them need: rows
+// whole 32-element vectors apart, the first aligned. A convolution's tap view
+// of its filter may start between such addresses.
+static inline int iree_hexagon_hmx_rows_aligned(const void *first,
+                                                uint32_t stride,
+                                                uint32_t bytes) {
+  return (stride % HMX_TILE) == 0u && ((uintptr_t)first % bytes) == 0u;
+}
+
+// The lanes of a vector of two 32-wide f16 rows, its halves, that hold one of
+// a tile's first `valid_cols` columns, 1 to 32.
+static inline HVX_VectorPred
+iree_hexagon_hmx_valid_halves(uint32_t valid_cols) {
+  uint32_t bytes = valid_cols * sizeof(_Float16);
+  return Q6_Q_or_QQ(
+      Q6_Q_vsetq2_R(bytes),
+      Q6_Q_and_QQn(Q6_Q_vsetq2_R(64u + bytes), Q6_Q_vsetq2_R(64u)));
+}
+
+// Packs a tile of vector-aligned rows (stride a multiple of the 32-element
+// vector), the rows past `valid_rows` zero, as a convolution's output row of
+// 25 pixels takes a tile of 32, and the columns past `valid_cols` too: they
+// lie within the rows' stride, as an attention's 52 queries in rows of 64.
+// Inlined, so that a full tile's constant 32 columns fold the mask away.
+static inline __attribute__((always_inline)) void
+iree_hexagon_hmx_pack_aligned_rows(HVX_Vector *packed, const _Float16 *source,
+                                   uint32_t source_stride, uint32_t base_row,
+                                   uint32_t base_col, uint32_t valid_rows,
+                                   uint32_t valid_cols) {
+  const hmx_half_vector_t zero = {0};
+  HVX_VectorPred columns = iree_hexagon_hmx_valid_halves(valid_cols);
+  for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
+    uint32_t row = 2u * row_pair;
+    const _Float16 *row0 = source + (base_row + row) * source_stride + base_col;
+    const _Float16 *row1 = row0 + source_stride;
+    hmx_vector_halves_t combined;
+    combined.halves[0] =
+        row < valid_rows ? *(const hmx_half_vector_t *)row0 : zero;
+    combined.halves[1] =
+        row + 1u < valid_rows ? *(const hmx_half_vector_t *)row1 : zero;
+    if (valid_cols < HMX_TILE) {
+      combined.vector = Q6_V_vmux_QVV(columns, combined.vector, Q6_V_vzero());
+    }
+    packed[row_pair] = Q6_Vh_vshuff_Vh(combined.vector);
+  }
+}
+
+// Rearrange one row-major f16 tile at (base_row, base_col) into the HMX
+// tile-major layout. `valid_rows`/`valid_cols` (<=32) bound the region present
+// in the source; the remainder of the 32x32 tile is zero-filled so the HMX
+// unit (which has no masking) sees zeros in the padding.
+static void iree_hexagon_hmx_pack_rm_tile_to_hmx_layout(
+    uint8_t *dest, const _Float16 *source, uint32_t source_stride,
+    uint32_t base_row, uint32_t base_col, uint32_t valid_rows,
+    uint32_t valid_cols) {
+  HVX_Vector *packed = (HVX_Vector *)dest;
+  // Fast path: vector-aligned rows. Others (e.g. K not a multiple of 32) fall
+  // back to the scalar-gather path below.
+  if (iree_hexagon_hmx_rows_aligned(source, source_stride, 64u)) {
+    if (valid_cols >= HMX_TILE) {
+      iree_hexagon_hmx_pack_aligned_rows(packed, source, source_stride,
+                                         base_row, base_col, valid_rows,
+                                         HMX_TILE);
+    } else {
+      iree_hexagon_hmx_pack_aligned_rows(packed, source, source_stride,
+                                         base_row, base_col, valid_rows,
+                                         valid_cols);
+    }
+    return;
+  }
+  // Boundary/ragged tile: gather the valid sub-region into a zeroed 32x32
+  // scratch (scalar, alignment-agnostic), then shuffle the padded scratch.
   _Float16 scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
   memset(scratch, 0, sizeof(scratch));
   for (uint32_t r = 0; r < valid_rows; ++r) {
@@ -85,35 +147,6 @@ iree_hexagon_hmx_pack_rm_ragged_tile(HVX_Vector *packed, const _Float16 *source,
         *(const hmx_half_vector_t *)(scratch + (2u * row_pair + 1u) * HMX_TILE);
     packed[row_pair] = Q6_Vh_vshuff_Vh(combined.vector);
   }
-}
-
-// Rearrange one row-major f16 tile at (base_row, base_col) into the HMX
-// tile-major layout. `valid_rows`/`valid_cols` (<=32) bound the region present
-// in the source; the remainder of the 32x32 tile is zero-filled so the HMX
-// unit (which has no masking) sees zeros in the padding.
-static void iree_hexagon_hmx_pack_rm_tile_to_hmx_layout(
-    uint8_t *dest, const _Float16 *source, uint32_t source_stride,
-    uint32_t base_row, uint32_t base_col, uint32_t valid_rows,
-    uint32_t valid_cols) {
-  HVX_Vector *packed = (HVX_Vector *)dest;
-  // Fast path: a full tile whose source rows are vector-aligned (stride is a
-  // multiple of the 32-element vector). Ragged strides (e.g. K not a multiple
-  // of 32) fall back to the scalar-gather path.
-  if (valid_rows >= HMX_TILE && valid_cols >= HMX_TILE &&
-      (source_stride % HMX_TILE) == 0u) {
-    for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
-      const _Float16 *row0 =
-          source + (base_row + 2u * row_pair) * source_stride + base_col;
-      const _Float16 *row1 = row0 + source_stride;
-      hmx_vector_halves_t combined;
-      combined.halves[0] = *(const hmx_half_vector_t *)row0;
-      combined.halves[1] = *(const hmx_half_vector_t *)row1;
-      packed[row_pair] = Q6_Vh_vshuff_Vh(combined.vector);
-    }
-    return;
-  }
-  iree_hexagon_hmx_pack_rm_ragged_tile(packed, source, source_stride, base_row,
-                                       base_col, valid_rows, valid_cols);
 }
 
 // Pack a (possibly ragged) row-major matrix of `actual_rows` x `actual_cols`
@@ -166,7 +199,7 @@ iree_hexagon_hmx_vshuff_cross_stage(HVX_Vector v[HMX_TILE_VECTORS], uint32_t d,
   }
 }
 
-// Fast path: pack one full HMX tile from a TRANSPOSED row-major source.
+// Fast path: pack one HMX tile from a TRANSPOSED row-major source.
 // `source` is stored [other][interleave] row-major with stride `source_stride`
 // (elements) between other-rows, so the value logically at tile[i][o] (i =
 // interleave axis, e.g. k for the weight; o = other axis, e.g. n) lives at
@@ -175,13 +208,19 @@ iree_hexagon_hmx_vshuff_cross_stage(HVX_Vector v[HMX_TILE_VECTORS], uint32_t d,
 // vshuffh packer, i.e. dst[(i/2)*64 + 2*o + (i&1)] = tile[i][o]. The tile
 // window is loaded two other-rows per vector (the 32 lanes index the interleave
 // axis), then a 5-stage vshuff ladder performs the 32x32 transpose AND the HMX
-// row-pair interleave in one pass. Requires a full, vector-aligned tile (see
-// the gate in the driver).
-static void iree_hexagon_hmx_pack_transposed_full_tile(uint8_t *dest,
-                                                       const _Float16 *source,
-                                                       uint32_t source_stride,
-                                                       uint32_t base_interleave,
-                                                       uint32_t base_other) {
+// row-pair interleave in one pass. Requires vector-aligned rows (see the gate
+// in the driver); other-rows past `valid_other` and interleave lanes past
+// `valid_interleave`, within the rows' stride, are zero. Inlined, so that a
+// full tile's constant extents fold the checks away.
+static inline __attribute__((always_inline)) void
+iree_hexagon_hmx_pack_transposed_tile(uint8_t *dest, const _Float16 *source,
+                                      uint32_t source_stride,
+                                      uint32_t base_interleave,
+                                      uint32_t base_other,
+                                      uint32_t valid_interleave,
+                                      uint32_t valid_other) {
+  const hmx_half_vector_t zero = {0};
+  HVX_VectorPred columns = iree_hexagon_hmx_valid_halves(valid_interleave);
   HVX_Vector v[HMX_TILE_VECTORS];
 #pragma unroll
   for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p) {
@@ -190,9 +229,13 @@ static void iree_hexagon_hmx_pack_transposed_full_tile(uint8_t *dest,
                          base_interleave;
     const _Float16 *o1 = o0 + source_stride;
     hmx_vector_halves_t combined;
-    combined.halves[0] = *(const hmx_half_vector_t *)o0;
-    combined.halves[1] = *(const hmx_half_vector_t *)o1;
-    v[p] = combined.vector;
+    combined.halves[0] =
+        2u * p < valid_other ? *(const hmx_half_vector_t *)o0 : zero;
+    combined.halves[1] =
+        2u * p + 1u < valid_other ? *(const hmx_half_vector_t *)o1 : zero;
+    v[p] = valid_interleave < HMX_TILE
+               ? Q6_V_vmux_QVV(columns, combined.vector, Q6_V_vzero())
+               : combined.vector;
   }
 
   iree_hexagon_hmx_vshuff_cross_stage(v, 1u, -4);
@@ -208,44 +251,16 @@ static void iree_hexagon_hmx_pack_transposed_full_tile(uint8_t *dest,
   }
 }
 
-// Boundary/ragged tile of a TRANSPOSED pack: gather the valid transposed
-// sub-region into a zeroed interleave-major scratch (scratch[i][o] =
-// source[base_o+o][base_i+i]), which is exactly the standard operand tile
-// layout, then shuffle it. Not inlined, so that its 2 KiB scratch is only on
-// the stack while a ragged tile is packed (see
-// iree_hexagon_hmx_pack_rm_ragged_tile).
-static __attribute__((noinline)) void
-iree_hexagon_hmx_pack_transposed_ragged_tile(
-    HVX_Vector *packed, const _Float16 *source, uint32_t source_stride,
-    uint32_t base_i, uint32_t base_o, uint32_t valid_i, uint32_t valid_o) {
-  _Float16 scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
-  memset(scratch, 0, sizeof(scratch));
-  for (uint32_t o = 0; o < valid_o; ++o) {
-    const _Float16 *src_row =
-        source + (size_t)(base_o + o) * source_stride + base_i;
-    for (uint32_t i = 0; i < valid_i; ++i) {
-      scratch[i * HMX_TILE + o] = src_row[i];
-    }
-  }
-  for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
-    hmx_vector_halves_t combined;
-    combined.halves[0] =
-        *(const hmx_half_vector_t *)(scratch + (2u * row_pair) * HMX_TILE);
-    combined.halves[1] =
-        *(const hmx_half_vector_t *)(scratch + (2u * row_pair + 1u) * HMX_TILE);
-    packed[row_pair] = Q6_Vh_vshuff_Vh(combined.vector);
-  }
-}
-
 // Pack a (possibly ragged) TRANSPOSED row-major matrix into an
 // `interleave_tiles` x `other_tiles` grid of HMX tiles. `source` is stored
 // [actual_other][actual_interleave] (e.g. a weight B^T laid out [n][k]); the
 // produced grid is byte-identical to packing the non-transposed
 // [actual_interleave][actual_other] matrix, so the mm loop reads it exactly
-// like a standard operand pack. Mirrors iree_hexagon_hmx_pack_f16: full aligned
-// tiles take the vshuff-ladder fast path, boundary tiles gather the valid
-// transposed sub-region into a zeroed 32x32 scratch (already interleave-major)
-// and reuse the standard row-pair vshuffh, and fully-padding tiles are zeroed.
+// like a standard operand pack. Mirrors iree_hexagon_hmx_pack_f16: tiles of
+// aligned rows take the vshuff-ladder fast path, their padding zero; others
+// gather the valid transposed sub-region into a zeroed 32x32 scratch (already
+// interleave-major) and reuse the standard row-pair vshuffh, and fully-padding
+// tiles are zeroed.
 void iree_hexagon_hmx_pack_transposed_f16(
     _Float16 *dest, const _Float16 *source, uint32_t source_stride,
     uint32_t actual_interleave, uint32_t actual_other,
@@ -263,27 +278,168 @@ void iree_hexagon_hmx_pack_transposed_f16(
       }
       uint32_t base_i = i_tile * HMX_TILE;
       uint32_t base_o = o_tile * HMX_TILE;
-      // Fast path: a full tile whose transposed source rows are vector-aligned.
-      if (valid_i >= HMX_TILE && valid_o >= HMX_TILE &&
-          (source_stride % HMX_TILE) == 0u) {
-        iree_hexagon_hmx_pack_transposed_full_tile(tile, source, source_stride,
-                                                   base_i, base_o);
+      // Fast path: a tile whose transposed source rows are vector-aligned.
+      if (iree_hexagon_hmx_rows_aligned(source, source_stride, 64u)) {
+        if (valid_i >= HMX_TILE && valid_o >= HMX_TILE) {
+          iree_hexagon_hmx_pack_transposed_tile(
+              tile, source, source_stride, base_i, base_o, HMX_TILE, HMX_TILE);
+        } else {
+          iree_hexagon_hmx_pack_transposed_tile(
+              tile, source, source_stride, base_i, base_o, valid_i, valid_o);
+        }
         continue;
       }
-      iree_hexagon_hmx_pack_transposed_ragged_tile((HVX_Vector *)tile, source,
-                                                   source_stride, base_i,
-                                                   base_o, valid_i, valid_o);
+      // Unaligned rows: gather the valid transposed sub-region into a
+      // zeroed interleave-major scratch (scratch[i][o] =
+      // source[base_o+o][base_i+i]), which is exactly the standard operand tile
+      // layout, then shuffle it.
+      _Float16 scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
+      memset(scratch, 0, sizeof(scratch));
+      for (uint32_t o = 0; o < valid_o; ++o) {
+        const _Float16 *src_row =
+            source + (size_t)(base_o + o) * source_stride + base_i;
+        for (uint32_t i = 0; i < valid_i; ++i) {
+          scratch[i * HMX_TILE + o] = src_row[i];
+        }
+      }
+      HVX_Vector *packed = (HVX_Vector *)tile;
+      for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
+        hmx_vector_halves_t combined;
+        combined.halves[0] =
+            *(const hmx_half_vector_t *)(scratch + (2u * row_pair) * HMX_TILE);
+        combined.halves[1] =
+            *(const hmx_half_vector_t *)(scratch +
+                                         (2u * row_pair + 1u) * HMX_TILE);
+        packed[row_pair] = Q6_Vh_vshuff_Vh(combined.vector);
+      }
     }
   }
 }
 
-// Boundary/ragged tile of iree_hexagon_hmx_unpack_acc_tile: convert to a
-// scratch, then add only the valid region. Not inlined, so that its 4 KiB
-// scratch is only on the stack while a ragged tile is unpacked (see
-// iree_hexagon_hmx_pack_rm_ragged_tile).
-static __attribute__((noinline)) void iree_hexagon_hmx_unpack_acc_ragged_tile(
-    float *dest, const HVX_Vector *src, uint32_t dest_stride,
-    uint32_t valid_rows, uint32_t valid_cols) {
+// A gather's region may not cross a 4 MB boundary of VTCM. Measured on a
+// OnePlus 13 (v79), whose 8 MB the system reports as one page: a gather
+// across its 4 MB mark faults, across 256 KB, 1, 2 or 6 MB it doesn't.
+#define HMX_GATHER_REGION_BYTES (4u << 20)
+
+void iree_hexagon_hmx_pack_strided_f16(_Float16 *dest, const _Float16 *source,
+                                       uint32_t row_stride, uint32_t col_stride,
+                                       uint32_t actual_rows,
+                                       uint32_t actual_cols, uint32_t row_tiles,
+                                       uint32_t col_tiles) {
+  // A full tile goes a vector a row pair, each gathered from the tile's span:
+  // lane 2c + p of pair i is row 2i + p of column c. The low vector of the
+  // offsets gives the even lanes, the high one the odd.
+  int32_t column_offsets[HMX_TILE] __attribute__((aligned(128)));
+  for (uint32_t c = 0; c < HMX_TILE; ++c) {
+    column_offsets[c] = (int32_t)(c * col_stride * sizeof(_Float16));
+  }
+  HVX_Vector column = *(const HVX_Vector *)column_offsets;
+  HVX_VectorPair first_pair = Q6_W_vcombine_VV(
+      Q6_Vw_vadd_VwVw(column,
+                      Q6_V_vsplat_R((int32_t)(row_stride * sizeof(_Float16)))),
+      column);
+  HVX_Vector pair_step =
+      Q6_V_vsplat_R((int32_t)(2u * row_stride * sizeof(_Float16)));
+  uint32_t span =
+      ((HMX_TILE - 1u) * (row_stride + col_stride) + 1u) * sizeof(_Float16);
+
+  uint8_t *packed_tiles = (uint8_t *)dest;
+  const HVX_Vector *last_gathered = NULL;
+  for (uint32_t row_tile = 0; row_tile < row_tiles; ++row_tile) {
+    uint32_t valid_rows = iree_hexagon_hmx_tile_extent(actual_rows, row_tile);
+    for (uint32_t col_tile = 0; col_tile < col_tiles; ++col_tile) {
+      uint32_t valid_cols = iree_hexagon_hmx_tile_extent(actual_cols, col_tile);
+      uint8_t *tile =
+          packed_tiles + (row_tile * col_tiles + col_tile) * HMX_TILE_BYTES;
+      const _Float16 *base = source + (size_t)row_tile * HMX_TILE * row_stride +
+                             (size_t)col_tile * HMX_TILE * col_stride;
+      uintptr_t first = (uintptr_t)base, last = first + span - 1u;
+      if (valid_rows < HMX_TILE || valid_cols < HMX_TILE ||
+          (first ^ last) >= HMX_GATHER_REGION_BYTES) {
+        // A ragged tile, or one across a 4 MB boundary, element by element,
+        // its padding zero.
+        _Float16 *out = (_Float16 *)tile;
+        memset(tile, 0, HMX_TILE_BYTES);
+        for (uint32_t r = 0; r < valid_rows; ++r) {
+          for (uint32_t c = 0; c < valid_cols; ++c) {
+            out[(r / 2u) * 2u * HMX_TILE + 2u * c + r % 2u] =
+                base[(size_t)r * row_stride + (size_t)c * col_stride];
+          }
+        }
+        continue;
+      }
+      HVX_VectorPair offsets = first_pair;
+      HVX_Vector *packed = (HVX_Vector *)tile;
+      for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
+        Q6_vgather_ARMWw(&packed[row_pair], (uint32_t)(uintptr_t)base,
+                         span - 1u, offsets);
+        offsets =
+            Q6_W_vcombine_VV(Q6_Vw_vadd_VwVw(Q6_V_hi_W(offsets), pair_step),
+                             Q6_Vw_vadd_VwVw(Q6_V_lo_W(offsets), pair_step));
+      }
+      last_gathered = &packed[HMX_TILE / 2u - 1u];
+    }
+  }
+  // A load from the last gathered vector waits for the gathers to land; the
+  // last tile may have gone element by element.
+  if (last_gathered) {
+    volatile HVX_Vector last = *last_gathered;
+    (void)last;
+  }
+}
+
+// Adds f32 `values` into a vector-aligned destination row; with fewer than 32
+// `valid_cols`, stores only those columns' bytes, the rest of the row's stride
+// untouched.
+static inline __attribute__((always_inline)) void
+iree_hexagon_hmx_add_row(HVX_Vector *row, HVX_Vector values,
+                         HVX_VectorPred columns, uint32_t valid_cols) {
+  HVX_Vector sum = Q6_Vsf_vadd_VsfVsf(*row, values);
+  if (valid_cols < HMX_TILE) {
+    Q6_vmem_QRIV(columns, row, sum);
+  } else {
+    *row = sum;
+  }
+}
+
+// Adds a tile's rows, converted to f32, into vector-aligned destination rows
+// (stride a multiple of 32), up to `valid_rows`. Inlined, so that a full
+// tile's constant 32 columns fold the masked stores away.
+static inline __attribute__((always_inline)) void
+iree_hexagon_hmx_unpack_aligned_rows(float *dest, const HVX_Vector *src,
+                                     uint32_t dest_stride, uint32_t valid_rows,
+                                     uint32_t valid_cols) {
+  HVX_VectorPred columns = Q6_Q_vsetq2_R(valid_cols * sizeof(float));
+  for (uint32_t row = 0; row < valid_rows; row += 2u) {
+    HVX_VectorPair rows_f32 = Q6_Wsf_vcvt_Vhf(src[row / 2u]);
+    float *row0 = dest + row * dest_stride;
+    iree_hexagon_hmx_add_row((HVX_Vector *)row0, Q6_V_lo_W(rows_f32), columns,
+                             valid_cols);
+    if (row + 1u < valid_rows) {
+      iree_hexagon_hmx_add_row((HVX_Vector *)(row0 + dest_stride),
+                               Q6_V_hi_W(rows_f32), columns, valid_cols);
+    }
+  }
+}
+
+// Convert one HMX accumulator-read tile to f32 and add its valid `valid_rows` x
+// `valid_cols` sub-region into the (possibly strided) row-major destination.
+static void iree_hexagon_hmx_unpack_acc_tile(float *dest, const HVX_Vector *src,
+                                             uint32_t dest_stride,
+                                             uint32_t valid_rows,
+                                             uint32_t valid_cols) {
+  // Fast path: vector-aligned destination rows.
+  if (iree_hexagon_hmx_rows_aligned(dest, dest_stride, 128u)) {
+    if (valid_cols >= HMX_TILE) {
+      iree_hexagon_hmx_unpack_aligned_rows(dest, src, dest_stride, valid_rows,
+                                           HMX_TILE);
+    } else {
+      iree_hexagon_hmx_unpack_aligned_rows(dest, src, dest_stride, valid_rows,
+                                           valid_cols);
+    }
+    return;
+  }
+  // Unaligned rows: convert to a scratch, then add only the valid region.
   float scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
   for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
     HVX_VectorPair rows_f32 = Q6_Wsf_vcvt_Vhf(src[row_pair]);
@@ -298,30 +454,6 @@ static __attribute__((noinline)) void iree_hexagon_hmx_unpack_acc_ragged_tile(
       drow[c] += srow[c];
     }
   }
-}
-
-// Convert one HMX accumulator-read tile to f32 and add its valid `valid_rows` x
-// `valid_cols` sub-region into the (possibly strided) row-major destination.
-static void iree_hexagon_hmx_unpack_acc_tile(float *dest, const HVX_Vector *src,
-                                             uint32_t dest_stride,
-                                             uint32_t valid_rows,
-                                             uint32_t valid_cols) {
-  // Fast path: a full tile whose destination rows are vector-aligned.
-  if (valid_rows >= HMX_TILE && valid_cols >= HMX_TILE &&
-      (dest_stride % HMX_TILE) == 0u) {
-    for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
-      HVX_VectorPair rows_f32 = Q6_Wsf_vcvt_Vhf(src[row_pair]);
-      float *row0 = dest + (2u * row_pair) * dest_stride;
-      float *row1 = dest + (2u * row_pair + 1u) * dest_stride;
-      *(HVX_Vector *)row0 =
-          Q6_Vsf_vadd_VsfVsf(*(HVX_Vector *)row0, Q6_V_lo_W(rows_f32));
-      *(HVX_Vector *)row1 =
-          Q6_Vsf_vadd_VsfVsf(*(HVX_Vector *)row1, Q6_V_hi_W(rows_f32));
-    }
-    return;
-  }
-  iree_hexagon_hmx_unpack_acc_ragged_tile(dest, src, dest_stride, valid_rows,
-                                          valid_cols);
 }
 
 // Unpack a `row_tiles` x `col_tiles` grid of HMX accumulator-read tiles into a
@@ -359,34 +491,6 @@ void iree_hexagon_hmx_unpack_acc_f16_to_f32(float *dest, const _Float16 *source,
   }
 }
 
-// Boundary/ragged tile of iree_hexagon_hmx_unpack_acc_tile_f16: de-interleave
-// into a scratch, then add only the valid region. Not inlined, so that its
-// 2 KiB scratch is only on the stack while a ragged tile is unpacked (see
-// iree_hexagon_hmx_pack_rm_ragged_tile).
-static __attribute__((noinline)) void
-iree_hexagon_hmx_unpack_acc_ragged_tile_f16(_Float16 *dest,
-                                            const HVX_Vector *src,
-                                            uint32_t dest_stride,
-                                            uint32_t valid_rows,
-                                            uint32_t valid_cols) {
-  _Float16 scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
-  for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
-    hmx_vector_halves_t rows;
-    rows.vector = Q6_Vh_vdeal_Vh(src[row_pair]);
-    *(hmx_half_vector_t *)(scratch + (2u * row_pair) * HMX_TILE) =
-        rows.halves[0];
-    *(hmx_half_vector_t *)(scratch + (2u * row_pair + 1u) * HMX_TILE) =
-        rows.halves[1];
-  }
-  for (uint32_t r = 0; r < valid_rows; ++r) {
-    _Float16 *drow = dest + r * dest_stride;
-    const _Float16 *srow = scratch + r * HMX_TILE;
-    for (uint32_t c = 0; c < valid_cols; ++c) {
-      drow[c] += srow[c];
-    }
-  }
-}
-
 // De-interleave one HMX accumulator-read tile (row-pair interleaved f16, the
 // same layout the packer produces) into its valid `valid_rows` x `valid_cols`
 // sub-region of the (possibly strided) row-major f16 destination. Unlike the
@@ -417,8 +521,24 @@ static void iree_hexagon_hmx_unpack_acc_tile_f16(_Float16 *dest,
     }
     return;
   }
-  iree_hexagon_hmx_unpack_acc_ragged_tile_f16(dest, src, dest_stride,
-                                              valid_rows, valid_cols);
+  // Boundary/ragged tile: de-interleave into a scratch, then copy only the
+  // valid region.
+  _Float16 scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
+  for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
+    hmx_vector_halves_t rows;
+    rows.vector = Q6_Vh_vdeal_Vh(src[row_pair]);
+    *(hmx_half_vector_t *)(scratch + (2u * row_pair) * HMX_TILE) =
+        rows.halves[0];
+    *(hmx_half_vector_t *)(scratch + (2u * row_pair + 1u) * HMX_TILE) =
+        rows.halves[1];
+  }
+  for (uint32_t r = 0; r < valid_rows; ++r) {
+    _Float16 *drow = dest + r * dest_stride;
+    const _Float16 *srow = scratch + r * HMX_TILE;
+    for (uint32_t c = 0; c < valid_cols; ++c) {
+      drow[c] += srow[c];
+    }
+  }
 }
 
 // Unpack a `row_tiles` x `col_tiles` grid of HMX accumulator-read tiles into a
@@ -474,28 +594,40 @@ void iree_hexagon_hmx_acc_read_f16(_Float16 *output) {
   Q6_mxmem_AR_after_hf(output, HMX_CVT_RS);
 }
 
+void iree_hexagon_hmx_matmul_pairs_grid_f16(
+    _Float16 *out, const _Float16 *const *lhs, const _Float16 *const *rhs,
+    uint32_t pairs, uint32_t m_tiles, uint32_t n_tiles, uint32_t k_tiles,
+    uint32_t lhs_row_stride, uint32_t rhs_row_stride, uint32_t out_row_stride) {
+  // One call for the whole grid: the per-tile sequence of
+  // iree_hexagon_hmx_acc_clear_f16, every pair's k_tiles
+  // iree_hexagon_hmx_mma_f16 and iree_hexagon_hmx_acc_read_f16, without a call
+  // per 32x32x32 multiply.
+  const uint32_t tile = HMX_TILE_BYTES / sizeof(_Float16);
+  for (uint32_t m = 0; m < m_tiles; ++m) {
+    for (uint32_t n = 0; n < n_tiles; ++n) {
+      Q6_mxclracc_hf();
+      for (uint32_t p = 0; p < pairs; ++p) {
+        const _Float16 *activation = lhs[p] + m * lhs_row_stride;
+        const _Float16 *weight = rhs[p] + n * tile;
+        for (uint32_t k = 0; k < k_tiles; ++k) {
+          Q6_activation_hf_mxmem_RR(
+              (uint32_t)(uintptr_t)(activation + k * tile), HMX_ACT_RT);
+          Q6_weight_hf_mxmem_RR(
+              (uint32_t)(uintptr_t)(weight + k * rhs_row_stride), HMX_WEI_RT);
+        }
+      }
+      Q6_mxmem_AR_after_hf(out + m * out_row_stride + n * tile, HMX_CVT_RS);
+    }
+  }
+}
+
 void iree_hexagon_hmx_matmul_grid_f16(_Float16 *out, const _Float16 *lhs,
                                       const _Float16 *rhs, uint32_t m_tiles,
                                       uint32_t n_tiles, uint32_t k_tiles,
                                       uint32_t lhs_row_stride,
                                       uint32_t rhs_row_stride,
                                       uint32_t out_row_stride) {
-  // One call for the whole grid: the per-tile sequence of
-  // iree_hexagon_hmx_acc_clear_f16, k_tiles iree_hexagon_hmx_mma_f16 and
-  // iree_hexagon_hmx_acc_read_f16, without a call per 32x32x32 multiply.
-  const uint32_t tile = HMX_TILE_BYTES / sizeof(_Float16);
-  for (uint32_t m = 0; m < m_tiles; ++m) {
-    const _Float16 *activation = lhs + m * lhs_row_stride;
-    for (uint32_t n = 0; n < n_tiles; ++n) {
-      const _Float16 *weight = rhs + n * tile;
-      Q6_mxclracc_hf();
-      for (uint32_t k = 0; k < k_tiles; ++k) {
-        Q6_activation_hf_mxmem_RR((uint32_t)(uintptr_t)(activation + k * tile),
-                                  HMX_ACT_RT);
-        Q6_weight_hf_mxmem_RR(
-            (uint32_t)(uintptr_t)(weight + k * rhs_row_stride), HMX_WEI_RT);
-      }
-      Q6_mxmem_AR_after_hf(out + m * out_row_stride + n * tile, HMX_CVT_RS);
-    }
-  }
+  iree_hexagon_hmx_matmul_pairs_grid_f16(out, &lhs, &rhs, 1u, m_tiles, n_tiles,
+                                         k_tiles, lhs_row_stride,
+                                         rhs_row_stride, out_row_stride);
 }

@@ -50,6 +50,8 @@ SYMBOLS = [
     "iree_hexagon_hmx_mma_f16",
     "iree_hexagon_hmx_acc_read_f16",
     "iree_hexagon_hmx_matmul_grid_f16",
+    "iree_hexagon_hmx_matmul_pairs_grid_f16",
+    "iree_hexagon_hmx_pack_strided_f16",
 ]
 
 

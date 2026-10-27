@@ -25,6 +25,8 @@ constexpr llvm::StringLiteral kHmxAccSetupReadFn =
 constexpr llvm::StringLiteral kHmxPackFn = "iree_hexagon_hmx_pack_f16";
 constexpr llvm::StringLiteral kHmxPackTransposedFn =
     "iree_hexagon_hmx_pack_transposed_f16";
+constexpr llvm::StringLiteral kHmxPackStridedFn =
+    "iree_hexagon_hmx_pack_strided_f16";
 constexpr llvm::StringLiteral kHmxUnpackFn =
     "iree_hexagon_hmx_unpack_acc_f16_to_f32";
 constexpr llvm::StringLiteral kHmxUnpackF16Fn =
@@ -116,6 +118,20 @@ struct ConvertPackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxPackOp> {
     //             1/0 and the stride is the between-other-rows stride (source
     //             stride 0).
     bool transposed = op.getDim() == 1;
+    // A source whose rows aren't contiguous, as a strided view, is gathered:
+    // the interleave dim's stride is the rows' and the other's the columns'.
+    if (source.type.getStridesAndOffset().first[1] != 1) {
+      unsigned interleave = op.getDim();
+      return replaceWithKernelCall(
+          rewriter, op, kHmxPackStridedFn,
+          {dest.pointer(rewriter, loc, *getTypeConverter()),
+           source.pointer(rewriter, loc, *getTypeConverter()),
+           source.stride(rewriter, loc, interleave),
+           source.stride(rewriter, loc, 1 - interleave),
+           source.size(rewriter, loc, interleave),
+           source.size(rewriter, loc, 1 - interleave),
+           dest.size(rewriter, loc, 0), dest.size(rewriter, loc, 1)});
+    }
     return replaceWithKernelCall(
         rewriter, op, transposed ? kHmxPackTransposedFn : kHmxPackFn,
         {dest.pointer(rewriter, loc, *getTypeConverter()),

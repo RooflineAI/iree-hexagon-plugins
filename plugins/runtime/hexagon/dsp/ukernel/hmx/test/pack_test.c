@@ -18,23 +18,27 @@ static _Float16 input_value(uint32_t row, uint32_t col) {
 
 static int run_pack_case(hmx_test_resource_t *resource, const char *case_name,
                          uint32_t rows, uint32_t cols, uint32_t stride,
-                         uint32_t row_tiles, uint32_t col_tiles) {
+                         uint32_t row_tiles, uint32_t col_tiles,
+                         uint32_t offset) {
   hmx_test_arena_reset(resource);
-  size_t source_count = (size_t)rows * stride;
+  // Whole tiles of rows, those past `rows` junk the pack must not read.
+  uint32_t source_rows = row_tiles * 32u > rows ? row_tiles * 32u : rows;
+  size_t source_count = (size_t)source_rows * stride + offset;
   size_t packed_size = (size_t)row_tiles * col_tiles * HMX_TEST_TILE_BYTES;
   size_t checked_size = packed_size + HMX_TEST_CANARY_BYTES;
-  _Float16 *source =
-      hmx_test_alloc(resource, source_count * sizeof(*source), 2048u);
+  _Float16 *buffer =
+      hmx_test_alloc(resource, source_count * sizeof(*buffer), 2048u);
   _Float16 *actual = hmx_test_alloc(resource, checked_size, 2048u);
   _Float16 *expected = hmx_test_alloc(resource, checked_size, 2048u);
-  if (!source || !actual || !expected) {
+  if (!buffer || !actual || !expected) {
     hmx_test_report_message("%s: VTCM arena exhausted\n", case_name);
     return 1;
   }
 
-  memset(source, 0x5a, source_count * sizeof(*source));
+  memset(buffer, 0x5a, source_count * sizeof(*buffer));
   memset(actual, 0xa5, checked_size);
   memset(expected, 0xa5, checked_size);
+  _Float16 *source = buffer + offset;
   for (uint32_t row = 0; row < rows; ++row) {
     for (uint32_t col = 0; col < cols; ++col) {
       source[row * stride + col] = input_value(row, col);
@@ -53,7 +57,8 @@ static int run_transposed_pack_case(hmx_test_resource_t *resource,
                                     uint32_t interleave_tiles,
                                     uint32_t other_tiles) {
   hmx_test_arena_reset(resource);
-  size_t source_count = (size_t)other * stride;
+  // Whole tiles of rows, those past `other` junk the pack must not read.
+  size_t source_count = (size_t)other_tiles * 32u * stride;
   size_t packed_size =
       (size_t)interleave_tiles * other_tiles * HMX_TEST_TILE_BYTES;
   size_t checked_size = packed_size + HMX_TEST_CANARY_BYTES;
@@ -81,6 +86,63 @@ static int run_transposed_pack_case(hmx_test_resource_t *resource,
   return hmx_test_compare_bytes(case_name, actual, expected, checked_size);
 }
 
+// Each element of a strided source, as a convolution's weight at one tap of its
+// window, against the reference's pack of a dense copy.
+// A boundary of VTCM that no gather may cross on the OnePlus 13 (hmx.c).
+#define GATHER_BOUNDARY (4u << 20)
+
+// With `straddle`, the source starts 2 KB before a 4 MB boundary of VTCM, so
+// that its first tile's gather would cross it: the phone faults without the
+// guard, the simulator doesn't.
+static int run_strided_pack_case(hmx_test_resource_t *resource,
+                                 const char *case_name, uint32_t rows,
+                                 uint32_t cols, uint32_t row_stride,
+                                 uint32_t col_stride, uint32_t row_tiles,
+                                 uint32_t col_tiles, int straddle) {
+  hmx_test_arena_reset(resource);
+  size_t source_count =
+      (size_t)(rows - 1u) * row_stride + (size_t)(cols - 1u) * col_stride + 1u;
+  size_t packed_size = (size_t)row_tiles * col_tiles * HMX_TEST_TILE_BYTES;
+  size_t checked_size = packed_size + HMX_TEST_CANARY_BYTES;
+  size_t source_size = source_count * sizeof(_Float16);
+  _Float16 *source = NULL;
+  if (straddle) {
+    uintptr_t region = (uintptr_t)hmx_test_alloc(
+        resource, GATHER_BOUNDARY + source_size, 2048u);
+    if (region) {
+      source = (_Float16 *)(((region + 2048u + GATHER_BOUNDARY - 1u) &
+                             ~(uintptr_t)(GATHER_BOUNDARY - 1u)) -
+                            2048u);
+    }
+  } else {
+    source = hmx_test_alloc(resource, source_size, 2048u);
+  }
+  _Float16 *dense =
+      hmx_test_alloc(resource, (size_t)rows * cols * sizeof(*dense), 2048u);
+  _Float16 *actual = hmx_test_alloc(resource, checked_size, 2048u);
+  _Float16 *expected = hmx_test_alloc(resource, checked_size, 2048u);
+  if (!source || !dense || !actual || !expected) {
+    hmx_test_report_message("%s: VTCM arena exhausted\n", case_name);
+    return 1;
+  }
+
+  memset(source, 0x5a, source_count * sizeof(*source));
+  memset(actual, 0xa5, checked_size);
+  memset(expected, 0xa5, checked_size);
+  for (uint32_t row = 0; row < rows; ++row) {
+    for (uint32_t col = 0; col < cols; ++col) {
+      _Float16 value = input_value(row, col);
+      source[(size_t)row * row_stride + (size_t)col * col_stride] = value;
+      dense[row * cols + col] = value;
+    }
+  }
+  hmx_test_pack_reference(expected, dense, cols, rows, cols, row_tiles,
+                          col_tiles);
+  iree_hexagon_hmx_pack_strided_f16(actual, source, row_stride, col_stride,
+                                    rows, cols, row_tiles, col_tiles);
+  return hmx_test_compare_bytes(case_name, actual, expected, checked_size);
+}
+
 int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -95,14 +157,49 @@ int main(int argc, char **argv) {
 
   int failures = 0;
   failures +=
-      run_pack_case(&resource, "pack_full_32x32", 32u, 32u, 32u, 1u, 1u);
+      run_pack_case(&resource, "pack_full_32x32", 32u, 32u, 32u, 1u, 1u, 0u);
   failures +=
-      run_pack_case(&resource, "pack_ragged_35x37", 35u, 37u, 41u, 3u, 3u);
+      run_pack_case(&resource, "pack_ragged_35x37", 35u, 37u, 41u, 3u, 3u, 0u);
+  // Whole rows of 32 columns, fewer than a tile's, as a convolution's output
+  // row of 25 pixels: the rest of the tile is zero.
+  failures +=
+      run_pack_case(&resource, "pack_rows_25x64", 25u, 64u, 64u, 1u, 2u, 0u);
   failures += run_transposed_pack_case(&resource, "pack_transposed_full_32x32",
                                        32u, 32u, 32u, 1u, 1u);
   failures += run_transposed_pack_case(
       &resource, "pack_transposed_ragged_35x37", 35u, 37u, 39u, 3u, 3u);
+  // Ragged tiles of rows whose stride is whole tiles, as an attention's 52
+  // queries in rows of 64: what lies past the columns is not packed.
+  failures += run_pack_case(&resource, "pack_aligned_ragged_52x52", 52u, 52u,
+                            64u, 2u, 2u, 0u);
+  // A convolution's filter [C][2][2][8] at its second tap: rows 32 apart
+  // that start 8 elements past an aligned address.
+  failures +=
+      run_pack_case(&resource, "pack_tap_view_32x8", 32u, 8u, 32u, 1u, 1u, 8u);
+  failures += run_transposed_pack_case(
+      &resource, "pack_transposed_aligned_ragged_52x52", 52u, 52u, 64u, 2u, 2u);
+  // An odd number of rows: a vector's second row is past them.
+  failures += run_transposed_pack_case(
+      &resource, "pack_transposed_aligned_ragged_37x51", 37u, 51u, 64u, 2u, 2u);
+  // A 3x3 window's weight [F][C][3][3] at one tap: C's stride is 9.
+  failures += run_strided_pack_case(&resource, "pack_strided_full_64x64", 64u,
+                                    64u, 9u, 576u, 2u, 2u, 0);
+  failures += run_strided_pack_case(&resource, "pack_strided_ragged_35x37", 35u,
+                                    37u, 9u, 315u, 3u, 3u, 0);
 
+  rc = hmx_test_resource_release(&resource);
+  if (rc != 0) {
+    hmx_test_report_message("resource release failed: rc=%d\n", rc);
+    ++failures;
+  }
+  // All of VTCM, for a source across its 4 MB mark.
+  rc = hmx_test_resource_acquire(&resource, 8u << 20);
+  if (rc != 0) {
+    hmx_test_report_message("resource acquisition failed: rc=%d\n", rc);
+    return hmx_test_report_end(failures + 1);
+  }
+  failures += run_strided_pack_case(&resource, "pack_strided_across_4mb_64x64",
+                                    64u, 64u, 9u, 576u, 2u, 2u, 1);
   rc = hmx_test_resource_release(&resource);
   if (rc != 0) {
     hmx_test_report_message("resource release failed: rc=%d\n", rc);

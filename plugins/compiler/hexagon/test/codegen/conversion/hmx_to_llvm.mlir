@@ -138,6 +138,31 @@ func.func private @lower_transposed_pack(
 
 // -----
 
+// A source whose rows aren't contiguous, as an N x K weight's slice at one tap
+// of a 3x3 convolution's window, lowers to the gathering packer. The call takes
+// (dest, src, interleave stride=K's, other stride=N's, actual_interleave=K,
+// actual_other=N, interleave_tiles, other_tiles).
+// CHECK-LABEL: llvm.func internal @lower_strided_pack(
+// CHECK-DAG:     %[[C1:.+]] = llvm.mlir.constant(1 : i32) : i32
+// CHECK-DAG:     %[[C2:.+]] = llvm.mlir.constant(2 : i32) : i32
+// CHECK-DAG:     %[[C9:.+]] = llvm.mlir.constant(9 : i32) : i32
+// CHECK-DAG:     %[[C32:.+]] = llvm.mlir.constant(32 : i32) : i32
+// CHECK-DAG:     %[[C64:.+]] = llvm.mlir.constant(64 : i32) : i32
+// CHECK-DAG:     %[[C4320:.+]] = llvm.mlir.constant(4320 : i32) : i32
+// CHECK:         llvm.call @iree_hexagon_hmx_pack_strided_f16(%{{.+}}, %{{.+}}, %[[C9]], %[[C4320]], %[[C32]], %[[C64]], %[[C1]], %[[C2]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK-NOT:     llvm.call @iree_hexagon_hmx_pack_transposed_f16(
+func.func private @lower_strided_pack(
+    %src: memref<64x32xf16, strided<[4320, 9], offset: ?>, 1>,
+    %packed: memref<1x2x16x32x2xf16, 1>) {
+  %src_aligned = memref.assume_alignment %src, 2 : memref<64x32xf16, strided<[4320, 9], offset: ?>, 1>
+  %packed_aligned = memref.assume_alignment %packed, 2048 : memref<1x2x16x32x2xf16, 1>
+  iree_hexagon.hmx.pack ins(%src_aligned : memref<64x32xf16, strided<[4320, 9], offset: ?>, 1>)
+      outs(%packed_aligned : memref<1x2x16x32x2xf16, 1>) <dim = 1>
+  return
+}
+
+// -----
+
 // An f16 output matmul unpacks into an f16 destination: the accumulator read-out
 // tile is f16, so the lowering selects the non-widening runtime unpack
 // (de-interleave only) instead of the f16->f32 (widen + add) variant.

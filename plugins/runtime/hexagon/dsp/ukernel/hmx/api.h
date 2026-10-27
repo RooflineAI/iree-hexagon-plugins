@@ -25,24 +25,24 @@ void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config);
 // used; compiler-generated spills are not included.
 void iree_hexagon_hmx_acc_clear_f16(void);
 
-// Packs row-major f16 data into 32x32 HMX tiles. Full tiles use only small
-// locals; only a ragged tile uses approximately 2 KiB of aligned stack scratch.
+// Packs row-major f16 data into 32x32 HMX tiles. Tiles of aligned rows use only
+// small locals; others use approximately 2 KiB of aligned stack scratch.
 void iree_hexagon_hmx_pack_f16(_Float16 *dest, const _Float16 *source,
                                uint32_t source_stride, uint32_t actual_rows,
                                uint32_t actual_cols, uint32_t row_tiles,
                                uint32_t col_tiles);
 
-// Packs a transposed row-major f16 matrix into HMX tiles. A ragged tile uses
-// approximately 2 KiB of aligned stack scratch. The full-tile transpose uses
-// approximately 2 KiB for its vector array; the two are never on the stack at
-// the same time.
+// Packs a transposed row-major f16 matrix into HMX tiles. A tile of aligned
+// rows is transposed in vectors, which may require roughly 4 KiB for its vector
+// arrays before compiler spills; others use approximately 2 KiB of aligned
+// stack scratch.
 void iree_hexagon_hmx_pack_transposed_f16(
     _Float16 *dest, const _Float16 *source, uint32_t source_stride,
     uint32_t actual_interleave, uint32_t actual_other,
     uint32_t interleave_tiles, uint32_t other_tiles);
 
 // Converts HMX f16 read-out tiles to f32 and adds them to the destination. A
-// boundary tile uses approximately 4 KiB of aligned stack scratch.
+// tile into unaligned rows uses approximately 4 KiB of aligned stack scratch.
 void iree_hexagon_hmx_unpack_acc_f16_to_f32(float *dest, const _Float16 *source,
                                             uint32_t dest_stride,
                                             uint32_t actual_rows,
@@ -77,6 +77,25 @@ void iree_hexagon_hmx_matmul_grid_f16(_Float16 *out, const _Float16 *lhs,
                                       uint32_t lhs_row_stride,
                                       uint32_t rhs_row_stride,
                                       uint32_t out_row_stride);
+
+// As iree_hexagon_hmx_matmul_grid_f16, for the sum of `pairs` products
+// lhs[p] times rhs[p], all of one shape and strides: HMX accumulates them all
+// before an output tile's one read-out.
+void iree_hexagon_hmx_matmul_pairs_grid_f16(
+    _Float16 *out, const _Float16 *const *lhs, const _Float16 *const *rhs,
+    uint32_t pairs, uint32_t m_tiles, uint32_t n_tiles, uint32_t k_tiles,
+    uint32_t lhs_row_stride, uint32_t rhs_row_stride, uint32_t out_row_stride);
+
+// As iree_hexagon_hmx_pack_f16, for a source whose columns lie `col_stride`
+// elements apart, as a weight's slice at one tap of a convolution's window.
+// Full tiles are gathered by HVX, which needs the source in VTCM; a ragged
+// tile, or one whose gather would cross a 4 MB boundary of VTCM, goes element
+// by element.
+void iree_hexagon_hmx_pack_strided_f16(_Float16 *dest, const _Float16 *source,
+                                       uint32_t row_stride, uint32_t col_stride,
+                                       uint32_t actual_rows,
+                                       uint32_t actual_cols, uint32_t row_tiles,
+                                       uint32_t col_tiles);
 
 #ifdef __cplusplus
 } // extern "C"

@@ -1197,17 +1197,10 @@ static iree_status_t iree_hal_hexagon_device_queue_execute(
 static iree_status_t
 iree_hal_hexagon_device_queue_flush(iree_hal_device_t *base_device,
                                     iree_hal_queue_affinity_t queue_affinity) {
-  iree_hal_hexagon_device_t *device = iree_hal_hexagon_device_cast(base_device);
-
-  // TODO(hexagon): though buffering queue operations is not recommended if any
-  // buffering has been performed it must be flushed here. Callers may be
-  // indicating that they are about to suspend themselves waiting for submitted
-  // work to complete.
-  (void)device;
-  iree_status_t status = iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                                          "queue flush not implemented");
-
-  return status;
+  // Every queue operation runs when it is submitted (queue_execute), so none
+  // is buffered.
+  (void)base_device;
+  return iree_ok_status();
 }
 
 static iree_status_t iree_hal_hexagon_device_profiling_begin(

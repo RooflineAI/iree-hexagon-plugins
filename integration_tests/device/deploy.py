@@ -54,7 +54,12 @@ from integration_tests.device import adb
 # also where the skel lives.
 _FARF_MASK = "0x1f"
 
-_ENTRY_BINARIES = ("iree-run-module", "iree-benchmark-module")
+_ENTRY_BINARIES = (
+    "iree-run-module",
+    "iree-benchmark-module",
+    "iree-run-replay",
+    "iree-benchmark-replay",
+)
 
 DEFAULT_DEVICE_ROOT = "/data/local/tmp/hexagon_it"
 

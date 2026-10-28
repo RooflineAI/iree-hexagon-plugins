@@ -248,13 +248,15 @@ def IREEHexagon_HmxUnpackOp :
   let description = [{
     Side-effecting buffer form of the HMX accumulator read-out layout transform.
     Tensor-level tiling uses `hmx.tensor_unpack`; bufferization converts it to
-    this op, which adds the unpacked product into `dest`.
+    this op, which adds the unpacked product into `dest`, or with `store`
+    writes it there without reading `dest`.
   }];
 
   let arguments = (ins
     AnyMemRef:$source,
     AnyMemRef:$dest,
-    I64Attr:$dim
+    I64Attr:$dim,
+    UnitAttr:$store
   );
 
   let results = (outs);
@@ -370,13 +372,15 @@ def IREEHexagon_TensorHmxUnpackOp :
     interleave applied to the accumulator read-out. In the HMX matmul lowering,
     the hardware accumulator is computed from zero; this tensor op models adding
     the unpacked product into `dest`, preserving the original linalg.matmul
-    init value.
+    init value. With `store`, for a matmul whose init is zero, it writes the
+    product into an f32 `dest` instead, which it doesn't read.
   }];
 
   let arguments = (ins
     AnyRankedTensor:$source,
     AnyRankedTensor:$dest,
-    I64Attr:$dim
+    I64Attr:$dim,
+    UnitAttr:$store
   );
 
   let results = (outs AnyRankedTensor:$result);

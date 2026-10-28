@@ -50,6 +50,13 @@ void iree_hexagon_hmx_unpack_acc_f16_to_f32(float *dest, const _Float16 *source,
                                             uint32_t row_tiles,
                                             uint32_t col_tiles);
 
+// As iree_hexagon_hmx_unpack_acc_f16_to_f32, but stores the read-out into the
+// destination without reading it, for a product whose init is zero.
+void iree_hexagon_hmx_unpack_store_f16_to_f32(
+    float *dest, const _Float16 *source, uint32_t dest_stride,
+    uint32_t actual_rows, uint32_t actual_cols, uint32_t row_tiles,
+    uint32_t col_tiles);
+
 // De-interleaves HMX f16 read-out tiles and adds them to an f16 destination. A
 // boundary tile uses approximately 2 KiB of aligned stack scratch.
 void iree_hexagon_hmx_unpack_acc_f16_to_f16(

@@ -509,9 +509,9 @@ TensorHmxUnpackOp::getTiledImplementation(OpBuilder &builder,
   auto destSlice = tensor::ExtractSliceOp::create(
       builder, loc, getDest(), destOffsets, destSizes, destStrides);
 
-  auto tiledOp = TensorHmxUnpackOp::create(builder, loc, destSlice.getType(),
-                                           sourceSlice.getResult(),
-                                           destSlice.getResult(), getDimAttr());
+  auto tiledOp = TensorHmxUnpackOp::create(
+      builder, loc, destSlice.getType(), sourceSlice.getResult(),
+      destSlice.getResult(), getDimAttr(), getStoreAttr());
   return TilingResult{
       {tiledOp},
       SmallVector<Value>(tiledOp->getResults()),
@@ -550,9 +550,9 @@ TensorHmxUnpackOp::getTiledImplementationFromOperandTiles(
   // Keep the original source operand here. The SCF consumer-fusion utility
   // replaces this operand with the already-computed producer tile after this
   // hook returns.
-  auto tiledOp =
-      TensorHmxUnpackOp::create(builder, loc, resultType, getSource(),
-                                destSlice.getResult(), getDimAttr());
+  auto tiledOp = TensorHmxUnpackOp::create(builder, loc, resultType,
+                                           getSource(), destSlice.getResult(),
+                                           getDimAttr(), getStoreAttr());
   return TilingResult{
       {tiledOp},
       SmallVector<Value>(tiledOp->getResults()),

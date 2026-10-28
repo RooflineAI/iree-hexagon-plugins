@@ -31,9 +31,11 @@ struct HmxDpsOpInterface
     if (!dpsOp.isDpsInit(&opOperand)) {
       return true;
     }
-    // Pack and matmul fully overwrite their destinations. Unpack adds the HMX
-    // product to the original matmul initializer and therefore reads it.
-    return isa<TensorHmxUnpackOp>(op);
+    // Pack, matmul and a storing unpack fully overwrite their destinations.
+    // Unpack otherwise adds the HMX product to the original matmul
+    // initializer and therefore reads it.
+    auto unpack = dyn_cast<TensorHmxUnpackOp>(op);
+    return unpack && !unpack.getStore();
   }
 
   LogicalResult bufferize(Operation *op, RewriterBase &rewriter,

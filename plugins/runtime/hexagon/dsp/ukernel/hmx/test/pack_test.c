@@ -175,6 +175,14 @@ int main(int argc, char **argv) {
   // queries in rows of 64: what lies past the columns is not packed.
   failures += run_pack_case(&resource, "pack_aligned_ragged_52x52", 52u, 52u,
                             64u, 2u, 2u, 0u, 0u);
+  // Rows half a vector out of line, whose tiles go a pair at a time but the
+  // last, alone.
+  failures += run_pack_case(&resource, "pack_half_aligned_odd_tiles_40x96", 40u,
+                            96u, 96u, 2u, 3u, 0u, 0u);
+  // Aligned rows past the columns of the third tile, the fourth tile and the
+  // third row of tiles all padding: those are zero.
+  failures += run_pack_case(&resource, "pack_aligned_padding_40x80", 40u, 80u,
+                            128u, 3u, 4u, 0u, 0u);
   // A convolution's filter [C][2][2][8] at its second tap: rows 32 apart
   // that start 8 elements past an aligned address.
   failures += run_pack_case(&resource, "pack_tap_view_32x8", 32u, 8u, 32u, 1u,

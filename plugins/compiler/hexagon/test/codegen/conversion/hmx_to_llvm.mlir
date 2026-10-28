@@ -181,6 +181,23 @@ func.func private @lower_unpack_f16_dest(
 
 // -----
 
+// A storing unpack, for a product whose init is zero, calls the runtime unpack
+// that writes the destination without reading it.
+// CHECK-LABEL: llvm.func internal @lower_unpack_store(
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_store_f16_to_f32(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32) -> ()
+func.func private @lower_unpack_store(
+    %acc: memref<1x1x16x32x2xf16, 1>,
+    %dst: memref<32x32xf32, strided<[512, 1], offset: ?>, 1>) {
+  %acc_aligned = memref.assume_alignment %acc, 2048 : memref<1x1x16x32x2xf16, 1>
+  %dst_aligned = memref.assume_alignment %dst, 128 : memref<32x32xf32, strided<[512, 1], offset: ?>, 1>
+  iree_hexagon.hmx.unpack ins(%acc_aligned : memref<1x1x16x32x2xf16, 1>)
+      outs(%dst_aligned : memref<32x32xf32, strided<[512, 1], offset: ?>, 1>)
+      <dim = 0, store>
+  return
+}
+
+// -----
+
 // The rank-5 accumulator grid unpacks with a single call; the per-tile loop and
 // boundary clamping live in the runtime, not in MLIR.
 // CHECK-LABEL: llvm.func internal @lower_unpack_grid(

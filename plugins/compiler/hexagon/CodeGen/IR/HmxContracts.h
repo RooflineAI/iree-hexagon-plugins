@@ -108,11 +108,12 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
                                       bool allowSingleTileAccumulator);
 
 /// Verifies the shape and element-type contract shared by tensor and buffer HMX
-/// unpack operations. Dynamic logical dimensions are accepted; proving that
-/// they fit the static physical grid is deferred to the runtime-lowering
-/// boundary.
+/// unpack operations, a storing one's destination f32. Dynamic logical
+/// dimensions are accepted; proving that they fit the static physical grid is
+/// deferred to the runtime-lowering boundary.
 LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
-                                      ShapedType destType, int64_t dim);
+                                      ShapedType destType, int64_t dim,
+                                      bool store);
 
 //===----------------------------------------------------------------------===//
 // Buffer placement contract.

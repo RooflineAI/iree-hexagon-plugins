@@ -31,6 +31,8 @@ constexpr llvm::StringLiteral kHmxUnpackFn =
     "iree_hexagon_hmx_unpack_acc_f16_to_f32";
 constexpr llvm::StringLiteral kHmxUnpackF16Fn =
     "iree_hexagon_hmx_unpack_acc_f16_to_f16";
+constexpr llvm::StringLiteral kHmxUnpackStoreFn =
+    "iree_hexagon_hmx_unpack_store_f16_to_f32";
 constexpr llvm::StringLiteral kHmxMmaFn = "iree_hexagon_hmx_mma_f16";
 constexpr llvm::StringLiteral kHmxAccReadFn = "iree_hexagon_hmx_acc_read_f16";
 
@@ -155,10 +157,11 @@ struct ConvertUnpackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxUnpackOp> {
 
     // The accumulator read-out tile is always f16; the runtime routine to call
     // depends on the destination (output matmul) element type. An f32 dest
-    // widens (vcvt) and adds into the init; an f16 dest de-interleaves (vdeal)
-    // and adds without widening.
-    StringRef fnName =
-        dest.type.getElementType().isF32() ? kHmxUnpackFn : kHmxUnpackF16Fn;
+    // widens (vcvt) and adds into the init, or with `store` writes it; an f16
+    // dest de-interleaves (vdeal) and adds without widening.
+    StringRef fnName = op.getStore()                        ? kHmxUnpackStoreFn
+                       : dest.type.getElementType().isF32() ? kHmxUnpackFn
+                                                            : kHmxUnpackF16Fn;
 
     // Tile counts come from the source accumulator grid (rank-5
     // [row_tile, col_tile, ...], or a single tile for rank-3); the actual

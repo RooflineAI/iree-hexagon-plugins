@@ -188,6 +188,18 @@ func.func @reject_undersized_unpack_grid(
 
 // -----
 
+func.func @reject_store_unpack_f16(
+    %source: tensor<1x1x16x32x2xf16>, %dest: tensor<32x32xf16>) {
+  // expected-error @+1 {{a storing unpack's destination must be f32}}
+  %result = iree_hexagon.hmx.tensor_unpack
+      ins(%source : tensor<1x1x16x32x2xf16>)
+      outs(%dest : tensor<32x32xf16>) <dim = 0, store>
+      -> tensor<32x32xf16>
+  return
+}
+
+// -----
+
 func.func @reject_unpack_dim(
     %source: tensor<1x1x16x32x2xf16>, %dest: tensor<32x32xf32>) {
   // expected-error @+1 {{dim must be 0}}

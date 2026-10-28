@@ -767,6 +767,9 @@ hexa_cmd_buf_run_dispatch(hexa_cmd_buf_task_t *task) {
   if (prof_dispatch_record) {
     prof_dispatch_record->command_index = task->command_index;
   }
+  hexagon_rt_prof_zones_t zones;
+  profiler_zones_begin(task->dispatch_state.prof_context, task->command_index,
+                       &zones);
 
   // for now, run all workgroups sequentially
   for (uint16_t wg_id_z = 0; wg_id_z < dispatch_state->workgroup_count_z;
@@ -800,6 +803,7 @@ hexa_cmd_buf_run_dispatch(hexa_cmd_buf_task_t *task) {
                "workgroup (%u, %u, %u)",
                task->func_name ? task->func_name : "(unnamed)", ret,
                (unsigned)wg_id_x, (unsigned)wg_id_y, (unsigned)wg_id_z);
+          profiler_zones_end();
           profiler_measurement_finish_and_record(prof_dispatch_record);
           return HEXA_CMD_BUF_TASK_FAILED;
         }
@@ -807,6 +811,7 @@ hexa_cmd_buf_run_dispatch(hexa_cmd_buf_task_t *task) {
     }
   }
 
+  profiler_zones_end();
   profiler_measurement_finish_and_record(prof_dispatch_record);
   return HEXA_CMD_BUF_TASK_SUCCEEDED;
 }
@@ -1413,11 +1418,24 @@ int hexagon_dsp_command_buffer_execute_profiler(remote_handle64 rpc_handle,
     return AEE_EBADPARM;
   }
 
+  const uint64_t log_size = (uint64_t)performance_log_size;
   READ_SERIALIZED_MUT(performance_log_data, performance_log_size,
                       hexagon_rt_prof_header_t, profiler_header)
 
-  if (performance_log_size <
-      profiler_header->num_records * sizeof(hexagon_rt_prof_record_t)) {
+  const uint64_t records_end =
+      sizeof(hexagon_rt_prof_header_t) +
+      (uint64_t)profiler_header->num_records * sizeof(hexagon_rt_prof_record_t);
+  if (log_size < records_end) {
+    return AEE_EINCOMPLETEITEM;
+  }
+  // The zone rows: 8-aligned uint64_t after the records.
+  if (profiler_header->counter_count &&
+      (profiler_header->counter_count > HEXAGON_PROFILER_MAX_COUNTERS ||
+       profiler_header->counter_rows_offset < records_end ||
+       profiler_header->counter_rows_offset % sizeof(uint64_t) ||
+       log_size < profiler_header->counter_rows_offset +
+                      (uint64_t)profiler_header->counter_row_count *
+                          profiler_header->counter_count * sizeof(uint64_t))) {
     return AEE_EINCOMPLETEITEM;
   }
   hexagon_rt_prof_record_t *profiler_records =

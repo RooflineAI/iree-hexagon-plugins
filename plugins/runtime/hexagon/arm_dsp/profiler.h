@@ -15,6 +15,10 @@
 
 static const double tick_timer_freq_MHz = 19.2;
 
+// Most zones one profile times, and the size of a zone's name with its NUL.
+#define HEXAGON_PROFILER_MAX_COUNTERS 16
+#define HEXAGON_PROFILER_COUNTER_NAME_SIZE 32
+
 typedef struct hexagon_pmu_counters_s {
   uint32_t cts[HEXAGON_PMU_COUNTERS];
 } __attribute__((packed)) hexagon_pmu_counters_t;
@@ -74,6 +78,16 @@ typedef struct hexagon_rt_prof_header_s {
   // not written to the records array, but matching ends still need to be
   // consumed before closing the next real record.
   uint32_t dropped_open_records;
+  // Zones generated code times by name (hexagon_runtime_zone_end): the DSP
+  // adds each zone's timer ticks to the running dispatch's row of
+  // counter_count uint64_t. Rows start counter_rows_offset bytes from this
+  // header, 8-aligned after the records, one per command by command index:
+  // dispatches may run concurrently.
+  uint32_t counter_count;
+  uint32_t counter_row_count;
+  uint32_t counter_rows_offset;
+  char counter_names[HEXAGON_PROFILER_MAX_COUNTERS]
+                    [HEXAGON_PROFILER_COUNTER_NAME_SIZE];
   // Followed by num_records hexagon_rt_prof_record_t
 } __attribute__((packed)) hexagon_rt_prof_header_t;
 

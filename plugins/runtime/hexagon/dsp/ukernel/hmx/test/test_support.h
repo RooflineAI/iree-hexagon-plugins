@@ -78,6 +78,13 @@ int hmx_test_compare_f32(const char *case_name, const float *actual,
                          const float *expected, size_t count);
 
 /**
+ * Compares the tiles the HMX kernels moved element by element since the last
+ * call, their slow path, with `expected`, and clears them.
+ * Returns 0 for equality and 1 for a mismatch.
+ */
+int hmx_test_compare_scalar_tiles(const char *case_name, uint64_t expected);
+
+/**
  * Scalar reference for the standard packer. Produces a row-major grid of
  * 32x32 HMX tiles and zero-fills ragged regions and extra padding tiles.
  */

@@ -8,13 +8,22 @@
 #include "HAP_farf.h"
 #include "hexagon/arm_dsp/profiler.h"
 #include "hexagon/dsp/pmu/hexagon_timer.h"
+#include "hexagon/dsp/slow_paths.h"
 #include "qurt_atomic_ops.h"
+#include "qurt_error.h"
 #include "qurt_thread.h"
+#include "qurt_tls.h"
+#include <stdbool.h>
 #include <string.h>
 #if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
 // The Tracy build also reads PMU counters around each record.
 #include "hexagon/dsp/pmu/hexagon_pmu.h"
 #endif
+
+// Each thread's running dispatch's counters (its zones and slow paths), a
+// hexagon_rt_prof_zones_t: dispatches may run concurrently.
+static int zones_key;
+static bool zones_key_created;
 
 void profiler_context_init(hexagon_rt_prof_header_t *header,
                            hexagon_rt_prof_record_t *records,
@@ -32,6 +41,15 @@ void profiler_context_init(hexagon_rt_prof_header_t *header,
   // Set up atomic counters that get modified in multithreaded environment.
   qurt_atomic_set(&out_prof_context->next_record_idx, 0);
   qurt_atomic_set(&out_prof_context->dropped_records, 0);
+
+  out_prof_context->counter_rows =
+      header->counter_count
+          ? (uint64_t *)((uint8_t *)header + header->counter_rows_offset)
+          : NULL;
+  // The key of the thread's active zones, created before any worker runs.
+  if (!zones_key_created && header->counter_count) {
+    zones_key_created = qurt_tls_create_key(&zones_key, NULL) == QURT_EOK;
+  }
 }
 
 void profiler_context_deinit(hexagon_rt_prof_context_t *prof_context) {
@@ -153,4 +171,64 @@ hexagon_rt_prof_record_t *hexagon_runtime_profiler_zone_begin(
 
 void hexagon_runtime_profiler_zone_end(hexagon_rt_prof_record_t *record) {
   profiler_measurement_finish_and_record(record);
+}
+
+void profiler_zones_begin(hexagon_rt_prof_context_t *prof_context,
+                          uint32_t command_index,
+                          hexagon_rt_prof_zones_t *zones) {
+  memset(zones, 0, sizeof(*zones));
+  if (!zones_key_created) {
+    return;
+  }
+  // Always set, so no thread keeps a finished dispatch's zones.
+  qurt_tls_set_specific(zones_key, zones);
+  if (!prof_context || !prof_context->counter_rows) {
+    return;
+  }
+  const hexagon_rt_prof_header_t *header = prof_context->header;
+  if (command_index >= header->counter_row_count) {
+    FARF(RUNTIME_HIGH, "HEXAGON-RUNTIME-ERROR: more commands than zone rows");
+    return;
+  }
+  zones->header = header;
+  zones->row =
+      prof_context->counter_rows + command_index * header->counter_count;
+  memset(zones->row, 0, header->counter_count * sizeof(uint64_t));
+}
+
+void profiler_zones_end(void) {
+  if (zones_key_created) {
+    qurt_tls_set_specific(zones_key, NULL);
+  }
+}
+
+uint64_t hexagon_runtime_zone_begin(void) { return read_timer(); }
+
+void hexagon_runtime_counter_add(const char *name, uint64_t value) {
+  hexagon_rt_prof_zones_t *zones =
+      zones_key_created
+          ? (hexagon_rt_prof_zones_t *)qurt_tls_get_specific(zones_key)
+          : NULL;
+  if (!zones || !zones->row) {
+    return;
+  }
+  const uint32_t count = zones->header->counter_count;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (zones->names[i] == name) {
+      zones->row[i] += value;
+      return;
+    }
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    if (strncmp(zones->header->counter_names[i], name,
+                HEXAGON_PROFILER_COUNTER_NAME_SIZE) == 0) {
+      zones->names[i] = name;
+      zones->row[i] += value;
+      return;
+    }
+  }
+}
+
+void hexagon_runtime_zone_end(const char *name, uint64_t start) {
+  hexagon_runtime_counter_add(name, read_timer() - start);
 }

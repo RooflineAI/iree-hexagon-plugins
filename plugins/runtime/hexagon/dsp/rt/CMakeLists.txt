@@ -38,11 +38,13 @@ iree_cc_library(
     hexagon_rt_library
   HDRS
     "async_runtime.h"
+    "dma.h"
     "memref_copy.h"
     "profiler.h"
     "vtcm_partition.h"
   SRCS
     "async_runtime.cpp"
+    "dma.c"
     "memref_copy.c"
     "profiler.c"
     "vtcm_partition.cpp"
@@ -52,6 +54,7 @@ iree_cc_library(
     hexagon_mlir::bin::runtime::runtime_lib
     iree_hexagon_plugins::plugins::runtime::hexagon::arm_dsp::hexagon_arm_dsp
     iree_hexagon_plugins::plugins::runtime::hexagon::dsp::pmu::hexagon_pmu_helpers
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::slow_paths
   ALWAYSLINK
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../..>"

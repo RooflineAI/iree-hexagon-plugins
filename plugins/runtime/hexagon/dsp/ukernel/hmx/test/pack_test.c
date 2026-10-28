@@ -19,7 +19,7 @@ static _Float16 input_value(uint32_t row, uint32_t col) {
 static int run_pack_case(hmx_test_resource_t *resource, const char *case_name,
                          uint32_t rows, uint32_t cols, uint32_t stride,
                          uint32_t row_tiles, uint32_t col_tiles,
-                         uint32_t offset) {
+                         uint32_t offset, uint32_t scalar_tiles) {
   hmx_test_arena_reset(resource);
   // Whole tiles of rows, those past `rows` junk the pack must not read.
   uint32_t source_rows = row_tiles * 32u > rows ? row_tiles * 32u : rows;
@@ -48,14 +48,16 @@ static int run_pack_case(hmx_test_resource_t *resource, const char *case_name,
                           col_tiles);
   iree_hexagon_hmx_pack_f16(actual, source, stride, rows, cols, row_tiles,
                             col_tiles);
-  return hmx_test_compare_bytes(case_name, actual, expected, checked_size);
+  return hmx_test_compare_bytes(case_name, actual, expected, checked_size) +
+         hmx_test_compare_scalar_tiles(case_name, scalar_tiles);
 }
 
 static int run_transposed_pack_case(hmx_test_resource_t *resource,
                                     const char *case_name, uint32_t interleave,
                                     uint32_t other, uint32_t stride,
                                     uint32_t interleave_tiles,
-                                    uint32_t other_tiles) {
+                                    uint32_t other_tiles,
+                                    uint32_t scalar_tiles) {
   hmx_test_arena_reset(resource);
   // Whole tiles of rows, those past `other` junk the pack must not read.
   size_t source_count = (size_t)other_tiles * 32u * stride;
@@ -83,7 +85,8 @@ static int run_transposed_pack_case(hmx_test_resource_t *resource,
                                      other, interleave_tiles, other_tiles);
   iree_hexagon_hmx_pack_transposed_f16(actual, source, stride, interleave,
                                        other, interleave_tiles, other_tiles);
-  return hmx_test_compare_bytes(case_name, actual, expected, checked_size);
+  return hmx_test_compare_bytes(case_name, actual, expected, checked_size) +
+         hmx_test_compare_scalar_tiles(case_name, scalar_tiles);
 }
 
 // Each element of a strided source, as a convolution's weight at one tap of its
@@ -156,31 +159,33 @@ int main(int argc, char **argv) {
   }
 
   int failures = 0;
-  failures +=
-      run_pack_case(&resource, "pack_full_32x32", 32u, 32u, 32u, 1u, 1u, 0u);
-  failures +=
-      run_pack_case(&resource, "pack_ragged_35x37", 35u, 37u, 41u, 3u, 3u, 0u);
+  failures += run_pack_case(&resource, "pack_full_32x32", 32u, 32u, 32u, 1u, 1u,
+                            0u, 0u);
+  failures += run_pack_case(&resource, "pack_ragged_35x37", 35u, 37u, 41u, 3u,
+                            3u, 0u, 4u);
   // Whole rows of 32 columns, fewer than a tile's, as a convolution's output
   // row of 25 pixels: the rest of the tile is zero.
-  failures +=
-      run_pack_case(&resource, "pack_rows_25x64", 25u, 64u, 64u, 1u, 2u, 0u);
+  failures += run_pack_case(&resource, "pack_rows_25x64", 25u, 64u, 64u, 1u, 2u,
+                            0u, 0u);
   failures += run_transposed_pack_case(&resource, "pack_transposed_full_32x32",
-                                       32u, 32u, 32u, 1u, 1u);
+                                       32u, 32u, 32u, 1u, 1u, 0u);
   failures += run_transposed_pack_case(
-      &resource, "pack_transposed_ragged_35x37", 35u, 37u, 39u, 3u, 3u);
+      &resource, "pack_transposed_ragged_35x37", 35u, 37u, 39u, 3u, 3u, 4u);
   // Ragged tiles of rows whose stride is whole tiles, as an attention's 52
   // queries in rows of 64: what lies past the columns is not packed.
   failures += run_pack_case(&resource, "pack_aligned_ragged_52x52", 52u, 52u,
-                            64u, 2u, 2u, 0u);
+                            64u, 2u, 2u, 0u, 0u);
   // A convolution's filter [C][2][2][8] at its second tap: rows 32 apart
   // that start 8 elements past an aligned address.
-  failures +=
-      run_pack_case(&resource, "pack_tap_view_32x8", 32u, 8u, 32u, 1u, 1u, 8u);
-  failures += run_transposed_pack_case(
-      &resource, "pack_transposed_aligned_ragged_52x52", 52u, 52u, 64u, 2u, 2u);
+  failures += run_pack_case(&resource, "pack_tap_view_32x8", 32u, 8u, 32u, 1u,
+                            1u, 8u, 1u);
+  failures += run_transposed_pack_case(&resource,
+                                       "pack_transposed_aligned_ragged_52x52",
+                                       52u, 52u, 64u, 2u, 2u, 0u);
   // An odd number of rows: a vector's second row is past them.
-  failures += run_transposed_pack_case(
-      &resource, "pack_transposed_aligned_ragged_37x51", 37u, 51u, 64u, 2u, 2u);
+  failures += run_transposed_pack_case(&resource,
+                                       "pack_transposed_aligned_ragged_37x51",
+                                       37u, 51u, 64u, 2u, 2u, 0u);
   // A 3x3 window's weight [F][C][3][3] at one tap: C's stride is 9.
   failures += run_strided_pack_case(&resource, "pack_strided_full_64x64", 64u,
                                     64u, 9u, 576u, 2u, 2u, 0);

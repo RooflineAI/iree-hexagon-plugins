@@ -9,6 +9,7 @@
 #include "AEEStdErr.h"
 #include "HAP_compute_res.h"
 #include "HAP_power.h"
+#include "hexagon/dsp/slow_paths.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -187,6 +188,28 @@ int hmx_test_compare_f32(const char *case_name, const float *actual,
                               (double)actual[i]);
       return 1;
     }
+  }
+  return 0;
+}
+
+// The kernels count their slow path in the runtime's counters of the running
+// dispatch (rt/profiler.c); here, since the last comparison.
+static uint64_t hmx_test_scalar_tiles;
+
+void hexagon_runtime_counter_add(const char *name, uint64_t value) {
+  if (strcmp(name, IREE_HEXAGON_HMX_SCALAR_TILES) == 0) {
+    hmx_test_scalar_tiles += value;
+  }
+}
+
+int hmx_test_compare_scalar_tiles(const char *case_name, uint64_t expected) {
+  const uint64_t actual = hmx_test_scalar_tiles;
+  hmx_test_scalar_tiles = 0;
+  if (actual != expected) {
+    hmx_test_report_message(
+        "%s: %llu tiles element by element, expected %llu\n", case_name,
+        (unsigned long long)actual, (unsigned long long)expected);
+    return 1;
   }
   return 0;
 }

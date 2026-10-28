@@ -7,6 +7,7 @@
 
 #include "hexagon/allocator.h"
 #include "hexagon/api.h"
+#include "hexagon/arm_dsp/profiler.h"
 #include "hexagon/buffer.h"
 #include "hexagon/channel.h"
 #include "hexagon/command_buffer.h"
@@ -133,6 +134,10 @@ struct iree_hal_hexagon_device_t {
   uint64_t next_profile_session_id;
   // Submission id of the next profiled execution.
   iree_atomic_int64_t next_profile_submission_id;
+  // Zones the active session's counters name: the DSP times them.
+  uint32_t profile_zone_count;
+  char profile_zone_names[HEXAGON_PROFILER_MAX_COUNTERS]
+                         [HEXAGON_PROFILER_COUNTER_NAME_SIZE];
 
   // + trailing identifier string storage
 };
@@ -1070,8 +1075,8 @@ static iree_status_t iree_hal_hexagon_device_queue_execute_cmd_buf(
   if (profiled) {
     iree_status_t status_profiler =
         iree_hal_hexagon_alloc_and_init_profiler_data(
-            command_buffer, &device->options, &profiler_data,
-            &profiler_data_size);
+            command_buffer, &device->options, device->profile_zone_count,
+            device->profile_zone_names, &profiler_data, &profiler_data_size);
     if (!iree_status_is_ok(status_profiler)) {
       rpcmem_free(bind_tab_data);
       return status_profiler;
@@ -1203,6 +1208,64 @@ iree_hal_hexagon_device_queue_flush(iree_hal_device_t *base_device,
   return iree_ok_status();
 }
 
+// Resolves the profile's counter selection into zones: each name is one that
+// generated code may time, so any name of 1 to 31 bytes is a counter.
+static iree_status_t iree_hal_hexagon_device_select_zones(
+    iree_hal_hexagon_device_t *device,
+    const iree_hal_device_profiling_options_t *options,
+    iree_hal_local_profile_counter_t *out_counters,
+    iree_host_size_t *out_count) {
+  *out_count = 0;
+  if (!iree_hal_device_profiling_options_requests_counter_samples(options)) {
+    return iree_ok_status();
+  }
+  // The DSP fills its buffer only while it times dispatches.
+  if (!iree_hal_device_profiling_options_requests_data(
+          options, IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS)) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "Hexagon counters time zones of dispatches: "
+                            "request dispatch-events with them");
+  }
+  const iree_host_size_t count =
+      options->counter_set_count == 1
+          ? options->counter_sets[0].counter_name_count
+          : 0;
+  if (count == 0 || count > HEXAGON_PROFILER_MAX_COUNTERS) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "Hexagon counters are one set of 1 to %d zone "
+                            "names",
+                            HEXAGON_PROFILER_MAX_COUNTERS);
+  }
+  memset(device->profile_zone_names, 0, sizeof(device->profile_zone_names));
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    const iree_string_view_t name = options->counter_sets[0].counter_names[i];
+    if (name.size == 0 || name.size >= HEXAGON_PROFILER_COUNTER_NAME_SIZE) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "Hexagon zone names have 1 to %d bytes, not "
+                              "'%.*s'",
+                              HEXAGON_PROFILER_COUNTER_NAME_SIZE - 1,
+                              (int)name.size, name.data);
+    }
+    for (iree_host_size_t j = 0; j < i; ++j) {
+      if (iree_string_view_equal(name, out_counters[j].name)) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "Hexagon zone '%.*s' is requested twice",
+                                (int)name.size, name.data);
+      }
+    }
+    memcpy(device->profile_zone_names[i], name.data, name.size);
+    out_counters[i] = (iree_hal_local_profile_counter_t){
+        .name = name,
+        .unit = IREE_HAL_PROFILE_COUNTER_UNIT_NONE,
+        .description = IREE_SV("DSP timer ticks in the zone, or the slow "
+                               "path's count, summed over the dispatch's "
+                               "workgroups"),
+    };
+  }
+  *out_count = count;
+  return iree_ok_status();
+}
+
 static iree_status_t iree_hal_hexagon_device_profiling_begin(
     iree_hal_device_t *base_device,
     const iree_hal_device_profiling_options_t *options) {
@@ -1214,17 +1277,24 @@ static iree_status_t iree_hal_hexagon_device_profiling_begin(
   const iree_hal_device_profiling_data_families_t recorded =
       IREE_HAL_DEVICE_PROFILING_DATA_HOST_EXECUTION_EVENTS |
       IREE_HAL_DEVICE_PROFILING_DATA_EXECUTABLE_METADATA |
-      IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS;
+      IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS |
+      IREE_HAL_DEVICE_PROFILING_DATA_COUNTER_SAMPLES;
   if (!iree_all_bits_set(recorded, options->data_families)) {
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                             "Hexagon profiles record only host-execution, "
-                            "executable-metadata and dispatch-events");
+                            "executable-metadata, dispatch-events and "
+                            "counters");
   }
   if (!iree_hal_profile_capture_filter_is_default(&options->capture_filter)) {
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                             "Hexagon profiles record every dispatch: no "
                             "capture filter");
   }
+
+  iree_hal_local_profile_counter_t counters[HEXAGON_PROFILER_MAX_COUNTERS];
+  iree_host_size_t counter_count = 0;
+  IREE_RETURN_IF_ERROR(iree_hal_hexagon_device_select_zones(
+      device, options, counters, &counter_count));
 
   const iree_hal_local_profile_queue_scope_t scope =
       iree_hal_hexagon_device_profile_scope(device);
@@ -1244,12 +1314,18 @@ static iree_status_t iree_hal_hexagon_device_profiling_begin(
       .device_records = &device_record,
       .queue_record_count = 1,
       .queue_records = &queue_record,
-      // The DSP times the dispatches; the host appends them after a call.
-      .producer_data_families = IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS,
+      // The DSP times the dispatches and their zones; the host appends them
+      // after a call.
+      .producer_data_families = IREE_HAL_DEVICE_PROFILING_DATA_DISPATCH_EVENTS |
+                                IREE_HAL_DEVICE_PROFILING_DATA_COUNTER_SAMPLES,
+      .counter_set_name = IREE_SV("zones"),
+      .counter_count = counter_count,
+      .counters = counters,
   };
   IREE_RETURN_IF_ERROR(iree_hal_local_profile_recorder_create(
       &recorder_options, options, device->host_allocator,
       &device->profile_recorder));
+  device->profile_zone_count = (uint32_t)counter_count;
   iree_atomic_store(&device->next_profile_submission_id, 1,
                     iree_memory_order_relaxed);
   return iree_ok_status();
@@ -1266,6 +1342,7 @@ iree_hal_hexagon_device_profiling_end(iree_hal_device_t *base_device) {
   iree_hal_hexagon_device_t *device = iree_hal_hexagon_device_cast(base_device);
   iree_hal_local_profile_recorder_t *recorder = device->profile_recorder;
   device->profile_recorder = NULL;
+  device->profile_zone_count = 0;
   iree_status_t status = iree_hal_local_profile_recorder_end(recorder);
   iree_hal_local_profile_recorder_destroy(recorder);
   return status;

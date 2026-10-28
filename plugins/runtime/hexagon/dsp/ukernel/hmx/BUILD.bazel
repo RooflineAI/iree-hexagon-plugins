@@ -32,6 +32,7 @@ cc_library(
         "//constraints:cpu_hexagon",
         "//constraints:os_qurt",
     ],
+    deps = ["//plugins/runtime/hexagon/dsp:slow_paths"],
     # Generated executables reference these symbols, but the skeleton itself
     # does not. Retain all entry points for loader-time symbol resolution.
     alwayslink = True,

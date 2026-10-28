@@ -23,13 +23,28 @@
 iree_status_t iree_hal_hexagon_alloc_and_init_profiler_data(
     iree_hal_command_buffer_t *command_buffer,
     const iree_hal_hexagon_device_options_t *device_options,
+    uint32_t counter_count,
+    const char (*counter_names)[HEXAGON_PROFILER_COUNTER_NAME_SIZE],
     uint8_t **profiler_data, iree_host_size_t *profiler_data_size) {
   iree_hal_hexagon_command_buffer_t *hexagon_command_buffer =
       (iree_hal_hexagon_command_buffer_t *)command_buffer;
 
-  *profiler_data_size = sizeof(hexagon_rt_prof_header_t) +
-                        hexagon_command_buffer->profiler_record_capacity *
-                            sizeof(hexagon_rt_prof_record_t);
+  // A zone row per command, indexed by command index.
+  uint32_t row_count = 0;
+  if (counter_count) {
+    const iree_hal_profile_command_operation_record_t *operations = NULL;
+    iree_host_size_t operation_count = 0;
+    iree_hal_hexagon_command_buffer_profile_operations(
+        command_buffer, &operations, &operation_count);
+    row_count = (uint32_t)operation_count;
+  }
+  const iree_host_size_t rows_offset =
+      iree_host_align(sizeof(hexagon_rt_prof_header_t) +
+                          hexagon_command_buffer->profiler_record_capacity *
+                              sizeof(hexagon_rt_prof_record_t),
+                      sizeof(uint64_t));
+  *profiler_data_size = rows_offset + (iree_host_size_t)row_count *
+                                          counter_count * sizeof(uint64_t);
   if (*profiler_data_size >
       INT_MAX /* max size supported by rpcmem_alloc() */) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -48,6 +63,13 @@ iree_status_t iree_hal_hexagon_alloc_and_init_profiler_data(
   hexagon_rt_prof_header_t *header = (hexagon_rt_prof_header_t *)*profiler_data;
 
   header->num_records = hexagon_command_buffer->profiler_record_capacity;
+  header->counter_count = counter_count;
+  header->counter_row_count = row_count;
+  header->counter_rows_offset = (uint32_t)rows_offset;
+  if (counter_count) {
+    memcpy(header->counter_names, counter_names,
+           counter_count * sizeof(*counter_names));
+  }
 #if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
   uint32_t count = device_options ? device_options->pmu_event_ids_count : 0;
   for (uint32_t i = 0; i < HEXAGON_PMU_COUNTERS; ++i) {
@@ -136,6 +158,8 @@ iree_status_t iree_hal_hexagon_record_profiler_data(
   // Dispatches may run concurrently on the DSP, so its KERNEL records come in
   // the order the dispatches started, each naming its command. The events go
   // out in command order; the search starts after the last record found.
+  const uint64_t *counter_rows =
+      (const uint64_t *)(profiler_data + header->counter_rows_offset);
   uint32_t kernel_count = 0;
   for (uint32_t i = 0; i < count; ++i) {
     if (records[i].zone_type == KERNEL) {
@@ -180,8 +204,25 @@ iree_status_t iree_hal_hexagon_record_profiler_data(
            sizeof(event.workgroup_size));
     event.start_tick = record->start_timer_ticks_timestamp;
     event.end_tick = record->stop_timer_ticks_timestamp;
+    uint64_t event_id = 0;
     IREE_RETURN_IF_ERROR(iree_hal_local_profile_recorder_append_dispatch_event(
-        recorder, &event, /*out_event_id=*/NULL));
+        recorder, &event, &event_id));
+    if (header->counter_count) {
+      iree_hal_local_profile_counter_sample_info_t sample =
+          iree_hal_local_profile_counter_sample_info_default();
+      sample.scope = scope;
+      sample.dispatch_event_id = event_id;
+      sample.submission_id = submission_id;
+      sample.command_buffer_id = dispatch->command_buffer_id;
+      sample.executable_id = dispatch->executable_id;
+      sample.command_index = dispatch->command_index;
+      sample.function_ordinal = dispatch->function_ordinal;
+      sample.values =
+          counter_rows + dispatch->command_index * header->counter_count;
+      IREE_RETURN_IF_ERROR(
+          iree_hal_local_profile_recorder_append_counter_sample(recorder,
+                                                                &sample));
+    }
   }
   if (kernel_count != dispatch_count) {
     return iree_make_status(IREE_STATUS_DATA_LOSS,

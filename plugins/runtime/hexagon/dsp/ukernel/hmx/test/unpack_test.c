@@ -83,7 +83,8 @@ static int run_unpack_f16_case(hmx_test_resource_t *resource,
 static int run_unpack_f32_case(hmx_test_resource_t *resource,
                                const char *case_name, uint32_t rows,
                                uint32_t cols, uint32_t stride,
-                               uint32_t row_tiles, uint32_t col_tiles) {
+                               uint32_t row_tiles, uint32_t col_tiles,
+                               uint32_t scalar_tiles) {
   hmx_test_arena_reset(resource);
   size_t packed_size = (size_t)row_tiles * col_tiles * HMX_TEST_TILE_BYTES;
   size_t checked_packed_size = packed_size + HMX_TEST_CANARY_BYTES;
@@ -122,6 +123,7 @@ static int run_unpack_f32_case(hmx_test_resource_t *resource,
       hmx_test_compare_f32(case_name, actual, expected, destination_count);
   failures += hmx_test_compare_bytes(case_name, packed, packed_expected,
                                      checked_packed_size);
+  failures += hmx_test_compare_scalar_tiles(case_name, scalar_tiles);
   return failures;
 }
 
@@ -143,17 +145,17 @@ int main(int argc, char **argv) {
   failures += run_unpack_f16_case(&resource, "unpack_f16_add_ragged_35x37", 35u,
                                   37u, 41u, 3u, 3u);
   failures += run_unpack_f32_case(&resource, "unpack_f32_full_32x32", 32u, 32u,
-                                  32u, 1u, 1u);
+                                  32u, 1u, 1u, 0u);
   failures += run_unpack_f32_case(&resource, "unpack_f32_ragged_35x37", 35u,
-                                  37u, 41u, 3u, 3u);
+                                  37u, 41u, 3u, 3u, 4u);
   // Whole rows of 32 columns, fewer than a tile's, as a convolution's output
   // row of 25 pixels: rows past them keep their values.
   failures += run_unpack_f32_case(&resource, "unpack_f32_rows_25x64", 25u, 64u,
-                                  64u, 1u, 2u);
+                                  64u, 1u, 2u, 0u);
   // Ragged tiles of rows whose stride is whole tiles: what lies past the
   // columns keeps its values.
   failures += run_unpack_f32_case(&resource, "unpack_f32_aligned_ragged_52x52",
-                                  52u, 52u, 64u, 2u, 2u);
+                                  52u, 52u, 64u, 2u, 2u, 0u);
 
   rc = hmx_test_resource_release(&resource);
   if (rc != 0) {

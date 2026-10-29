@@ -118,3 +118,44 @@ func.func @tile_dynamic_unpack_dest(
       -> tensor<35x?xf32>
   return %result : tensor<35x?xf32>
 }
+
+// -----
+
+// A rectangular panel retains all K tiles and its outer grid strides.
+#tile_config = #iree_hexagon.lowering_config<vector_common_parallel = [2, 1]>
+
+// CHECK-LABEL: func.func @tile_matmul_panel(
+// CHECK: scf.for
+// CHECK: scf.for
+// CHECK: %[[LHS:.+]] = tensor.extract_slice %{{.+}}[{{.+}}, 0, 0, 0, 0] [2, 3, 16, 32, 2]
+// CHECK: %[[RHS:.+]] = tensor.extract_slice %{{.+}}[0, {{.+}}, 0, 0, 0] [3, 1, 16, 32, 2]
+// CHECK: %[[ACC:.+]] = tensor.extract_slice %{{.+}}[{{.+}}, {{.+}}, 0, 0, 0] [2, 1, 16, 32, 2]
+// CHECK: %[[PANEL:.+]] = iree_hexagon.hmx.tensor_matmul ins(%[[LHS]], %[[RHS]]
+// CHECK-SAME: outs(%[[ACC]] : tensor<2x1x16x32x2xf16>)
+// CHECK: tensor.insert_slice %[[PANEL]] into %{{.+}}[{{.+}}, {{.+}}, 0, 0, 0] [2, 1, 16, 32, 2]
+func.func @tile_matmul_panel(%lhs: tensor<4x3x16x32x2xf16>, %rhs: tensor<3x4x16x32x2xf16>, %acc: tensor<4x4x16x32x2xf16>) -> tensor<4x4x16x32x2xf16> {
+  %result = iree_hexagon.hmx.tensor_matmul
+    ins(%lhs, %rhs : tensor<4x3x16x32x2xf16>, tensor<3x4x16x32x2xf16>)
+    outs(%acc : tensor<4x4x16x32x2xf16>) {lowering_config = #tile_config}
+    -> tensor<4x4x16x32x2xf16>
+  return %result : tensor<4x4x16x32x2xf16>
+}
+
+// -----
+
+#tile_config = #iree_hexagon.lowering_config<vector_common_parallel = [2, 1]>
+
+// CHECK-LABEL: func.func @tile_unpack_panel(
+// CHECK: scf.for
+// CHECK: scf.for
+// CHECK: %[[SOURCE:.+]] = tensor.extract_slice %{{.+}}[{{.+}}, {{.+}}, 0, 0, 0] [2, 1, 16, 32, 2]
+// CHECK: %[[DEST:.+]] = tensor.extract_slice %{{.+}}[{{.+}}, {{.+}}] [64, 32] [1, 1]
+// CHECK: %[[PANEL:.+]] = iree_hexagon.hmx.tensor_unpack ins(%[[SOURCE]] : tensor<2x1x16x32x2xf16>) outs(%[[DEST]] : tensor<64x32xf32>)
+// CHECK: tensor.insert_slice %[[PANEL]] into %{{.+}}[{{.+}}, {{.+}}] [64, 32] [1, 1]
+func.func @tile_unpack_panel(%source: tensor<4x4x16x32x2xf16>, %dest: tensor<128x128xf32>) -> tensor<128x128xf32> {
+  %result = iree_hexagon.hmx.tensor_unpack
+    ins(%source : tensor<4x4x16x32x2xf16>)
+    outs(%dest : tensor<128x128xf32>) <dim = 0>
+    {lowering_config = #tile_config} -> tensor<128x128xf32>
+  return %result : tensor<128x128xf32>
+}

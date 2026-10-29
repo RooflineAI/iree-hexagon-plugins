@@ -41,6 +41,8 @@ iree_lit_test_suite(
             "codegen/ir/hmx_fusion_interface.mlir",
             "codegen/ir/hmx_ops.mlir",
             "codegen/ir/hmx_ops_invalid.mlir",
+            "codegen/ir/hmx_pack_tiling.mlir",
+            "codegen/ir/hmx_ragged_unpack_fusion.mlir",
             "codegen/ir/hmx_tiling_interface.mlir",
             "codegen/ir/lowering_config.mlir",
             "codegen/ir/profiler_marker_ops.mlir",

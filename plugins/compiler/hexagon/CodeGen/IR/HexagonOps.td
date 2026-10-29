@@ -322,7 +322,11 @@ def IREEHexagon_TensorHmxMatmulOp :
 def IREEHexagon_TensorHmxPackOp :
     IREEHexagon_Op<"hmx.tensor_pack",
                    [AllTypesMatch<["dest", "result"]>,
-                    DestinationStyleOpInterface, Pure]> {
+                    DestinationStyleOpInterface,
+                    DeclareOpInterfaceMethods<TilingInterface,
+                       ["getIterationDomain", "getLoopIteratorTypes",
+                        "getResultTilePosition", "getTiledImplementation",
+                        "generateResultTileValue"]>, Pure]> {
   let summary = "Tensor-level in-tile row-pair interleave into HMX layout";
   let description = [{
     Pure tensor form of the HMX input layout transform. It interleaves `source`

@@ -1030,7 +1030,15 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
     profiler_measurement_finish_and_record(prof_record);
     return AEE_EBADPARM;
   }
-  bool use_team = !uses_hmx && threads == 1 && workgroups;
+  // Run a single workgroup inline while the team is parked. There is no
+  // parallel work to expose, and servicing its synchronous HMX requests
+  // through another thread only adds handoffs. Once the team is active,
+  // keep submitting work to it to avoid parking and waking the HVX contexts
+  // between dependent dispatches. Prepared DMA stages require a worker even
+  // when the dispatch contains only one workgroup.
+  bool use_team =
+      !uses_hmx && threads == 1 && workgroups &&
+      (workgroups > 1 || task->pipelined_workgroups || sched->team_active);
   uint32_t workers = 1;
   task->slice_bytes = vtcm_bytes;
   if (use_team) {

@@ -23,7 +23,6 @@
 #include "hexagon/dsp/pmu/hexagon_pmu.h"
 #include "hexagon/dsp/power_mode.h"
 #include "hexagon/dsp/residency.h"
-#include "hexagon/dsp/rt/async_runtime.h"
 #include "hexagon/dsp/rt/executable_library.h"
 #include "hexagon/dsp/rt/profiler.h"
 #include "hexagon/dsp/rt/vtcm_partition.h"
@@ -528,14 +527,6 @@ static int hexa_cmd_buf_resolve(const hexagon_rt_arm_dsp_buf_ref_t *buf_ref,
   return out_res_buf->dsp_vaddr ? AEE_SUCCESS : AEE_EBADITEM;
 }
 
-/// Completion notification from workers to the master.
-typedef struct hexa_cmd_buf_done_s {
-  qurt_mutex_t mutex;
-  qurt_cond_t cond;
-  /// dispatches completed by workers and not yet finished by the master
-  uint32_t num_completed;
-} hexa_cmd_buf_done_t;
-
 /// Execution state of a dispatch task.
 typedef enum hexa_cmd_buf_task_state_e {
   /// prepared and not executed yet, or still executing
@@ -569,10 +560,17 @@ typedef struct hexa_cmd_buf_task_s {
   /// cost about 1 us each.
   uint8_t *dispatch_arrays;
   size_t dispatch_arrays_size;
-  /// completion notification of the master
-  hexa_cmd_buf_done_t *done_notify;
-  /// set by the worker once the dispatch has been executed, guarded by
-  /// done_notify->mutex
+  hexagon_rt_team_task_t team_task;
+  size_t slice_bytes;
+  size_t shared_bytes;
+  size_t persistent_bytes;
+  bool pipelined_workgroups;
+  hexagon_rt_prof_zones_t worker_zones[HEXAGON_RT_TEAM_WORKERS];
+  bool ordered_workgroups;
+  uint32_t workgroups_left;
+  uint32_t profile_started;
+  hexagon_rt_prof_record_t *kernel_record;
+  /// Final state, read and written only by the master.
   hexa_cmd_buf_task_state_t state;
   /// submitted to a worker and not finished yet, master only
   bool in_flight;
@@ -589,8 +587,8 @@ typedef struct hexa_cmd_buf_sched_s {
   hexa_cmd_buf_task_t *tasks;
   /// number of tasks in flight (submitted to workers and not finished yet)
   uint32_t num_in_flight;
-  /// notified by a worker each time it completes a dispatch
-  hexa_cmd_buf_done_t done_notify;
+  hexagon_rt_team_t *team;
+  bool team_active;
   /// Bookkeeping about VTCM usage:
   /// size of the global VTCM pool
   size_t vtcm_pool_size;
@@ -734,6 +732,10 @@ static int hexa_cmd_buf_prepare_dispatch(
   // any number of threads.
   const hexagon_executable_dispatch_attrs_t *attrs =
       hexagon_dsp_function_get_attrs(function);
+  task->shared_bytes = 0;
+  task->persistent_bytes = 0;
+  task->pipelined_workgroups = false;
+  task->ordered_workgroups = false;
   *out_vtcm_bytes = HEXAGON_RT_VTCM_PARTITION_ALL;
   *out_uses_hmx = true;
   *out_threads = (uint64_t)INT64_MAX;
@@ -742,6 +744,24 @@ static int hexa_cmd_buf_prepare_dispatch(
     *out_uses_hmx =
         (attrs->hexagon_flags & HEXAGON_DISPATCH_FLAG_USES_HMX) != 0;
     *out_threads = attrs->threads;
+    if (attrs->shared_vtcm_bytes > SIZE_MAX - 2047)
+      return AEE_EBADPARM;
+    task->shared_bytes =
+        ((size_t)attrs->shared_vtcm_bytes + 2047) & ~(size_t)2047;
+    task->ordered_workgroups =
+        (attrs->hexagon_flags & HEXAGON_DISPATCH_FLAG_ORDERED_WORKGROUPS) != 0;
+    task->pipelined_workgroups =
+        (attrs->hexagon_flags & HEXAGON_DISPATCH_FLAG_PIPELINED_WORKGROUPS) !=
+        0;
+    if (attrs->persistent_vtcm_bytes > SIZE_MAX - 2047 ||
+        attrs->persistent_vtcm_bytes > attrs->vtcm_bytes)
+      return AEE_EBADPARM;
+    task->persistent_bytes =
+        (attrs->persistent_vtcm_bytes + 2047) & ~(size_t)2047;
+    if (task->pipelined_workgroups && (*out_uses_hmx || attrs->threads != 1))
+      return AEE_EBADPARM;
+    if (task->ordered_workgroups && attrs->threads != 1)
+      return AEE_EBADPARM;
     if (attrs->vtcm_bytes != (uint64_t)INT64_MAX) {
       *out_vtcm_bytes = (size_t)attrs->vtcm_bytes;
     }
@@ -782,7 +802,8 @@ hexa_cmd_buf_run_dispatch(hexa_cmd_buf_task_t *task) {
            ++wg_id_x) {
 
         // The dispatch declares the VTCM of one workgroup.
-        // Each workgroup starts with an empty partition.
+        // Each workgroup starts with an empty partition, but for the
+        // dispatch's shared and persistent VTCM.
         hexagon_rt_vtcm_partition_reset(&task->vtcm_partition);
 
         // build workgroup state - must be aligned at 16 bytes, because dispatch
@@ -836,48 +857,95 @@ static void hexa_cmd_buf_finish_dispatch(hexa_cmd_buf_sched_t *sched,
   task->in_flight = false;
 }
 
-/// Worker thread entry point: execute the dispatch and notify the master.
-static void hexa_cmd_buf_task_worker(void *arg) {
-  hexa_cmd_buf_task_t *task = (hexa_cmd_buf_task_t *)arg;
-  hexa_cmd_buf_task_state_t state = hexa_cmd_buf_run_dispatch(task);
-  // notify master of completion and mark this task completed
-  hexa_cmd_buf_done_t *done_notify = task->done_notify;
-  qurt_mutex_lock(&done_notify->mutex);
-  task->state = state;
-  ++done_notify->num_completed;
-  qurt_cond_signal(&done_notify->cond);
-  qurt_mutex_unlock(&done_notify->mutex);
-}
+// One workgroup on a team worker. Its VTCM allocator state is private even
+// while another worker calls the same function with the same bindings.
+static int hexa_cmd_buf_run_workgroup(void *argument, uint32_t index,
+                                      uint32_t worker) {
+  hexa_cmd_buf_task_t *task = argument;
+  HEXAGON_ALIGNAS(16)
+  hexagon_executable_dispatch_state_t dispatch = task->dispatch_state;
+  hexagon_rt_vtcm_partition_t partition = task->vtcm_partition;
+  if (partition.base)
+    partition.base += task->shared_bytes + worker * task->slice_bytes;
+  partition.size = task->slice_bytes;
+  partition.persistent_base = partition.base;
+  partition.persistent_size = task->persistent_bytes;
+  hexagon_rt_vtcm_partition_reset(&partition);
+  uint32_t x = index % dispatch.workgroup_count_x;
+  index /= dispatch.workgroup_count_x;
+  uint32_t y = index % dispatch.workgroup_count_y;
+  uint32_t z = index / dispatch.workgroup_count_y;
+  HEXAGON_ALIGNAS(16)
+  hexagon_executable_workgroup_state_t workgroup = {.workgroup_id_x = x,
+                                                    .workgroup_id_y = y,
+                                                    .workgroup_id_z = z,
+                                                    .processor_id = worker,
+                                                    .vtcm_partition =
+                                                        &partition};
 
-/**
- * @brief Wait until a dispatch running on a worker has completed and finish
- *        it. Must only be called with dispatches in flight.
- * @param[in,out] sched scheduler state
- *
- * A worker sets the task state and counts the completion under the same lock,
- * so each counted completion matches a task that is done and not finished
- * yet.
- */
-static void hexa_cmd_buf_sched_wait_one(hexa_cmd_buf_sched_t *sched) {
-  assert(sched->num_in_flight > 0);
-  hexa_cmd_buf_done_t *done_notify = &sched->done_notify;
-  uint32_t task_idx = sched->max_concurrent;
-  qurt_mutex_lock(&done_notify->mutex);
-  while (done_notify->num_completed == 0) {
-    qurt_cond_wait(&done_notify->cond, &done_notify->mutex);
-  }
-  --done_notify->num_completed;
-  // search which task completed
-  for (uint32_t idx = 0; idx < sched->max_concurrent; ++idx) {
-    if (sched->tasks[idx].in_flight &&
-        sched->tasks[idx].state != HEXA_CMD_BUF_TASK_RUNNING) {
-      task_idx = idx;
-      break;
+  // One KERNEL record spanning the first to the last workgroup, regardless
+  // of which workers execute them. Phase counters sum the workers' time.
+  if (dispatch.prof_context) {
+    uint32_t unstarted = 0;
+    if (__atomic_compare_exchange_n(&task->profile_started, &unstarted, 1,
+                                    false, __ATOMIC_ACQUIRE,
+                                    __ATOMIC_RELAXED)) {
+      task->kernel_record = profiler_measurement_start(dispatch.prof_context,
+                                                       KERNEL, task->func_name);
+      if (task->kernel_record)
+        task->kernel_record->command_index = task->command_index;
+      __atomic_store_n(&task->profile_started, 2, __ATOMIC_RELEASE);
+    } else {
+      while (__atomic_load_n(&task->profile_started, __ATOMIC_ACQUIRE) != 2)
+        __asm__ __volatile__("pause(#16)");
     }
   }
-  qurt_mutex_unlock(&done_notify->mutex);
-  --sched->num_in_flight;
-  hexa_cmd_buf_finish_dispatch(sched, task_idx);
+  hexagon_rt_prof_zones_t zones;
+  profiler_zones_begin(dispatch.prof_context, task->command_index,
+                       task->pipelined_workgroups ? &task->worker_zones[worker]
+                                                  : &zones);
+  bool counters = dispatch.prof_context && dispatch.prof_context->counter_rows;
+  uint64_t entered = counters ? hexagon_runtime_zone_begin() : 0;
+  int error = task->dispatch_func(task->environment, &dispatch, &workgroup);
+  if (counters)
+    hexagon_runtime_zone_end("worker_entry", entered);
+  if (!task->pipelined_workgroups)
+    profiler_zones_end();
+  if (!task->pipelined_workgroups && dispatch.prof_context &&
+      __atomic_fetch_sub(&task->workgroups_left, 1, __ATOMIC_ACQ_REL) == 1)
+    profiler_measurement_finish_and_record(task->kernel_record);
+  return error;
+}
+
+static void hexa_cmd_buf_finish_worker(void *argument, uint32_t worker) {
+  hexa_cmd_buf_task_t *task = argument;
+  // Even a worker that claimed no items participates in finish. Install its
+  // zones here too, and include outstanding output transfers in the kernel.
+  profiler_zones_begin(task->dispatch_state.prof_context, task->command_index,
+                       &task->worker_zones[worker]);
+  hexagon_runtime_workgroup_dma_drain();
+  profiler_zones_end();
+  if (task->dispatch_state.prof_context &&
+      __atomic_fetch_sub(&task->workgroups_left, 1, __ATOMIC_ACQ_REL) == 1)
+    profiler_measurement_finish_and_record(task->kernel_record);
+}
+
+static void hexa_cmd_buf_sched_wait_one(hexa_cmd_buf_sched_t *sched) {
+  assert(sched->num_in_flight > 0);
+  for (;;) {
+    hexagon_rt_team_poll(sched->team);
+    for (uint32_t i = 0; i < sched->max_concurrent; ++i) {
+      hexa_cmd_buf_task_t *task = &sched->tasks[i];
+      if (!task->in_flight || !hexagon_rt_team_complete(&task->team_task))
+        continue;
+      task->state = task->team_task.error ? HEXA_CMD_BUF_TASK_FAILED
+                                          : HEXA_CMD_BUF_TASK_SUCCEEDED;
+      --sched->num_in_flight;
+      hexa_cmd_buf_finish_dispatch(sched, i);
+      return;
+    }
+    __asm__ __volatile__("pause(#16)");
+  }
 }
 
 /// Wait until all dispatches running on workers have completed.
@@ -944,14 +1012,51 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
   const char *name = task->func_name ? task->func_name : "(unnamed)";
 
   // A dispatch that does not even fit into the empty pool can never run.
-  if (vtcm_bytes != HEXAGON_RT_VTCM_PARTITION_ALL &&
-      vtcm_bytes > sched->vtcm_pool_size) {
+  if (task->shared_bytes > sched->vtcm_pool_size ||
+      (vtcm_bytes != HEXAGON_RT_VTCM_PARTITION_ALL &&
+       vtcm_bytes > sched->vtcm_pool_size - task->shared_bytes)) {
     FARF(ERROR,
          "HEXAGON-DISPATCH-RESOURCES-VIOLATION name=%s declared=%llu "
          "vtcm_pool=%llu",
          name, (unsigned long long)vtcm_bytes,
          (unsigned long long)sched->vtcm_pool_size);
     abort();
+  }
+
+  uint64_t workgroups = (uint64_t)task->dispatch_state.workgroup_count_x *
+                        task->dispatch_state.workgroup_count_y *
+                        task->dispatch_state.workgroup_count_z;
+  if (workgroups > UINT32_MAX) {
+    profiler_measurement_finish_and_record(prof_record);
+    return AEE_EBADPARM;
+  }
+  bool use_team = !uses_hmx && threads == 1 && workgroups;
+  uint32_t workers = 1;
+  task->slice_bytes = vtcm_bytes;
+  if (use_team) {
+    workers = workgroups < HEXAGON_RT_TEAM_WORKERS ? (uint32_t)workgroups
+                                                   : HEXAGON_RT_TEAM_WORKERS;
+    if (vtcm_bytes == HEXAGON_RT_VTCM_PARTITION_ALL) {
+      workers = 1;
+      task->slice_bytes = sched->vtcm_pool_size - task->shared_bytes;
+    } else if (vtcm_bytes) {
+      task->slice_bytes = (vtcm_bytes + 2047) & ~(size_t)2047;
+      size_t slices =
+          (sched->vtcm_pool_size - task->shared_bytes) / task->slice_bytes;
+      if (workers > slices)
+        workers = (uint32_t)slices;
+    }
+    vtcm_bytes = task->shared_bytes + task->slice_bytes * workers;
+  } else {
+    if (vtcm_bytes != HEXAGON_RT_VTCM_PARTITION_ALL)
+      vtcm_bytes += task->shared_bytes;
+    // Legacy HMX and internally threaded code needs the master/pool's HVX
+    // contexts. No team worker may retain one while that code runs.
+    hexa_cmd_buf_sched_drain(sched);
+    if (sched->team_active) {
+      hexagon_rt_team_end(sched->team);
+      sched->team_active = false;
+    }
   }
 
   // Wait until the partition can be carved out of the pool.
@@ -978,11 +1083,17 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
     hexa_cmd_buf_sched_wait_one(sched);
   }
   sched->vtcm_in_use += task->vtcm_partition.size;
+  task->vtcm_partition.shared_base = task->vtcm_partition.base;
+  task->vtcm_partition.shared_size = task->shared_bytes;
+  task->vtcm_partition.persistent_base =
+      task->vtcm_partition.base ? task->vtcm_partition.base + task->shared_bytes
+                                : NULL;
+  task->vtcm_partition.persistent_size = task->persistent_bytes;
+  task->vtcm_partition.front = task->shared_bytes;
 
-  // The master holds the HMX lock, so HMX dispatches run here. Workers that
-  // are already running keep going in the meantime, except for a dispatch with
-  // thread tasks, see above.
-  if (uses_hmx || sched->max_concurrent == 1) {
+  // Direct HMX and internally threaded code runs on the master with the
+  // team parked. Serviced HMX calls can instead run from team workgroups.
+  if (!use_team) {
     profiler_measurement_finish_and_record(prof_record);
     task->state = hexa_cmd_buf_run_dispatch(task);
     hexa_cmd_buf_finish_dispatch(sched, task_idx);
@@ -990,11 +1101,30 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
     return sched->status;
   }
 
-  // give the dispatch to a worker to execute
+  if (!sched->team_active) {
+    hexagon_rt_team_begin(sched->team);
+    sched->team_active = true;
+  }
+  task->workgroups_left =
+      task->pipelined_workgroups ? workers : (uint32_t)workgroups;
+  task->profile_started = 0;
+  task->kernel_record = NULL;
+  // Do not zero the completion window here: a large aggregate assignment can
+  // take an HVX context on the master. Submit initializes it with scalar
+  // stores.
+  task->team_task.run = hexa_cmd_buf_run_workgroup;
+  task->team_task.prepare =
+      task->pipelined_workgroups ? hexa_cmd_buf_run_workgroup : NULL;
+  task->team_task.finish =
+      task->pipelined_workgroups ? hexa_cmd_buf_finish_worker : NULL;
+  task->team_task.context = task;
+  task->team_task.workgroups = (uint32_t)workgroups;
+  task->team_task.workers = workers;
+  task->team_task.ordered = task->ordered_workgroups;
   task->state = HEXA_CMD_BUF_TASK_RUNNING;
   task->in_flight = true;
   ++sched->num_in_flight;
-  hexagon_rt_async_execute(hexa_cmd_buf_task_worker, task);
+  hexagon_rt_team_submit(sched->team, &task->team_task);
   profiler_measurement_finish_and_record(prof_record);
   return AEE_SUCCESS;
 }
@@ -1200,12 +1330,14 @@ static int hexa_cmd_buf_walk_cmds(hexa_cmd_buf_sched_t *sched,
 static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
                                   const hexa_cmd_buf_bufs_t *bufs,
                                   uint32_t max_concurrent,
+                                  hexagon_rt_team_t *team,
                                   hexagon_rt_prof_context_t *prof_context) {
   if (max_concurrent < 1) {
     max_concurrent = 1;
   }
   hexa_cmd_buf_sched_t sched = {
       .max_concurrent = max_concurrent,
+      .team = team,
       .tasks = NULL,
       .num_in_flight = 0,
       // Also binds the VTCM pool and the HMX lock to this thread before any
@@ -1236,12 +1368,7 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
       (uintptr_t)tasks_allocation, hexa_cmd_buf_task_t);
   for (uint32_t idx = 0; idx < max_concurrent; ++idx) {
     memset(&sched.tasks[idx], 0, sizeof(sched.tasks[idx]));
-    sched.tasks[idx].done_notify = &sched.done_notify;
   }
-
-  qurt_mutex_init(&sched.done_notify.mutex);
-  qurt_cond_init(&sched.done_notify.cond);
-  sched.done_notify.num_completed = 0;
 
   err = hexa_cmd_buf_walk_cmds(&sched, cmd_buf_data, cmd_buf_size, bufs,
                                prof_context);
@@ -1255,8 +1382,8 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
     err = sched.status;
   }
 
-  qurt_cond_destroy(&sched.done_notify.cond);
-  qurt_mutex_destroy(&sched.done_notify.mutex);
+  if (sched.team_active)
+    hexagon_rt_team_end(sched.team);
   for (uint32_t idx = 0; idx < max_concurrent; ++idx) {
     HAP_free(sched.tasks[idx].dispatch_arrays);
   }
@@ -1345,7 +1472,7 @@ hexa_cmd_buf_exec_buf(const hexagon_dsp_command_buffer_t *command_buffer,
   err = hexa_cmd_buf_exec_cmds(
       command_buffer->cmd_buf_data, command_buffer->cmd_buf_size, &bufs,
       hexagon_dsp_get_max_concurrent_dispatches(command_buffer->rpc_handle),
-      prof_context);
+      hexagon_dsp_get_worker_team(command_buffer->rpc_handle), prof_context);
 
   // flush cache of all buffers used by the command buffer, also on error to
   // publish whatever has been written so far

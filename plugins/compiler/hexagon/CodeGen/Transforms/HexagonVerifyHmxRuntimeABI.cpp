@@ -14,6 +14,7 @@
 #include "mlir/Analysis/DataFlow/SparseAnalysis.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/MemRef/Utils/MemRefUtils.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Support/LLVM.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -161,7 +162,7 @@ LogicalResult verifyPackRuntimePreconditions(IREE::Hexagon::HmxPackOp op,
                "source must have a non-overlapping row-major layout"),
            failure();
   }
-  if (!destType.getLayout().isIdentity()) {
+  if (!memref::isStaticShapeAndContiguousRowMajor(destType)) {
     return op.emitOpError(
                "destination must be a contiguous [..., 16, 32, 2] tile grid"),
            failure();
@@ -183,12 +184,10 @@ LogicalResult verifyUnpackRuntimePreconditions(IREE::Hexagon::HmxUnpackOp op,
           op, op.getDest(), "destination", destAlignment, solver))) {
     return failure();
   }
-  // A grid must be fully contiguous, which for the verified [..., 16, 32, 2]
-  // shape already implies the per-tile strides. A rank-3 tile is a subview of
-  // one, so only its innermost strides can be required.
-  bool sourceIsGrid = IREE::Hexagon::isHmxTileGrid(sourceType);
-  if (sourceIsGrid ? !sourceType.getLayout().isIdentity()
-                   : !hasContiguousTileSuffixLayout(sourceType)) {
+  // Only the first-element pointer and tile counts reach the runtime. Unit
+  // dimensions may have arbitrary strides; all varying dimensions must form
+  // a contiguous grid, including a rank-3 view of a single tile.
+  if (!memref::isStaticShapeAndContiguousRowMajor(sourceType)) {
     return op.emitOpError(
                "source must use a contiguous [..., 16, 32, 2] tile layout"),
            failure();
@@ -198,7 +197,7 @@ LogicalResult verifyUnpackRuntimePreconditions(IREE::Hexagon::HmxUnpackOp op,
                "destination must have a non-overlapping row-major layout"),
            failure();
   }
-  if (sourceIsGrid) {
+  if (IREE::Hexagon::isHmxTileGrid(sourceType)) {
     return verifyDynamicGridCoverage(op, op.getSource(), op.getDest(), false,
                                      "source");
   }

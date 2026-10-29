@@ -12,13 +12,13 @@
 #include "hexagon/dsp/device.h"
 #include "hexagon/dsp/power_mode.h"
 #include "hexagon/dsp/residency.h"
-#include "hexagon/dsp/rt/async_runtime.h"
 #include "hexagon_dsp.h"
 #include "qurt.h"
 
 /// Private data of Hexagon DSP RPC session.
 typedef struct hexagon_dsp_private_s {
   void *power_context;
+  hexagon_rt_team_t *team;
   /// max. number of dispatches executing at the same time, >= 1
   uint32_t max_concurrent_dispatches;
   /// buffers mapped into the DSP address space for this session
@@ -58,6 +58,14 @@ int hexagon_dsp_open(const char *uri, remote_handle64 *rpc_handle) {
     return rc;
   }
 
+  rc = hexagon_rt_team_create(&priv->team);
+  if (rc != AEE_SUCCESS) {
+    hexagon_dsp_power_state_cleanup(priv->power_context);
+    hexagon_dsp_residency_destroy(priv->residency);
+    free(priv);
+    return rc;
+  }
+
   // sequential until the host sets something else
   priv->max_concurrent_dispatches = 1;
 
@@ -74,6 +82,7 @@ int hexagon_dsp_open(const char *uri, remote_handle64 *rpc_handle) {
 int hexagon_dsp_close(remote_handle64 rpc_handle) {
   hexagon_dsp_private_t *priv = hexagon_dsp_get_priv(rpc_handle);
 
+  hexagon_rt_team_destroy(priv->team);
   hexagon_dsp_power_state_cleanup(priv->power_context);
 
   // the host frees its buffers when the session is gone, unmap them now
@@ -99,11 +108,11 @@ int hexagon_dsp_set_max_concurrent_dispatches(remote_handle64 rpc_handle,
   // bits 15..8 hold the number of 128 byte HVX contexts
   int64_t hvx_contexts = (qurt_hvx_get_units() >> 8) & 0xFF;
   if (max_concurrent_dispatches == 1) {
-    // sequential, does not need any HVX context or worker beyond the master
+    // One dispatch at a time; its workgroups may still use all workers.
     priv->max_concurrent_dispatches = 1;
     return AEE_SUCCESS;
   }
-  int64_t num_workers = hexagon_rt_async_num_workers();
+  int64_t num_workers = HEXAGON_RT_TEAM_WORKERS;
   int64_t limit = hvx_contexts < num_workers ? hvx_contexts : num_workers;
   assert(limit >= 1);
   if (max_concurrent_dispatches == 0) {
@@ -143,4 +152,8 @@ int hexagon_dsp_set_residency_budget(remote_handle64 rpc_handle,
 
 hexagon_dsp_residency_t *hexagon_dsp_get_residency(remote_handle64 rpc_handle) {
   return hexagon_dsp_get_priv(rpc_handle)->residency;
+}
+
+hexagon_rt_team_t *hexagon_dsp_get_worker_team(remote_handle64 rpc_handle) {
+  return hexagon_dsp_get_priv(rpc_handle)->team;
 }

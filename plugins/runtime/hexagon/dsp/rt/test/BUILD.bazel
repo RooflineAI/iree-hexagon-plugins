@@ -1,0 +1,23 @@
+# Copyright 2026 RooflineAI GmbH
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("//build_tools/bazel:hexagon_sim_test.bzl", "hexagon_sim_test")
+
+cc_binary(
+    name = "worker_team_test_module",
+    testonly = True,
+    srcs = ["worker_team_test.c"],
+    copts = ["-fvisibility=default"],
+    linkshared = True,
+    target_compatible_with = [
+        "//constraints:cpu_hexagon",
+        "//constraints:os_qurt",
+    ],
+    deps = ["//plugins/runtime/hexagon/dsp/rt:hexagon_rt_library"],
+)
+
+hexagon_sim_test(
+    name = "worker_team_sim_test",
+    module = ":worker_team_test_module",
+)

@@ -1,0 +1,101 @@
+// Copyright 2026 RooflineAI GmbH
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#ifndef HEXAGON_DSP_RT_WORKER_TEAM_H
+#define HEXAGON_DSP_RT_WORKER_TEAM_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define HEXAGON_RT_TEAM_WORKERS 6
+#define HEXAGON_RT_TEAM_CAPACITY 8
+#define HEXAGON_RT_HMX_ARGUMENT_BYTES 64
+#define HEXAGON_RT_COMPLETION_WINDOW 32
+
+typedef struct hexagon_rt_team_s hexagon_rt_team_t;
+
+// The caller owns a task until complete. Workers claim workgroups in order;
+// a workgroup may wait for an earlier one, never for a later one. A worker
+// index identifies its private VTCM slice in [0, workers). The team rotates
+// the physical workers assigned to those slices between dispatches.
+typedef struct hexagon_rt_team_task_s {
+  int (*run)(void *context, uint32_t workgroup, uint32_t worker);
+  // Optional prepare/finish callbacks enable one-item lookahead. Preparation
+  // may start input DMA, but must not wait for another workgroup or use HMX.
+  // finish runs once per participating worker, after all of its executes.
+  int (*prepare)(void *context, uint32_t workgroup, uint32_t worker);
+  void (*finish)(void *context, uint32_t worker);
+  void *context;
+  uint32_t workgroups;
+  uint32_t workers;
+  // Enable waits for earlier workgroups. Claims stay within a bounded
+  // window of the published prefix, so no per-workgroup allocation is needed.
+  bool ordered;
+  // Written only by the team after submission.
+  uint32_t next;
+  uint32_t first_worker;
+  uint32_t remaining;
+  int error;
+  uint32_t workgroups_retired;
+  uint32_t completed[HEXAGON_RT_COMPLETION_WINDOW];
+} hexagon_rt_team_task_t;
+
+int hexagon_rt_team_create(hexagon_rt_team_t **out_team);
+void hexagon_rt_team_destroy(hexagon_rt_team_t *team);
+
+// One master owns the team. Begin wakes it once per command buffer; end
+// drains it and releases workers' HVX contexts before letting them sleep.
+void hexagon_rt_team_begin(hexagon_rt_team_t *team);
+void hexagon_rt_team_end(hexagon_rt_team_t *team);
+void hexagon_rt_team_submit(hexagon_rt_team_t *team,
+                            hexagon_rt_team_task_t *task);
+bool hexagon_rt_team_complete(const hexagon_rt_team_task_t *task);
+void hexagon_rt_team_drain(hexagon_rt_team_t *team);
+// The master services pending HMX requests while awaiting task completion.
+void hexagon_rt_team_poll(hexagon_rt_team_t *team);
+
+// Wait until every workgroup through predecessor has published its data,
+// including its preceding vector stores. A workgroup publishes on return,
+// or earlier with workgroup_publish. The task must opt into ordered execution
+// and predecessor must be strictly smaller than the caller's linear workgroup
+// ID (x fastest). On the serial dispatch path earlier workgroups have already
+// completed.
+void hexagon_runtime_workgroup_wait(uint32_t predecessor);
+// Publish this workgroup's shared writes before continuing independent work.
+// At most once per workgroup; returning publishes implicitly if not done here.
+// Later stores are not ordered by a consumer's workgroup_wait.
+void hexagon_runtime_workgroup_publish(void);
+
+// For a task with prepare: bit 0 is 0 in prepare and 1 in execute; bit 1
+// selects one of two persistent buffer slots. The same item has the same slot
+// in both calls. Ordinary tasks execute with state 1.
+uint32_t hexagon_runtime_workgroup_stage(void);
+// Transfer ownership of a DMA token to the current slot. Channel 0 is input
+// (prepare -> execute), channel 1 is output (execute -> slot reuse/drain).
+// Awaiting an empty output channel is allowed. Input must exist. A pending
+// output delays implicit workgroup publication until the transfer completes.
+void hexagon_runtime_workgroup_dma_save(uint32_t token, uint32_t channel);
+void hexagon_runtime_workgroup_dma_await(uint32_t channel);
+// A finish callback must drain before releasing storage or ending profiling.
+// The team also drains after finish, so omission cannot leave live transfers.
+void hexagon_runtime_workgroup_dma_drain(void);
+
+// One outstanding request per worker. The argument must outlive await.
+// The function runs on the master and must use no HVX instructions. Outside
+// a team worker, post runs it inline and returns NULL (for legacy callers).
+void *hexagon_runtime_hmx_post(void (*run)(void *), void *argument);
+// Copies a small descriptor into the worker's request slot. Pointers in the
+// descriptor still refer to caller-owned buffers, valid until await. The
+// original descriptor may be changed or destroyed as soon as post returns.
+void *hexagon_runtime_hmx_post_copy(void (*run)(void *), const void *argument,
+                                    uint32_t bytes);
+void hexagon_runtime_hmx_await(void *request);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

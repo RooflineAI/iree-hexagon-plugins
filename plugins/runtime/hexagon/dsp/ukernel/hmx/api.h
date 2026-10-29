@@ -21,6 +21,9 @@ extern "C" {
 // stack allocation is used; compiler-generated spills are not included.
 void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config);
 
+// Loads an initialized read configuration without using HVX on the caller.
+void iree_hexagon_hmx_acc_load_read_f16(const uint8_t *config);
+
 // Clears the hardware accumulator. No intentionally large stack allocation is
 // used; compiler-generated spills are not included.
 void iree_hexagon_hmx_acc_clear_f16(void);

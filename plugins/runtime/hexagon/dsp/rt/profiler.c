@@ -46,6 +46,11 @@ void profiler_context_init(hexagon_rt_prof_header_t *header,
       header->counter_count
           ? (uint64_t *)((uint8_t *)header + header->counter_rows_offset)
           : NULL;
+  if (out_prof_context->counter_rows) {
+    memset(out_prof_context->counter_rows, 0,
+           header->counter_row_count * header->counter_count *
+               sizeof(uint64_t));
+  }
   // The key of the thread's active zones, created before any worker runs.
   if (!zones_key_created && header->counter_count) {
     zones_key_created = qurt_tls_create_key(&zones_key, NULL) == QURT_EOK;
@@ -193,7 +198,6 @@ void profiler_zones_begin(hexagon_rt_prof_context_t *prof_context,
   zones->header = header;
   zones->row =
       prof_context->counter_rows + command_index * header->counter_count;
-  memset(zones->row, 0, header->counter_count * sizeof(uint64_t));
 }
 
 void profiler_zones_end(void) {
@@ -215,7 +219,7 @@ void hexagon_runtime_counter_add(const char *name, uint64_t value) {
   const uint32_t count = zones->header->counter_count;
   for (uint32_t i = 0; i < count; ++i) {
     if (zones->names[i] == name) {
-      zones->row[i] += value;
+      __atomic_fetch_add(&zones->row[i], value, __ATOMIC_RELAXED);
       return;
     }
   }
@@ -223,7 +227,7 @@ void hexagon_runtime_counter_add(const char *name, uint64_t value) {
     if (strncmp(zones->header->counter_names[i], name,
                 HEXAGON_PROFILER_COUNTER_NAME_SIZE) == 0) {
       zones->names[i] = name;
-      zones->row[i] += value;
+      __atomic_fetch_add(&zones->row[i], value, __ATOMIC_RELAXED);
       return;
     }
   }

@@ -1,0 +1,77 @@
+// Copyright 2026 RooflineAI GmbH
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "hexagon/dsp/rt/worker_team.h"
+#include "hexagon/dsp/ukernel/hmx/api.h"
+
+#include <string.h>
+
+// Initialization is HVX-capable work on the worker; only programming HMX's
+// bias state goes to the master. Every grid uses this same identity scale.
+static void load_read_config(void *config) {
+  iree_hexagon_hmx_acc_load_read_f16(config);
+}
+
+void hexagon_runtime_hmx_setup_read_f16(uint8_t *config) {
+  memset(config, 0, 256);
+  for (uint32_t c = 0; c < 32; ++c)
+    config[c * 4 + 1] = 0x3c;
+  hexagon_runtime_hmx_await(hexagon_runtime_hmx_post(load_read_config, config));
+}
+
+typedef struct {
+  _Float16 *out;
+  const _Float16 *const *lhs;
+  const _Float16 *const *rhs;
+  uint32_t pairs, m, n, k, lhs_stride, rhs_stride, out_stride;
+} grid_t;
+
+static void multiply(void *argument) {
+  const grid_t *grid = argument;
+  iree_hexagon_hmx_matmul_pairs_grid_f16(
+      grid->out, grid->lhs, grid->rhs, grid->pairs, grid->m, grid->n, grid->k,
+      grid->lhs_stride, grid->rhs_stride, grid->out_stride);
+}
+
+void hexagon_runtime_hmx_matmul_pairs_grid_f16(
+    _Float16 *out, const _Float16 *const *lhs, const _Float16 *const *rhs,
+    uint32_t pairs, uint32_t m, uint32_t n, uint32_t k, uint32_t lhs_stride,
+    uint32_t rhs_stride, uint32_t out_stride) {
+  grid_t grid = {out, lhs, rhs,        pairs,      m,
+                 n,   k,   lhs_stride, rhs_stride, out_stride};
+  hexagon_runtime_hmx_await(hexagon_runtime_hmx_post(multiply, &grid));
+}
+
+typedef struct {
+  _Float16 *out;
+  const _Float16 *lhs, *rhs;
+  uint32_t m, n, k, lhs_stride, rhs_stride, out_stride;
+} single_grid_t;
+_Static_assert(sizeof(single_grid_t) <= HEXAGON_RT_HMX_ARGUMENT_BYTES,
+               "grid descriptor must fit in the worker request");
+
+static void multiply_single(void *argument) {
+  const single_grid_t *grid = argument;
+  iree_hexagon_hmx_matmul_grid_f16(grid->out, grid->lhs, grid->rhs, grid->m,
+                                   grid->n, grid->k, grid->lhs_stride,
+                                   grid->rhs_stride, grid->out_stride);
+}
+
+void *hexagon_runtime_hmx_matmul_grid_f16_start(
+    _Float16 *out, const _Float16 *lhs, const _Float16 *rhs, uint32_t m,
+    uint32_t n, uint32_t k, uint32_t lhs_stride, uint32_t rhs_stride,
+    uint32_t out_stride) {
+  single_grid_t grid = {out, lhs,        rhs,        m,         n,
+                        k,   lhs_stride, rhs_stride, out_stride};
+  return hexagon_runtime_hmx_post_copy(multiply_single, &grid, sizeof(grid));
+}
+
+void hexagon_runtime_hmx_matmul_grid_f16(_Float16 *out, const _Float16 *lhs,
+                                         const _Float16 *rhs, uint32_t m,
+                                         uint32_t n, uint32_t k,
+                                         uint32_t lhs_stride,
+                                         uint32_t rhs_stride,
+                                         uint32_t out_stride) {
+  hexagon_runtime_hmx_await(hexagon_runtime_hmx_matmul_grid_f16_start(
+      out, lhs, rhs, m, n, k, lhs_stride, rhs_stride, out_stride));
+}

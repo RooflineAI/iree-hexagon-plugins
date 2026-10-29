@@ -34,9 +34,11 @@ cc_library(
     srcs = [
         "async_runtime.cpp",
         "dma.c",
+        "hmx_service.c",
         "memref_copy.c",
         "profiler.c",
         "vtcm_partition.cpp",
+        "worker_team.c",
     ],
     hdrs = [
         "async_runtime.h",
@@ -44,6 +46,7 @@ cc_library(
         "memref_copy.h",
         "profiler.h",
         "vtcm_partition.h",
+        "worker_team.h",
     ],
     defines = select({
         ":hexagon_playground_profiler_enabled": [
@@ -62,6 +65,7 @@ cc_library(
         "//plugins/runtime/hexagon/arm_dsp:hexagon_arm_dsp",
         "//plugins/runtime/hexagon/dsp:slow_paths",
         "//plugins/runtime/hexagon/dsp/pmu:hexagon_pmu_helpers",
+        "//plugins/runtime/hexagon/dsp/ukernel/hmx:hmx_ukernels",
         "@hexagon-mlir//qcom_hexagon_backend/bin/runtime:runtime_lib",
     ],
     # Kernels leave these runtime symbols unresolved and expect the DSP loader

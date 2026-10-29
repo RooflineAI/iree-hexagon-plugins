@@ -42,18 +42,22 @@ iree_cc_library(
     "memref_copy.h"
     "profiler.h"
     "vtcm_partition.h"
+    "worker_team.h"
   SRCS
     "async_runtime.cpp"
     "dma.c"
+    "hmx_service.c"
     "memref_copy.c"
     "profiler.c"
     "vtcm_partition.cpp"
+    "worker_team.c"
   DEPS
     ::executable_library
     ::vtcm_allocation
     hexagon_mlir::bin::runtime::runtime_lib
     iree_hexagon_plugins::plugins::runtime::hexagon::arm_dsp::hexagon_arm_dsp
     iree_hexagon_plugins::plugins::runtime::hexagon::dsp::pmu::hexagon_pmu_helpers
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::ukernel::hmx::hmx_ukernels
     iree_hexagon_plugins::plugins::runtime::hexagon::dsp::slow_paths
   ALWAYSLINK
   INCLUDES

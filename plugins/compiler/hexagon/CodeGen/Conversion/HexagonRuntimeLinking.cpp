@@ -13,8 +13,50 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSwitch.h"
 
 namespace mlir::iree_compiler::hexagon::codegen {
+
+std::optional<RuntimeExecution> getRuntimeExecution(llvm::StringRef name) {
+  return llvm::StringSwitch<std::optional<RuntimeExecution>>(name)
+      .Cases({kVtcmPersistentFnName, kWorkgroupStageFnName,
+              kWorkgroupDmaSaveFnName, kWorkgroupDmaAwaitFnName},
+             RuntimeExecution::Scalar)
+      .Cases({kVtcmSharedFnName, kWorkgroupWaitFnName, kWorkgroupPublishFnName},
+             RuntimeExecution::Scalar)
+      .Cases({"hexagon_runtime_dma_start", "hexagon_runtime_dma_wait",
+              "hexagon_runtime_dma2d_start",
+              "hexagon_runtime_dma2d_start_counted"},
+             RuntimeExecution::Scalar)
+      .Cases({"hexagon_runtime_profiler_zone_begin",
+              "hexagon_runtime_profiler_zone_end", "hexagon_runtime_zone_begin",
+              "hexagon_runtime_zone_end"},
+             RuntimeExecution::Scalar)
+      .Cases({"hexagon_runtime_hmx_matmul_grid_f16",
+              "hexagon_runtime_hmx_matmul_pairs_grid_f16",
+              "hexagon_runtime_hmx_await"},
+             RuntimeExecution::Scalar)
+      .Cases({"iree_hexagon_hmx_pack_f16",
+              "iree_hexagon_hmx_pack_transposed_f16",
+              "iree_hexagon_hmx_pack_strided_f16"},
+             RuntimeExecution::HVX)
+      .Cases({"iree_hexagon_hmx_unpack_acc_f16_to_f32",
+              "iree_hexagon_hmx_unpack_acc_f16_to_f16",
+              "iree_hexagon_hmx_unpack_store_f16_to_f32"},
+             RuntimeExecution::HVX)
+      .Cases({"hexagon_runtime_hmx_setup_read_f16",
+              "hexagon_runtime_memref_copy",
+              "hexagon_runtime_hmx_matmul_grid_f16_start"},
+             RuntimeExecution::HVX)
+      .Cases({"iree_hexagon_hmx_acc_setup_read_f16",
+              "iree_hexagon_hmx_acc_clear_f16", "iree_hexagon_hmx_mma_f16",
+              "iree_hexagon_hmx_acc_read_f16"},
+             RuntimeExecution::HMX)
+      .Cases({"iree_hexagon_hmx_matmul_grid_f16",
+              "iree_hexagon_hmx_matmul_pairs_grid_f16"},
+             RuntimeExecution::HMX)
+      .Default(std::nullopt);
+}
 
 const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
   static const llvm::StringSet<> names = [] {
@@ -29,6 +71,13 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     }
     set.insert(mlir::hexagonmem::getCopyFnName());
     set.insert(kVtcmAllocFnName);
+    set.insert(kVtcmSharedFnName);
+    set.insert(kVtcmPersistentFnName);
+    set.insert(kWorkgroupStageFnName);
+    set.insert(kWorkgroupDmaSaveFnName);
+    set.insert(kWorkgroupDmaAwaitFnName);
+    set.insert(kWorkgroupWaitFnName);
+    set.insert(kWorkgroupPublishFnName);
     // Threads inside a VTCM tile. The skel links hexagon-mlir's MLIR async
     // runtime, whose token, reference counting and error functions the
     // generated code calls directly. Group creation, thread launch and the
@@ -47,6 +96,11 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert("hexagon_runtime_profiler_zone_end");
     set.insert("hexagon_runtime_zone_begin");
     set.insert("hexagon_runtime_zone_end");
+    set.insert("hexagon_runtime_hmx_setup_read_f16");
+    set.insert("hexagon_runtime_hmx_matmul_grid_f16");
+    set.insert("hexagon_runtime_hmx_matmul_grid_f16_start");
+    set.insert("hexagon_runtime_hmx_await");
+    set.insert("hexagon_runtime_hmx_matmul_pairs_grid_f16");
     set.insert("iree_hexagon_hmx_pack_f16");
     set.insert("iree_hexagon_hmx_pack_transposed_f16");
     set.insert("iree_hexagon_hmx_unpack_acc_f16_to_f32");

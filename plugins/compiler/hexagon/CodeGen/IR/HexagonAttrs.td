@@ -112,7 +112,16 @@ def IREEHexagon_DispatchResourcesAttr :
     async thread pool (threads inside a VTCM tile), 1 if it runs
     no tasks, and `kUnboundedThreads` (INT64_MAX) if it cannot be bounded.
 
-    `vtcm_bytes` bounds the peak VTCM the dispatch allocates, 0 if it does not
+    `shared_vtcm_bytes` reserves a fixed shared prefix, separately from each
+    worker's private allocations. `ordered_workgroups` enables waits for the
+    completed prefix of linear workgroup IDs (x fastest); it requires threads=1.
+
+    `persistent_vtcm_bytes` reserves a fixed prefix inside each worker's
+    `vtcm_bytes` that survives entry calls. `pipelined_workgroups` invokes the
+    entry once to prepare and once to execute, with one item of lookahead;
+    it requires threads=1 and no HMX instructions on the worker.
+
+    `vtcm_bytes` bounds the peak private VTCM each workgroup allocates, 0 if it does not
     use VTCM, and `kUnboundedVTCMBytes` (INT64_MAX) if it cannot be bounded,
     so the dispatch must be treated as needing all of VTCM.
 
@@ -123,11 +132,19 @@ def IREEHexagon_DispatchResourcesAttr :
     "bool":$hvx,
     "bool":$hmx,
     "int64_t":$threads,
-    "int64_t":$vtcm_bytes
+    "int64_t":$vtcm_bytes,
+    DefaultValuedParameter<"int64_t", "0">:$shared_vtcm_bytes,
+    DefaultValuedParameter<"bool", "false">:$ordered_workgroups,
+    DefaultValuedParameter<"int64_t", "0">:$persistent_vtcm_bytes,
+    DefaultValuedParameter<"bool", "false">:$pipelined_workgroups
   );
   let assemblyFormat = [{
     `<` `hvx` `=` $hvx `,` `hmx` `=` $hmx `,`
-    `threads` `=` $threads `,` `vtcm_bytes` `=` $vtcm_bytes `>`
+    `threads` `=` $threads `,` `vtcm_bytes` `=` $vtcm_bytes
+    (`,` `shared_vtcm_bytes` `=` $shared_vtcm_bytes^)?
+    (`,` `ordered_workgroups` `=` $ordered_workgroups^)?
+    (`,` `persistent_vtcm_bytes` `=` $persistent_vtcm_bytes^)?
+    (`,` `pipelined_workgroups` `=` $pipelined_workgroups^)? `>`
   }];
   let genVerifyDecl = 1;
   let extraClassDeclaration = [{

@@ -41,7 +41,11 @@ void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config) {
   // Program bias set 0 as a raw pass-through for FP16 accumulator read-out:
   // scale=1.0 and all additive terms zero. The later convert/read instruction
   // selects this state with Rs=0.
-  Q6_bias_mxmem2_A(config);
+  iree_hexagon_hmx_acc_load_read_f16(config);
+}
+
+void iree_hexagon_hmx_acc_load_read_f16(const uint8_t *config) {
+  Q6_bias_mxmem2_A((void *)config);
 }
 
 void iree_hexagon_hmx_acc_clear_f16(void) { Q6_mxclracc_hf(); }

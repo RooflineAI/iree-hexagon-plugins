@@ -127,3 +127,28 @@ func.func @reject_conflicting_vtcm_alloc_declaration_hexagonmem() {
   hexagonmem.dealloc %buf : memref<4xf32, 1>
   return
 }
+// -----
+
+// The native pack ABI carries tile counts but no tile-grid strides. A column
+// panel with multiple outer rows therefore cannot be passed as a dense grid.
+func.func private @reject_strided_pack_grid(
+    %source: memref<64x64xf16, 1>,
+    %dest: memref<2x2x16x32x2xf16, strided<[4096, 1024, 64, 2, 1]>, 1>) {
+  // expected-error @+2 {{native pack requires a contiguous destination tile grid}}
+  // expected-error @+1 {{failed to legalize operation 'iree_hexagon.hmx.pack' that was explicitly marked illegal}}
+  iree_hexagon.hmx.pack ins(%source : memref<64x64xf16, 1>)
+      outs(%dest : memref<2x2x16x32x2xf16, strided<[4096, 1024, 64, 2, 1]>, 1>) <dim = 0>
+  return
+}
+
+// -----
+
+func.func private @reject_strided_unpack_grid(
+    %source: memref<2x2x16x32x2xf16, strided<[4096, 1024, 64, 2, 1]>, 1>,
+    %dest: memref<64x64xf32, 1>) {
+  // expected-error @+2 {{native unpack requires a contiguous source tile grid}}
+  // expected-error @+1 {{failed to legalize operation 'iree_hexagon.hmx.unpack' that was explicitly marked illegal}}
+  iree_hexagon.hmx.unpack ins(%source : memref<2x2x16x32x2xf16, strided<[4096, 1024, 64, 2, 1]>, 1>)
+      outs(%dest : memref<64x64xf32, 1>) <dim = 0>
+  return
+}

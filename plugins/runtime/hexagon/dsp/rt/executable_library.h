@@ -50,8 +50,14 @@ typedef uint32_t hexagon_executable_library_version_t;
 // Dispatch attrs gain read_only_bindings.
 #define HEXAGON_EXECUTABLE_LIBRARY_VERSION_2 0x48580002u
 
+// Dispatch attrs gain shared_vtcm_bytes and ordered workgroup execution.
+#define HEXAGON_EXECUTABLE_LIBRARY_VERSION_3 0x48580003u
+
+// Dispatch attrs gain persistent per-worker storage and prepare/execute.
+#define HEXAGON_EXECUTABLE_LIBRARY_VERSION_4 0x48580004u
+
 #define HEXAGON_EXECUTABLE_LIBRARY_VERSION_LATEST                              \
-  HEXAGON_EXECUTABLE_LIBRARY_VERSION_2
+  HEXAGON_EXECUTABLE_LIBRARY_VERSION_4
 
 // A header present at the top of all versions of the library API used by the
 // runtime to ensure version compatibility.
@@ -188,6 +194,9 @@ enum hexagon_dispatch_flag_bits_e {
   HEXAGON_DISPATCH_FLAG_USES_HVX = 1ull << 1,
   // The dispatch uses the HMX matrix unit.
   HEXAGON_DISPATCH_FLAG_USES_HMX = 1ull << 2,
+  // Workgroups may wait for completion of earlier workgroups.
+  HEXAGON_DISPATCH_FLAG_ORDERED_WORKGROUPS = 1ull << 3,
+  HEXAGON_DISPATCH_FLAG_PIPELINED_WORKGROUPS = 1ull << 4,
 };
 typedef uint64_t hexagon_dispatch_flags_t;
 
@@ -210,12 +219,19 @@ typedef struct hexagon_executable_dispatch_attrs_t {
   // count as written. The runtime gives a constant that a command buffer only
   // reads no cache maintenance.
   uint64_t read_only_bindings;
+  // Fixed shared prefix of the dispatch's VTCM partition, in addition to
+  // vtcm_bytes of private storage per worker. All workgroups see the same
+  // bytes. The runtime rounds its reservation to 2 KiB.
+  uint64_t shared_vtcm_bytes;
+  // Fixed prefix within vtcm_bytes for buffers that survive an entry call.
+  // The remaining private allocator is reset for every prepare/execute call.
+  uint64_t persistent_vtcm_bytes;
 } hexagon_executable_dispatch_attrs_t;
 static_assert(sizeof(hexagon_executable_dispatch_attrs_t) <= 64,
               "try keeping dispatch attrs small enough to fit in a cache line");
 // The compiler's LibraryBuilder emits this layout as an LLVM struct
 // (makeDispatchAttrsType); keep both in sync.
-static_assert(sizeof(hexagon_executable_dispatch_attrs_t) == 32,
+static_assert(sizeof(hexagon_executable_dispatch_attrs_t) == 48,
               "Hexagon dispatch attrs layout changed");
 static_assert(offsetof(hexagon_executable_dispatch_attrs_t, hexagon_flags) == 0,
               "Hexagon dispatch attrs layout changed");
@@ -225,6 +241,10 @@ static_assert(offsetof(hexagon_executable_dispatch_attrs_t, threads) == 16,
               "Hexagon dispatch attrs layout changed");
 static_assert(offsetof(hexagon_executable_dispatch_attrs_t,
                        read_only_bindings) == 24,
+              "Hexagon dispatch attrs layout changed");
+
+static_assert(offsetof(hexagon_executable_dispatch_attrs_t,
+                       shared_vtcm_bytes) == 32,
               "Hexagon dispatch attrs layout changed");
 
 // A table of exported functions arranged as a struct-of-arrays for more

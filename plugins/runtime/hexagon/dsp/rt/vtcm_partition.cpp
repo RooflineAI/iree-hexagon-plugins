@@ -9,6 +9,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include <utility>
+
 #include "HAP_farf.h"
 #include "HexagonAPI.h"
 #include "VTCMPool.h"
@@ -61,10 +63,11 @@ void hexagon_rt_acquire_vtcm_partition(
     abort();
   }
   out_partition->size = nbytes;
+  out_partition->pool_bytes = nbytes;
 }
 
 bool hexagon_rt_try_acquire_vtcm_partition(
-    size_t nbytes, const char *dispatch_name,
+    size_t nbytes, const char *dispatch_name, hexagon_rt_vtcm_spare_t *spare,
     hexagon_rt_vtcm_partition_t *out_partition) {
   *out_partition = hexagon_rt_vtcm_partition_t{};
   out_partition->dispatch_name = dispatch_name;
@@ -74,6 +77,15 @@ bool hexagon_rt_try_acquire_vtcm_partition(
   VtcmPool *vtcm_pool = HexagonAPI::Global()->getVtcmPool();
   nbytes = partition_bytes(vtcm_pool, nbytes);
   out_partition->size = nbytes;
+  // The spare is 2 KiB aligned like any partition, so the partition can start
+  // at its base.
+  if (spare->base && spare->size >= nbytes) {
+    out_partition->base = spare->base;
+    out_partition->pool_bytes = spare->size;
+    *spare = hexagon_rt_vtcm_spare_t{};
+    return true;
+  }
+  hexagon_rt_free_vtcm_spare(spare);
   // Allocate reports every failure, but not fitting yet is expected here. A
   // partition is a multiple of the 2 KiB large-allocation alignment, which
   // VtcmPool takes best-fit from any free block, so it fits exactly if the
@@ -83,6 +95,7 @@ bool hexagon_rt_try_acquire_vtcm_partition(
     return false;
   }
   out_partition->base = static_cast<char *>(vtcm_pool->Allocate(nbytes));
+  out_partition->pool_bytes = nbytes;
   return out_partition->base != NULL;
 }
 
@@ -91,9 +104,14 @@ size_t hexagon_rt_vtcm_pool_size(void) {
                          HEXAGON_RT_VTCM_PARTITION_ALL);
 }
 
-void hexagon_rt_release_vtcm_partition(hexagon_rt_vtcm_partition_t *partition) {
+void hexagon_rt_release_vtcm_partition(hexagon_rt_vtcm_spare_t *spare,
+                                       hexagon_rt_vtcm_partition_t *partition) {
   if (partition->base) {
-    HexagonAPI::Global()->getVtcmPool()->Free(partition->base, partition->size);
+    hexagon_rt_vtcm_spare_t block = {partition->base, partition->pool_bytes};
+    if (spare && spare->size < block.size) {
+      std::swap(*spare, block);
+    }
+    hexagon_rt_free_vtcm_spare(&block);
   }
   *partition = hexagon_rt_vtcm_partition_t{};
 }
@@ -101,6 +119,13 @@ void hexagon_rt_release_vtcm_partition(hexagon_rt_vtcm_partition_t *partition) {
 void hexagon_rt_vtcm_partition_reset(hexagon_rt_vtcm_partition_t *partition) {
   partition->front = 0;
   partition->back = 0;
+}
+
+void hexagon_rt_free_vtcm_spare(hexagon_rt_vtcm_spare_t *spare) {
+  if (spare->base) {
+    HexagonAPI::Global()->getVtcmPool()->Free(spare->base, spare->size);
+  }
+  *spare = hexagon_rt_vtcm_spare_t{};
 }
 
 /// Reports a dispatch using more VTCM than it declared and aborts.

@@ -596,6 +596,8 @@ typedef struct hexa_cmd_buf_sched_s {
   size_t vtcm_pool_size;
   /// sum of the sizes of all partitions currently acquired
   size_t vtcm_in_use;
+  /// VTCM a released partition left for the next ones, not in vtcm_in_use
+  hexagon_rt_vtcm_spare_t vtcm_spare;
   /// first error of a finished dispatch, AEE_SUCCESS if none failed
   int status;
 } hexa_cmd_buf_sched_t;
@@ -830,7 +832,7 @@ static void hexa_cmd_buf_finish_dispatch(hexa_cmd_buf_sched_t *sched,
     sched->status = AEE_EFAILED;
   }
   sched->vtcm_in_use -= task->vtcm_partition.size;
-  hexagon_rt_release_vtcm_partition(&task->vtcm_partition);
+  hexagon_rt_release_vtcm_partition(&sched->vtcm_spare, &task->vtcm_partition);
   task->in_flight = false;
 }
 
@@ -953,8 +955,8 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
   }
 
   // Wait until the partition can be carved out of the pool.
-  while (!hexagon_rt_try_acquire_vtcm_partition(vtcm_bytes, task->func_name,
-                                                &task->vtcm_partition)) {
+  while (!hexagon_rt_try_acquire_vtcm_partition(
+      vtcm_bytes, task->func_name, &sched->vtcm_spare, &task->vtcm_partition)) {
     size_t vtcm_free = sched->vtcm_pool_size - sched->vtcm_in_use;
     if (vtcm_free >= task->vtcm_partition.size) {
       FARF(RUNTIME_HIGH,
@@ -1210,6 +1212,7 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
       // worker exists.
       .vtcm_pool_size = hexagon_rt_vtcm_pool_size(),
       .vtcm_in_use = 0,
+      .vtcm_spare = {.base = NULL, .size = 0},
       .status = AEE_SUCCESS,
   };
 
@@ -1245,6 +1248,7 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
 
   // wait fial all outstanding tasks to complete
   hexa_cmd_buf_sched_drain(&sched);
+  hexagon_rt_free_vtcm_spare(&sched.vtcm_spare);
   // report dispatches that failed after the last command was walked
   if (err == AEE_SUCCESS) {
     // dont override another error from walking the cmd buffer

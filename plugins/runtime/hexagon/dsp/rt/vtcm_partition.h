@@ -33,6 +33,9 @@ typedef struct hexagon_rt_vtcm_partition_s {
   char *base;
   /// size of the partition in bytes
   size_t size;
+  /// bytes taken from the global pool from base on, at least size: a
+  /// partition carved out of a spare block keeps the whole block
+  size_t pool_bytes;
   /// bytes handed out from the front (2 KiB granularity), including padding
   size_t front;
   /// bytes handed out from the back (128 byte granularity), including padding
@@ -40,6 +43,22 @@ typedef struct hexagon_rt_vtcm_partition_s {
   /// name of the owning dispatch, for diagnostics only
   const char *dispatch_name;
 } hexagon_rt_vtcm_partition_t;
+
+/**
+ * @brief A block of VTCM a released partition leaves for the next one.
+ *
+ * VtcmPool's allocate and free cost microseconds each, which dispatches that
+ * run for microseconds feel. A scheduler keeps the largest released block as
+ * its spare and carves the next partition that fits out of it; a partition
+ * that does not fit first returns the spare to the pool. The scheduler frees
+ * the spare once it is done, so VTCM outside its run stays as it was.
+ */
+typedef struct hexagon_rt_vtcm_spare_s {
+  /// start of the block, NULL if there is none
+  char *base;
+  /// size of the block in bytes
+  size_t size;
+} hexagon_rt_vtcm_spare_t;
 
 /// Requests all of the global VTCM pool in hexagon_rt_acquire_vtcm_partition.
 #define HEXAGON_RT_VTCM_PARTITION_ALL SIZE_MAX
@@ -68,12 +87,14 @@ void hexagon_rt_acquire_vtcm_partition(
  * Must only be called by the thread that owns the global pool.
  * @param[in] nbytes see hexagon_rt_acquire_vtcm_partition
  * @param[in] dispatch_name see hexagon_rt_acquire_vtcm_partition
+ * @param[in,out] spare block to carve the partition out of if it fits, which
+ *                      empties it; else returned to the pool before trying it
  * @param[out] out_partition partition to initialize; on failure base is NULL
  *                           and size holds the (rounded) size that did not fit
  * @return true if the partition was acquired
  */
 bool hexagon_rt_try_acquire_vtcm_partition(
-    size_t nbytes, const char *dispatch_name,
+    size_t nbytes, const char *dispatch_name, hexagon_rt_vtcm_spare_t *spare,
     hexagon_rt_vtcm_partition_t *out_partition);
 
 /**
@@ -86,13 +107,25 @@ bool hexagon_rt_try_acquire_vtcm_partition(
 size_t hexagon_rt_vtcm_pool_size(void);
 
 /**
- * @brief Return a partition to the global VTCM pool.
+ * @brief Return a partition to the global VTCM pool, or keep its block as the
+ *        spare if it is larger than the spare, which then goes to the pool.
  *
  * Must only be called by the thread that owns the global pool.
+ * @param[in,out] spare the scheduler's spare, may be NULL to always return
+ *                      the partition to the pool
  * @param[in,out] partition partition from hexagon_rt_acquire_vtcm_partition,
  *                empty afterwards
  */
-void hexagon_rt_release_vtcm_partition(hexagon_rt_vtcm_partition_t *partition);
+void hexagon_rt_release_vtcm_partition(hexagon_rt_vtcm_spare_t *spare,
+                                       hexagon_rt_vtcm_partition_t *partition);
+
+/**
+ * @brief Return a spare to the global VTCM pool.
+ *
+ * Must only be called by the thread that owns the global pool.
+ * @param[in,out] spare spare to free, empty afterwards
+ */
+void hexagon_rt_free_vtcm_spare(hexagon_rt_vtcm_spare_t *spare);
 
 /**
  * @brief Free all allocations of a partition at once.

@@ -14,6 +14,7 @@ extern "C" {
 #define HEXAGON_RT_TEAM_WORKERS 6
 #define HEXAGON_RT_TEAM_CAPACITY 8
 #define HEXAGON_RT_HMX_ARGUMENT_BYTES 64
+#define HEXAGON_RT_CHANNEL_TRANSFERS 4
 #define HEXAGON_RT_COMPLETION_WINDOW 32
 
 typedef struct hexagon_rt_team_s hexagon_rt_team_t;
@@ -76,8 +77,10 @@ void hexagon_runtime_workgroup_publish(void);
 uint32_t hexagon_runtime_workgroup_stage(void);
 // Transfer ownership of a DMA token to the current slot. Channel 0 is input
 // (prepare -> execute), channel 1 is output (execute -> slot reuse/drain).
-// Awaiting an empty output channel is allowed. Input must exist. A pending
-// output delays implicit workgroup publication until the transfer completes.
+// A channel holds a workgroup's transfers, up to HEXAGON_RT_CHANNEL_TRANSFERS,
+// and awaiting it waits for all of them. Awaiting an empty output channel is
+// allowed. Input must exist. A pending output delays implicit workgroup
+// publication until the transfer completes.
 void hexagon_runtime_workgroup_dma_save(uint32_t token, uint32_t channel);
 void hexagon_runtime_workgroup_dma_await(uint32_t channel);
 // A finish callback must drain before releasing storage or ending profiling.

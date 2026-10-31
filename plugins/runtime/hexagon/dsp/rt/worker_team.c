@@ -37,7 +37,8 @@ typedef struct hexagon_rt_worker_s {
   uint32_t stage;
   int prepare_error[2];
   struct {
-    uint32_t token;
+    uint32_t tokens[HEXAGON_RT_CHANNEL_TRANSFERS];
+    uint32_t count;
     uint32_t owner;
     bool busy;
     bool publish;
@@ -419,8 +420,13 @@ void hexagon_runtime_workgroup_dma_save(uint32_t token, uint32_t channel) {
   assert(worker && worker->task && worker->task->prepare && channel < 2);
   assert((worker->stage & 1) == channel);
   unsigned slot = worker->stage >> 1;
-  assert(!worker->dma[slot][channel].busy);
-  worker->dma[slot][channel].token = token;
+  // A workgroup's inputs, each loaded into its own storage, share the slot.
+  assert(!worker->dma[slot][channel].busy ||
+         (worker->dma[slot][channel].owner == worker->workgroup &&
+          worker->dma[slot][channel].count < HEXAGON_RT_CHANNEL_TRANSFERS));
+  if (!worker->dma[slot][channel].busy)
+    worker->dma[slot][channel].count = 0;
+  worker->dma[slot][channel].tokens[worker->dma[slot][channel].count++] = token;
   worker->dma[slot][channel].owner = worker->workgroup;
   worker->dma[slot][channel].busy = true;
   worker->dma[slot][channel].publish = false;
@@ -431,7 +437,8 @@ static void await_dma(hexagon_rt_worker_t *worker, unsigned slot,
   if (!worker->dma[slot][channel].busy)
     return;
   uint64_t began = hexagon_runtime_zone_begin();
-  hexagon_runtime_dma_wait(worker->dma[slot][channel].token);
+  for (uint32_t i = 0; i < worker->dma[slot][channel].count; ++i)
+    hexagon_runtime_dma_wait(worker->dma[slot][channel].tokens[i]);
   hexagon_runtime_zone_end("dma_wait", began);
   worker->dma[slot][channel].busy = false;
   if (worker->dma[slot][channel].publish)
@@ -444,7 +451,8 @@ void hexagon_runtime_workgroup_dma_await(uint32_t channel) {
   assert(worker && worker->task && worker->task->prepare && channel < 2);
   assert(worker->stage & 1);
   unsigned slot = worker->stage >> 1;
-  assert(channel || worker->dma[slot][channel].busy);
+  // The first await of a workgroup's inputs waits for all of them.
+  assert(channel || worker->dma[slot][channel].count);
   await_dma(worker, slot, channel);
 }
 

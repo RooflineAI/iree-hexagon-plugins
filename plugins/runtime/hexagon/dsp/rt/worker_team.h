@@ -94,6 +94,10 @@ void *hexagon_runtime_hmx_post(void (*run)(void *), void *argument);
 void *hexagon_runtime_hmx_post_copy(void (*run)(void *), const void *argument,
                                     uint32_t bytes);
 void hexagon_runtime_hmx_await(void *request);
+// HMX keeps the read-out config that every kernel loads, its identity scale,
+// while a command buffer executes: workgroups load it until one has. An
+// execution forgets it at its start (rt/hmx_service.c).
+void hexagon_runtime_hmx_forget_read_config(void);
 
 #ifdef __cplusplus
 }

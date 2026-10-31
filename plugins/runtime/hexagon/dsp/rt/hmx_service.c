@@ -4,15 +4,27 @@
 #include "hexagon/dsp/rt/worker_team.h"
 #include "hexagon/dsp/ukernel/hmx/api.h"
 
+#include <stdbool.h>
 #include <string.h>
 
 // Initialization is HVX-capable work on the worker; only programming HMX's
-// bias state goes to the master. Every grid uses this same identity scale.
+// bias state goes to the master. Every kernel uses this same identity scale,
+// so once the master has loaded it, a later workgroup's products, posted
+// after it saw that, read out through it.
+static bool read_config_loaded;
+
 static void load_read_config(void *config) {
   iree_hexagon_hmx_acc_load_read_f16(config);
+  __atomic_store_n(&read_config_loaded, true, __ATOMIC_RELEASE);
+}
+
+void hexagon_runtime_hmx_forget_read_config(void) {
+  __atomic_store_n(&read_config_loaded, false, __ATOMIC_RELEASE);
 }
 
 void hexagon_runtime_hmx_setup_read_f16(uint8_t *config) {
+  if (__atomic_load_n(&read_config_loaded, __ATOMIC_ACQUIRE))
+    return;
   memset(config, 0, 256);
   for (uint32_t c = 0; c < 32; ++c)
     config[c * 4 + 1] = 0x3c;

@@ -1343,6 +1343,8 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
   if (max_concurrent < 1) {
     max_concurrent = 1;
   }
+  // HMX may have lost its state between calls.
+  hexagon_runtime_hmx_forget_read_config();
   hexa_cmd_buf_sched_t sched = {
       .max_concurrent = max_concurrent,
       .team = team,

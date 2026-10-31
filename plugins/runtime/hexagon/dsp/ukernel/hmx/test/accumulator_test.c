@@ -152,7 +152,8 @@ static int run_pairs_grid(hmx_test_resource_t *resource) {
   hmx_test_pack_reference(expected, sum, cols, rows, cols, kM, kN);
   iree_hexagon_hmx_matmul_pairs_grid_f16(
       output, lhs, rhs, kPairs, kM, kN, kK, kK * HMX_TEST_TILE_ELEMENTS,
-      kN * HMX_TEST_TILE_ELEMENTS, kN * HMX_TEST_TILE_ELEMENTS);
+      kN * HMX_TEST_TILE_ELEMENTS, kN * HMX_TEST_TILE_ELEMENTS,
+      HMX_TEST_TILE_ELEMENTS);
   return hmx_test_compare_bytes("matmul_pairs_grid", output, expected,
                                 checked_size);
 }

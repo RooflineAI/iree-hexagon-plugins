@@ -29,11 +29,13 @@ using IREE::Codegen::TileSwizzle;
 // 8192, and a matmul of one row is left to HVX.
 constexpr int64_t kMaxPackedK = 8192;
 
-// B of an f16 matmul goes into HMX's grid of 32x32 tiles over K and N, each
+// B of an f16 matmul goes into HMX's grid of 32x32 tiles over N and K, each
 // tile [16, 32, 2] with pairs of K interleaved, as TensorHmxPackOp lays it
-// out. Only a matmul the HMX schedules take as a grid matmul is packed: A as
-// [M, K], the result as [M, N], and K and N in whole tiles. Every other
-// operand keeps its layout.
+// out. The grid is N-major: each column of tiles, all of K, is contiguous, so
+// that any block of columns a schedule streams is one DMA transfer; the HMX
+// kernels take its column stride. Only a matmul the HMX schedules take as a
+// grid matmul is packed: A as [M, K], the result as [M, N], and K and N in
+// whole tiles. Every other operand keeps its layout.
 MaterializeEncodingInfo getHmxEncodingInfo(RankedTensorType type) {
   auto encoding = IREE::Encoding::getEncodingAttr(type);
   if (!encoding ||
@@ -69,7 +71,7 @@ MaterializeEncodingInfo getHmxEncodingInfo(RankedTensorType type) {
     return {};
   }
   MaterializeEncodingInfo info;
-  info.outerDimsPerm = {*kPos, *nPos};
+  info.outerDimsPerm = {*nPos, *kPos};
   info.innerDimsPos = {*kPos, *nPos};
   info.innerTileSizes = {kHmxLogicalTileSize, kHmxLogicalTileSize};
   TileSwizzle swizzle;

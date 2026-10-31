@@ -713,7 +713,8 @@ void iree_hexagon_hmx_acc_read_f16(_Float16 *output) {
 void iree_hexagon_hmx_matmul_pairs_grid_f16(
     _Float16 *out, const _Float16 *const *lhs, const _Float16 *const *rhs,
     uint32_t pairs, uint32_t m_tiles, uint32_t n_tiles, uint32_t k_tiles,
-    uint32_t lhs_row_stride, uint32_t rhs_row_stride, uint32_t out_row_stride) {
+    uint32_t lhs_row_stride, uint32_t rhs_row_stride, uint32_t out_row_stride,
+    uint32_t rhs_column_stride) {
   // One call for the whole grid: the per-tile sequence of
   // iree_hexagon_hmx_acc_clear_f16, every pair's k_tiles
   // iree_hexagon_hmx_mma_f16 and iree_hexagon_hmx_acc_read_f16, without a call
@@ -724,7 +725,7 @@ void iree_hexagon_hmx_matmul_pairs_grid_f16(
       Q6_mxclracc_hf();
       for (uint32_t p = 0; p < pairs; ++p) {
         const _Float16 *activation = lhs[p] + m * lhs_row_stride;
-        const _Float16 *weight = rhs[p] + n * tile;
+        const _Float16 *weight = rhs[p] + n * rhs_column_stride;
         for (uint32_t k = 0; k < k_tiles; ++k) {
           Q6_activation_hf_mxmem_RR(
               (uint32_t)(uintptr_t)(activation + k * tile), HMX_ACT_RT);
@@ -742,8 +743,9 @@ void iree_hexagon_hmx_matmul_grid_f16(_Float16 *out, const _Float16 *lhs,
                                       uint32_t n_tiles, uint32_t k_tiles,
                                       uint32_t lhs_row_stride,
                                       uint32_t rhs_row_stride,
-                                      uint32_t out_row_stride) {
-  iree_hexagon_hmx_matmul_pairs_grid_f16(out, &lhs, &rhs, 1u, m_tiles, n_tiles,
-                                         k_tiles, lhs_row_stride,
-                                         rhs_row_stride, out_row_stride);
+                                      uint32_t out_row_stride,
+                                      uint32_t rhs_column_stride) {
+  iree_hexagon_hmx_matmul_pairs_grid_f16(
+      out, &lhs, &rhs, 1u, m_tiles, n_tiles, k_tiles, lhs_row_stride,
+      rhs_row_stride, out_row_stride, rhs_column_stride);
 }

@@ -1,36 +1,37 @@
 // RUN: iree-opt --iree-global-opt-early-data-tiling %s | FileCheck %s
 
 // B of a matmul of 128 rows of f16 is packed into HMX's grid of 32x32 tiles,
-// each [16, 32, 2] with pairs of K interleaved, and the matmul reads it
-// through the grid's map. A and the result keep their layout.
+// each [16, 32, 2] with pairs of K interleaved, a column of tiles at a time,
+// and the matmul reads it through the grid's map. A and the result keep their
+// layout.
 // CHECK-DAG: #[[$A:.+]] = affine_map<(d0, d1, d2) -> (d0, d2)>
-// CHECK-DAG: #[[$GRID:.+]] = affine_map<(d0, d1, d2) -> (d2 floordiv 32, d1 floordiv 32, (d2 mod 32) floordiv 2, d1 mod 32, d2 mod 2)>
+// CHECK-DAG: #[[$GRID:.+]] = affine_map<(d0, d1, d2) -> (d1 floordiv 32, d2 floordiv 32, (d2 mod 32) floordiv 2, d1 mod 32, d2 mod 2)>
 // CHECK-DAG: #[[$C:.+]] = affine_map<(d0, d1, d2) -> (d0, d1)>
 // CHECK: module attributes {iree.encoding.materialized_layout_target =
 // CHECK-LABEL: util.func public @linear
 // CHECK-SAME: %[[LHS:.+]]: tensor<128x576xf16>
 // CHECK: %[[W:.+]] = util.global.load @w1
-// CHECK: %[[PACK:.+]] = linalg.pack %[[W]] outer_dims_perm = [1, 0] inner_dims_pos = [1, 0] inner_tiles = [32, 32]
-// CHECK-SAME: tensor<1536x576xf16> -> tensor<18x48x32x32xf16>
+// CHECK: %[[PACK:.+]] = linalg.pack %[[W]] outer_dims_perm = [0, 1] inner_dims_pos = [1, 0] inner_tiles = [32, 32]
+// CHECK-SAME: tensor<1536x576xf16> -> tensor<48x18x32x32xf16>
 // CHECK: %[[EXPANDED:.+]] = tensor.expand_shape %[[PACK]] {{\[}}[0], [1], [2, 3], [4]]
-// CHECK: %[[B:.+]] = linalg.transpose ins(%[[EXPANDED]] : tensor<18x48x16x2x32xf16>) outs(%{{.+}} : tensor<18x48x16x32x2xf16>) permutation = [0, 1, 2, 4, 3]
+// CHECK: %[[B:.+]] = linalg.transpose ins(%[[EXPANDED]] : tensor<48x18x16x2x32xf16>) outs(%{{.+}} : tensor<48x18x16x32x2xf16>) permutation = [0, 1, 2, 4, 3]
 // CHECK: linalg.generic {indexing_maps = [#[[$A]], #[[$GRID]], #[[$C]]], iterator_types = ["parallel", "parallel", "reduction"]}
-// CHECK-SAME: ins(%[[LHS]], %[[B]] : tensor<128x576xf16>, tensor<18x48x16x32x2xf16>) outs(%{{.+}} : tensor<128x1536xf32>)
+// CHECK-SAME: ins(%[[LHS]], %[[B]] : tensor<128x576xf16>, tensor<48x18x16x32x2xf16>) outs(%{{.+}} : tensor<128x1536xf32>)
 // CHECK: arith.mulf
 // CHECK: arith.addf
 
-// Two rows are enough, and a B stored [K, N] is packed without transposing
-// its outer dimensions.
+// Two rows are enough, and a B stored [K, N] is packed transposing its outer
+// dimensions.
 // CHECK-LABEL: util.func public @two_rows
-// CHECK: linalg.pack %{{.+}} outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [32, 32]
-// CHECK-SAME: tensor<576x1536xf16> -> tensor<18x48x32x32xf16>
+// CHECK: linalg.pack %{{.+}} outer_dims_perm = [1, 0] inner_dims_pos = [0, 1] inner_tiles = [32, 32]
+// CHECK-SAME: tensor<576x1536xf16> -> tensor<48x18x32x32xf16>
 // CHECK: linalg.generic
 // CHECK-SAME: outs(%{{.+}} : tensor<2x1536xf16>)
 
 // So is a runtime number of rows.
 // CHECK-LABEL: util.func public @dynamic_rows
-// CHECK: linalg.pack %{{.+}} outer_dims_perm = [0, 1] inner_dims_pos = [0, 1] inner_tiles = [32, 32]
-// CHECK-SAME: tensor<576x1536xf16> -> tensor<18x48x32x32xf16>
+// CHECK: linalg.pack %{{.+}} outer_dims_perm = [1, 0] inner_dims_pos = [0, 1] inner_tiles = [32, 32]
+// CHECK-SAME: tensor<576x1536xf16> -> tensor<48x18x32x32xf16>
 // CHECK: linalg.generic
 // CHECK-SAME: outs(%{{.+}} : tensor<?x1536xf32>)
 

@@ -23,55 +23,53 @@ typedef struct {
   _Float16 *out;
   const _Float16 *const *lhs;
   const _Float16 *const *rhs;
-  uint32_t pairs, m, n, k, lhs_stride, rhs_stride, out_stride;
+  uint32_t pairs, m, n, k, lhs_stride, rhs_stride, out_stride, rhs_columns;
 } grid_t;
 
 static void multiply(void *argument) {
   const grid_t *grid = argument;
   iree_hexagon_hmx_matmul_pairs_grid_f16(
       grid->out, grid->lhs, grid->rhs, grid->pairs, grid->m, grid->n, grid->k,
-      grid->lhs_stride, grid->rhs_stride, grid->out_stride);
+      grid->lhs_stride, grid->rhs_stride, grid->out_stride, grid->rhs_columns);
 }
 
 void hexagon_runtime_hmx_matmul_pairs_grid_f16(
     _Float16 *out, const _Float16 *const *lhs, const _Float16 *const *rhs,
     uint32_t pairs, uint32_t m, uint32_t n, uint32_t k, uint32_t lhs_stride,
-    uint32_t rhs_stride, uint32_t out_stride) {
-  grid_t grid = {out, lhs, rhs,        pairs,      m,
-                 n,   k,   lhs_stride, rhs_stride, out_stride};
+    uint32_t rhs_stride, uint32_t out_stride, uint32_t rhs_columns) {
+  grid_t grid = {out, lhs,        rhs,        pairs,      m,          n,
+                 k,   lhs_stride, rhs_stride, out_stride, rhs_columns};
   hexagon_runtime_hmx_await(hexagon_runtime_hmx_post(multiply, &grid));
 }
 
 typedef struct {
   _Float16 *out;
   const _Float16 *lhs, *rhs;
-  uint32_t m, n, k, lhs_stride, rhs_stride, out_stride;
+  uint32_t m, n, k, lhs_stride, rhs_stride, out_stride, rhs_columns;
 } single_grid_t;
 _Static_assert(sizeof(single_grid_t) <= HEXAGON_RT_HMX_ARGUMENT_BYTES,
                "grid descriptor must fit in the worker request");
 
 static void multiply_single(void *argument) {
   const single_grid_t *grid = argument;
-  iree_hexagon_hmx_matmul_grid_f16(grid->out, grid->lhs, grid->rhs, grid->m,
-                                   grid->n, grid->k, grid->lhs_stride,
-                                   grid->rhs_stride, grid->out_stride);
+  iree_hexagon_hmx_matmul_grid_f16(
+      grid->out, grid->lhs, grid->rhs, grid->m, grid->n, grid->k,
+      grid->lhs_stride, grid->rhs_stride, grid->out_stride, grid->rhs_columns);
 }
 
 void *hexagon_runtime_hmx_matmul_grid_f16_start(
     _Float16 *out, const _Float16 *lhs, const _Float16 *rhs, uint32_t m,
     uint32_t n, uint32_t k, uint32_t lhs_stride, uint32_t rhs_stride,
-    uint32_t out_stride) {
-  single_grid_t grid = {out, lhs,        rhs,        m,         n,
-                        k,   lhs_stride, rhs_stride, out_stride};
+    uint32_t out_stride, uint32_t rhs_columns) {
+  single_grid_t grid = {out, lhs,        rhs,        m,          n,
+                        k,   lhs_stride, rhs_stride, out_stride, rhs_columns};
   return hexagon_runtime_hmx_post_copy(multiply_single, &grid, sizeof(grid));
 }
 
-void hexagon_runtime_hmx_matmul_grid_f16(_Float16 *out, const _Float16 *lhs,
-                                         const _Float16 *rhs, uint32_t m,
-                                         uint32_t n, uint32_t k,
-                                         uint32_t lhs_stride,
-                                         uint32_t rhs_stride,
-                                         uint32_t out_stride) {
+void hexagon_runtime_hmx_matmul_grid_f16(
+    _Float16 *out, const _Float16 *lhs, const _Float16 *rhs, uint32_t m,
+    uint32_t n, uint32_t k, uint32_t lhs_stride, uint32_t rhs_stride,
+    uint32_t out_stride, uint32_t rhs_columns) {
   hexagon_runtime_hmx_await(hexagon_runtime_hmx_matmul_grid_f16_start(
-      out, lhs, rhs, m, n, k, lhs_stride, rhs_stride, out_stride));
+      out, lhs, rhs, m, n, k, lhs_stride, rhs_stride, out_stride, rhs_columns));
 }

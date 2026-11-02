@@ -24,18 +24,15 @@ namespace {
 using IREE::Codegen::MaterializeEncodingInfo;
 using IREE::Codegen::TileSwizzle;
 
-// The HMX matmul schedule's limits (iree-v2's
-// hexagon/scripts/library/hmx_f16.mlir): its pack of A takes all of K, up to
-// 8192, and a matmul of one row is left to HVX.
-constexpr int64_t kMaxPackedK = 8192;
-
 // B of an f16 matmul goes into HMX's grid of 32x32 tiles over N and K, each
 // tile [16, 32, 2] with pairs of K interleaved, as TensorHmxPackOp lays it
 // out. The grid is N-major: each column of tiles, all of K, is contiguous, so
 // that any block of columns a schedule streams is one DMA transfer; the HMX
 // kernels take its column stride. Only a matmul the HMX schedules take as a
-// grid matmul is packed: A as [M, K], the result as [M, N], and K and N in
-// whole tiles. Every other operand keeps its layout.
+// grid matmul is packed: A as [M, K], the result as [M, N], at least two rows
+// (iree-v2's hexagon/scripts/library/hmx_f16.mlir leaves one to HVX), and K
+// and N in whole tiles, of any depth: those schedules take K in blocks. Every
+// other operand keeps its layout.
 MaterializeEncodingInfo getHmxEncodingInfo(RankedTensorType type) {
   auto encoding = IREE::Encoding::getEncodingAttr(type);
   if (!encoding ||
@@ -62,7 +59,7 @@ MaterializeEncodingInfo getHmxEncodingInfo(RankedTensorType type) {
   int64_t m = sizes[0], n = sizes[1], k = sizes[2];
   if ((!ShapedType::isDynamic(m) && m < 2) || ShapedType::isDynamic(n) ||
       n % kHmxLogicalTileSize != 0 || ShapedType::isDynamic(k) ||
-      k % kHmxLogicalTileSize != 0 || k > kMaxPackedK) {
+      k % kHmxLogicalTileSize != 0) {
     return {};
   }
   std::optional<unsigned> kPos = encoding.mapDimToOperandIndex(2);

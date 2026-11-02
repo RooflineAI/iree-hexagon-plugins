@@ -47,7 +47,7 @@
 // CHECK-NOT: linalg.pack
 // CHECK: linalg.matmul ins(%{{.+}}, %{{.+}} : tensor<128x576xf16>, tensor<576x1536xf16>)
 
-// Nor do they take a transposed A, a ragged N or K, or a K over 8192.
+// Nor do they take a transposed A or a ragged N or K.
 // CHECK-LABEL: util.func public @transposed_a
 // CHECK-NOT: linalg.pack
 // CHECK: linalg.matmul
@@ -57,9 +57,13 @@
 // CHECK-LABEL: util.func public @ragged_k
 // CHECK-NOT: linalg.pack
 // CHECK: linalg.matmul
+
+// A deep B is packed all the same: the schedules take K in blocks.
 // CHECK-LABEL: util.func public @deep
-// CHECK-NOT: linalg.pack
-// CHECK: linalg.matmul
+// CHECK: linalg.pack %{{.+}} outer_dims_perm = [1, 0] inner_dims_pos = [0, 1] inner_tiles = [32, 32]
+// CHECK-SAME: tensor<12288x64xf16> -> tensor<2x384x32x32xf16>
+// CHECK: linalg.generic
+// CHECK-SAME: outs(%{{.+}} : tensor<128x64xf32>)
 
 // An op that isn't encoded keeps its form, which early codegen selects on:
 // its two K dimensions aren't collapsed.
@@ -75,7 +79,7 @@ module attributes {stream.affinity.default = #hal.device.affinity<@device>} {
   util.global private @w3 = #util.byte_pattern<3> : tensor<4x64x128xf16>
   util.global private @w4 = #util.byte_pattern<4> : tensor<1024x3x512xf32>
   util.global private @w5 = #util.byte_pattern<5> : tensor<576x1000xf16>
-  util.global private @w6 = #util.byte_pattern<6> : tensor<8224x64xf16>
+  util.global private @w6 = #util.byte_pattern<6> : tensor<12288x64xf16>
   util.global private @w7 = #util.byte_pattern<7> : tensor<584x64xf16>
 
   util.func public @linear(%a: tensor<128x576xf16>) -> tensor<128x1536xf32> {
@@ -162,12 +166,12 @@ module attributes {stream.affinity.default = #hal.device.affinity<@device>} {
     util.return %mm : tensor<128x64xf32>
   }
 
-  util.func public @deep(%a: tensor<128x8224xf16>) -> tensor<128x64xf32> {
-    %w = util.global.load @w6 : tensor<8224x64xf16>
+  util.func public @deep(%a: tensor<128x12288xf16>) -> tensor<128x64xf32> {
+    %w = util.global.load @w6 : tensor<12288x64xf16>
     %zero = arith.constant 0.0 : f32
     %empty = tensor.empty() : tensor<128x64xf32>
     %fill = linalg.fill ins(%zero : f32) outs(%empty : tensor<128x64xf32>) -> tensor<128x64xf32>
-    %mm = linalg.matmul ins(%a, %w : tensor<128x8224xf16>, tensor<8224x64xf16>) outs(%fill : tensor<128x64xf32>) -> tensor<128x64xf32>
+    %mm = linalg.matmul ins(%a, %w : tensor<128x12288xf16>, tensor<12288x64xf16>) outs(%fill : tensor<128x64xf32>) -> tensor<128x64xf32>
     util.return %mm : tensor<128x64xf32>
   }
 

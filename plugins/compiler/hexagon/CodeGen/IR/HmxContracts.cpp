@@ -104,6 +104,14 @@ FailureOr<int64_t> getSubViewByteOffsetModulo(memref::SubViewOp subviewOp,
 
 } // namespace
 
+RankedTensorType getHmxTileGridType(int64_t rows, int64_t cols,
+                                    Type elementType) {
+  return RankedTensorType::get({getHmxTileCount(rows), getHmxTileCount(cols),
+                                kHmxTileRows, kHmxTileColumns,
+                                kHmxTileInterleave},
+                               elementType);
+}
+
 bool hasStaticHmxTileSuffix(ShapedType type) {
   if (!type || type.getRank() < kHmxTileRank) {
     return false;

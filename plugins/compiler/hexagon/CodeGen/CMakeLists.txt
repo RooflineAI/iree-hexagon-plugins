@@ -219,6 +219,7 @@ iree_cc_library(
     "Pipelines/LoweringPipelines.h"
     "Pipelines/TranslationPipeline.h"
     "Strategy/KernelDispatch.h"
+    "Transforms/HexagonConvertMatmulToHmx.h"
   SRCS
     "Conversion/HexagonConvertToLLVM.cpp"
     "Conversion/HexagonHmxToLLVM.cpp"

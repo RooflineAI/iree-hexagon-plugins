@@ -158,8 +158,9 @@ def _hexagon_toolchain_config_impl(ctx):
                     "-fstack-protector",
                     "-fpic",
                     "-D__V_DYNAMIC__",
+                    # v79's HVX is 128 bytes long. Without an explicit length
+                    # a target can turn HVX off with -mno-hvx.
                     "-mhvx",
-                    "-mhvx-length=128B",
                 ])],
             ),
         ],

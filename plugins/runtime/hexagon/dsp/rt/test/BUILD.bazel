@@ -14,7 +14,10 @@ cc_binary(
         "//constraints:cpu_hexagon",
         "//constraints:os_qurt",
     ],
-    deps = ["//plugins/runtime/hexagon/dsp/rt:hexagon_rt_library"],
+    deps = [
+        "//plugins/runtime/hexagon/dsp/rt:hexagon_rt_library",
+        "//plugins/runtime/hexagon/dsp/rt:hexagon_rt_master",
+    ],
 )
 
 hexagon_sim_test(

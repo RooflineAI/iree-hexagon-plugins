@@ -4,17 +4,22 @@
 #include "hexagon/dsp/rt/worker_team.h"
 #include "hexagon/dsp/rt/profiler.h"
 
-#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "AEEStdErr.h"
+#include "HAP_farf.h"
+#include "HAP_perf.h"
 #include "qurt.h"
 
 // UserDMA runtime import.
 extern void hexagon_runtime_dma_wait(uint32_t token);
 
 #define STACK_BYTES (64 * 1024)
+// An idle worker spins this long for the next task, then sleeps until the
+// master publishes one: it holds a hardware thread and an HVX context while
+// it spins (QTimer ticks, 19.2 MHz).
+#define IDLE_SPIN_TICKS (100 * 192 / 10)
 
 typedef struct hexagon_rt_hmx_request_s {
   void (*run)(void *);
@@ -55,6 +60,11 @@ struct hexagon_rt_team_s {
   uint32_t wake;
   uint32_t quit;
   uint32_t created;
+  // Idle workers sleep on `idle_wake`, which submit and end bump before they
+  // wake the `sleeping` ones: a worker reads it before its last look for
+  // work, so it can't miss a wake.
+  uint32_t idle_wake;
+  uint32_t sleeping;
 };
 
 // Initialized once when the DSP skeleton is loaded, before any RPC opens.
@@ -66,6 +76,31 @@ __attribute__((constructor)) static void create_worker_key(void) {
 __attribute__((destructor)) static void delete_worker_key(void) {
   if (!worker_key_error)
     qurt_tls_delete_key(worker_key);
+}
+
+// The team's contract checks stay in release builds, which compile asserts
+// out: a broken contract otherwise spins forever or reads stale state, which
+// the host sees only as a timeout.
+#define CHECK(condition)                                                       \
+  do {                                                                         \
+    if (!(condition))                                                          \
+      contract_failed(#condition, __LINE__);                                   \
+  } while (0)
+
+__attribute__((noinline, noreturn)) static void
+contract_failed(const char *what, int line) {
+  hexagon_rt_worker_t *worker =
+      worker_key_error ? NULL : qurt_tls_get_specific(worker_key);
+  if (worker)
+    FARF(ERROR,
+         "HEXAGON-RUNTIME-CONTRACT: %s (worker_team.c:%d) on worker %u in "
+         "workgroup %u, stage %u",
+         what, line, (unsigned)worker->index, (unsigned)worker->workgroup,
+         (unsigned)worker->stage);
+  else
+    FARF(ERROR, "HEXAGON-RUNTIME-CONTRACT: %s (worker_team.c:%d) off the team",
+         what, line);
+  abort();
 }
 
 static inline void relax(void) { __asm__ __volatile__("pause(#16)"); }
@@ -120,10 +155,12 @@ static void prepare_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
                               uint32_t slice, unsigned slot) {
   worker->stage = slot << 1;
   worker->workgroup = index;
+  // The slot's last inputs were awaited by its last execute: none are saved.
+  worker->dma[slot][0].owner = UINT32_MAX;
   worker->prepare_error[slot] =
       worker->task->prepare(worker->task->context, index, slice);
   record_error(worker->task, worker->prepare_error[slot]);
-  assert(!worker->hmx.leased);
+  CHECK(!worker->hmx.leased);
 }
 
 static void await_dma(hexagon_rt_worker_t *worker, unsigned slot,
@@ -140,8 +177,8 @@ static void execute_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
   } else {
     record_error(task, task->run(task->context, index, slice));
   }
-  assert(!worker->hmx.leased);
-  assert(!worker->dma[slot][0].busy);
+  CHECK(!worker->hmx.leased);
+  CHECK(!worker->dma[slot][0].busy);
   if (task->ordered && !worker->published) {
     if (worker->dma[slot][1].busy && worker->dma[slot][1].owner == index)
       worker->dma[slot][1].publish = true;
@@ -171,7 +208,19 @@ static void worker_main(void *argument) {
     if (__atomic_load_n(&team->quit, __ATOMIC_ACQUIRE))
       break;
     if (cursor == __atomic_load_n(&team->published, __ATOMIC_ACQUIRE)) {
-      relax();
+      uint64_t idle = HAP_perf_get_qtimer_count();
+      while (cursor == __atomic_load_n(&team->published, __ATOMIC_ACQUIRE) &&
+             __atomic_load_n(&team->active, __ATOMIC_ACQUIRE) &&
+             HAP_perf_get_qtimer_count() - idle < IDLE_SPIN_TICKS)
+        relax();
+      // Ordered against submit's and end's wake: either they see this worker
+      // asleep, or it sees the new task or the end.
+      uint32_t wake = __atomic_load_n(&team->idle_wake, __ATOMIC_SEQ_CST);
+      __atomic_fetch_add(&team->sleeping, 1, __ATOMIC_SEQ_CST);
+      if (cursor == __atomic_load_n(&team->published, __ATOMIC_SEQ_CST) &&
+          __atomic_load_n(&team->active, __ATOMIC_SEQ_CST))
+        qurt_futex_wait(&team->idle_wake, (int)wake);
+      __atomic_fetch_sub(&team->sleeping, 1, __ATOMIC_SEQ_CST);
       continue;
     }
     hexagon_rt_team_task_t *task =
@@ -253,7 +302,18 @@ int hexagon_rt_team_create(hexagon_rt_team_t **out_team) {
   if (!team)
     return AEE_ENOMEMORY;
   int error = AEE_SUCCESS;
-  for (uint32_t i = 0; i < HEXAGON_RT_TEAM_WORKERS; ++i) {
+  // A worker holds an HVX context from its first vector instruction until
+  // the team parks: more workers than contexts would block one of them while
+  // it holds a workgroup. Bits 15..8 count the 128-byte contexts.
+  uint32_t workers = (qurt_hvx_get_units() >> 8) & 0xFF;
+  if (workers > HEXAGON_RT_TEAM_WORKERS)
+    workers = HEXAGON_RT_TEAM_WORKERS;
+  if (!workers) {
+    FARF(ERROR, "HEXAGON-RUNTIME-ERROR: no HVX contexts for the worker team");
+    free(team);
+    return AEE_EUNSUPPORTED;
+  }
+  for (uint32_t i = 0; i < workers; ++i) {
     hexagon_rt_worker_t *worker = &team->workers[i];
     worker->team = team;
     worker->index = i;
@@ -301,7 +361,7 @@ void hexagon_rt_team_destroy(hexagon_rt_team_t *team) {
 }
 
 void hexagon_rt_team_begin(hexagon_rt_team_t *team) {
-  assert(!__atomic_load_n(&team->active, __ATOMIC_RELAXED));
+  CHECK(!__atomic_load_n(&team->active, __ATOMIC_RELAXED));
   // The master may have run legacy HVX code before entering the team.
   qurt_hvx_unlock();
   __atomic_store_n(&team->active, 1, __ATOMIC_RELEASE);
@@ -310,6 +370,10 @@ void hexagon_rt_team_begin(hexagon_rt_team_t *team) {
   // End must not mistake workers that have not woken yet for parked ones.
   while (__atomic_load_n(&team->parked, __ATOMIC_ACQUIRE))
     relax();
+}
+
+uint32_t hexagon_rt_team_workers(const hexagon_rt_team_t *team) {
+  return team->created;
 }
 
 bool hexagon_rt_team_complete(const hexagon_rt_team_task_t *task) {
@@ -336,10 +400,16 @@ void hexagon_rt_team_poll(hexagon_rt_team_t *team) {
   team->retired += count;
 }
 
+static void wake_idle(hexagon_rt_team_t *team) {
+  __atomic_fetch_add(&team->idle_wake, 1, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&team->sleeping, __ATOMIC_SEQ_CST))
+    qurt_futex_wake(&team->idle_wake, HEXAGON_RT_TEAM_WORKERS);
+}
+
 void hexagon_rt_team_submit(hexagon_rt_team_t *team,
                             hexagon_rt_team_task_t *task) {
-  assert(task->workers && task->workers <= team->created);
-  assert(__atomic_load_n(&team->active, __ATOMIC_RELAXED));
+  CHECK(task->workers && task->workers <= team->created);
+  CHECK(__atomic_load_n(&team->active, __ATOMIC_RELAXED));
   while (team->published - team->retired == HEXAGON_RT_TEAM_CAPACITY) {
     hexagon_rt_team_poll(team);
     relax();
@@ -359,7 +429,21 @@ void hexagon_rt_team_submit(hexagon_rt_team_t *team,
   task->error = 0;
   team->tasks[team->published % HEXAGON_RT_TEAM_CAPACITY] = task;
   publish();
-  __atomic_fetch_add(&team->published, 1, __ATOMIC_RELEASE);
+  __atomic_fetch_add(&team->published, 1, __ATOMIC_SEQ_CST);
+  wake_idle(team);
+}
+
+void hexagon_rt_team_report(const hexagon_rt_team_t *team) {
+  for (uint32_t i = 0; i < team->created; ++i) {
+    const hexagon_rt_worker_t *worker = &team->workers[i];
+    FARF(ERROR,
+         "HEXAGON-RUNTIME-HANG: worker %u: %s, workgroup %u, stage %u, HMX "
+         "request %s",
+         (unsigned)i, worker->task ? "in a task" : "idle",
+         (unsigned)worker->workgroup, (unsigned)worker->stage,
+         __atomic_load_n(&worker->hmx.pending, __ATOMIC_ACQUIRE) ? "pending"
+                                                                 : "none");
+  }
 }
 
 void hexagon_rt_team_drain(hexagon_rt_team_t *team) {
@@ -371,7 +455,8 @@ void hexagon_rt_team_drain(hexagon_rt_team_t *team) {
 
 void hexagon_rt_team_end(hexagon_rt_team_t *team) {
   hexagon_rt_team_drain(team);
-  __atomic_store_n(&team->active, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&team->active, 0, __ATOMIC_SEQ_CST);
+  wake_idle(team);
   while (__atomic_load_n(&team->parked, __ATOMIC_ACQUIRE) != team->created)
     relax();
 }
@@ -385,8 +470,8 @@ void hexagon_runtime_workgroup_publish(void) {
     publish();
     return;
   }
-  assert(worker->task && worker->task->ordered && !worker->published &&
-         (worker->stage & 1));
+  CHECK(worker->task && worker->task->ordered && !worker->published &&
+        (worker->stage & 1));
   publish_workgroup(worker->task, worker->workgroup);
   worker->published = true;
 }
@@ -395,9 +480,9 @@ void hexagon_runtime_workgroup_wait(uint32_t predecessor) {
   hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
   if (!worker)
     return;
-  assert(worker->task && worker->task->ordered);
-  assert(worker->stage & 1);
-  assert(predecessor < worker->workgroup);
+  CHECK(worker->task && worker->task->ordered);
+  CHECK(worker->stage & 1);
+  CHECK(predecessor < worker->workgroup);
   // A previous output of this worker may itself be in the waited prefix.
   // Retire it before waiting for another worker to advance the prefix.
   for (unsigned slot = 0; slot < 2; ++slot)
@@ -411,19 +496,19 @@ void hexagon_runtime_workgroup_wait(uint32_t predecessor) {
 
 uint32_t hexagon_runtime_workgroup_stage(void) {
   hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
-  assert(worker && worker->task);
+  CHECK(worker && worker->task);
   return worker->stage;
 }
 
 void hexagon_runtime_workgroup_dma_save(uint32_t token, uint32_t channel) {
   hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
-  assert(worker && worker->task && worker->task->prepare && channel < 2);
-  assert((worker->stage & 1) == channel);
+  CHECK(worker && worker->task && worker->task->prepare && channel < 2);
+  CHECK((worker->stage & 1) == channel);
   unsigned slot = worker->stage >> 1;
   // A workgroup's inputs, each loaded into its own storage, share the slot.
-  assert(!worker->dma[slot][channel].busy ||
-         (worker->dma[slot][channel].owner == worker->workgroup &&
-          worker->dma[slot][channel].count < HEXAGON_RT_CHANNEL_TRANSFERS));
+  CHECK(!worker->dma[slot][channel].busy ||
+        (worker->dma[slot][channel].owner == worker->workgroup &&
+         worker->dma[slot][channel].count < HEXAGON_RT_CHANNEL_TRANSFERS));
   if (!worker->dma[slot][channel].busy)
     worker->dma[slot][channel].count = 0;
   worker->dma[slot][channel].tokens[worker->dma[slot][channel].count++] = token;
@@ -441,6 +526,7 @@ static void await_dma(hexagon_rt_worker_t *worker, unsigned slot,
     hexagon_runtime_dma_wait(worker->dma[slot][channel].tokens[i]);
   hexagon_runtime_zone_end("dma_wait", began);
   worker->dma[slot][channel].busy = false;
+  worker->dma[slot][channel].count = 0;
   if (worker->dma[slot][channel].publish)
     publish_workgroup(worker->task, worker->dma[slot][channel].owner);
   worker->dma[slot][channel].publish = false;
@@ -448,17 +534,17 @@ static void await_dma(hexagon_rt_worker_t *worker, unsigned slot,
 
 void hexagon_runtime_workgroup_dma_await(uint32_t channel) {
   hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
-  assert(worker && worker->task && worker->task->prepare && channel < 2);
-  assert(worker->stage & 1);
+  CHECK(worker && worker->task && worker->task->prepare && channel < 2);
+  CHECK(worker->stage & 1);
   unsigned slot = worker->stage >> 1;
   // The first await of a workgroup's inputs waits for all of them.
-  assert(channel || worker->dma[slot][channel].count);
+  CHECK(channel || worker->dma[slot][0].owner == worker->workgroup);
   await_dma(worker, slot, channel);
 }
 
 void hexagon_runtime_workgroup_dma_drain(void) {
   hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
-  assert(worker && worker->task);
+  CHECK(worker && worker->task);
   for (unsigned slot = 0; slot < 2; ++slot)
     for (unsigned channel = 0; channel < 2; ++channel)
       await_dma(worker, slot, channel);
@@ -470,9 +556,9 @@ void *hexagon_runtime_hmx_post(void (*run)(void *), void *argument) {
     run(argument);
     return NULL;
   }
-  assert(worker->stage & 1);
+  CHECK(worker->stage & 1);
   hexagon_rt_hmx_request_t *request = &worker->hmx;
-  assert(!request->leased);
+  CHECK(!request->leased);
   request->leased = true;
   request->run = run;
   request->argument = argument;
@@ -483,14 +569,14 @@ void *hexagon_runtime_hmx_post(void (*run)(void *), void *argument) {
 
 void *hexagon_runtime_hmx_post_copy(void (*run)(void *), const void *argument,
                                     uint32_t bytes) {
-  assert(bytes <= HEXAGON_RT_HMX_ARGUMENT_BYTES);
+  CHECK(bytes <= HEXAGON_RT_HMX_ARGUMENT_BYTES);
   hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
   if (!worker) {
     run((void *)argument);
     return NULL;
   }
-  assert(worker->stage & 1);
-  assert(!worker->hmx.leased);
+  CHECK(worker->stage & 1);
+  CHECK(!worker->hmx.leased);
   memcpy(worker->hmx.storage, argument, bytes);
   return hexagon_runtime_hmx_post(run, worker->hmx.storage);
 }
@@ -499,7 +585,7 @@ void hexagon_runtime_hmx_await(void *opaque) {
   hexagon_rt_hmx_request_t *request = opaque;
   if (!request)
     return;
-  assert(request->leased);
+  CHECK(request->leased);
   while (__atomic_load_n(&request->pending, __ATOMIC_ACQUIRE))
     relax();
   request->leased = false;

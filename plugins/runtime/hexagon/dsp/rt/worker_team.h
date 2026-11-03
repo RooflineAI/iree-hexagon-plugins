@@ -45,8 +45,10 @@ typedef struct hexagon_rt_team_task_s {
   uint32_t completed[HEXAGON_RT_COMPLETION_WINDOW];
 } hexagon_rt_team_task_t;
 
+// A team of min(HEXAGON_RT_TEAM_WORKERS, HVX contexts) workers.
 int hexagon_rt_team_create(hexagon_rt_team_t **out_team);
 void hexagon_rt_team_destroy(hexagon_rt_team_t *team);
+uint32_t hexagon_rt_team_workers(const hexagon_rt_team_t *team);
 
 // One master owns the team. Begin wakes it once per command buffer; end
 // drains it and releases workers' HVX contexts before letting them sleep.
@@ -58,6 +60,9 @@ bool hexagon_rt_team_complete(const hexagon_rt_team_task_t *task);
 void hexagon_rt_team_drain(hexagon_rt_team_t *team);
 // The master services pending HMX requests while awaiting task completion.
 void hexagon_rt_team_poll(hexagon_rt_team_t *team);
+// Logs each worker's task, workgroup, stage and HMX request, for a master
+// that has waited too long.
+void hexagon_rt_team_report(const hexagon_rt_team_t *team);
 
 // Wait until every workgroup through predecessor has published its data,
 // including its preceding vector stores. A workgroup publishes on return,

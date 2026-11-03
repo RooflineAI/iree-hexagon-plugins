@@ -14,6 +14,7 @@
 #include "AEEStdErr.h"
 #include "HAP_farf.h"
 #include "HAP_mem.h"
+#include "HAP_perf.h"
 #include "hexagon/arm_dsp/bindings.h"
 #include "hexagon/arm_dsp/cmd_buf.h"
 #include "hexagon/arm_dsp/profiler.h"
@@ -909,6 +910,12 @@ static int hexa_cmd_buf_run_workgroup(void *argument, uint32_t index,
   int error = task->dispatch_func(task->environment, &dispatch, &workgroup);
   if (counters)
     hexagon_runtime_zone_end("worker_entry", entered);
+  if (error)
+    FARF(ERROR,
+         "HEXAGON-RUNTIME-ERROR: dispatch %s failed with %d in workgroup "
+         "(%u, %u, %u) on worker %u",
+         task->func_name ? task->func_name : "(unnamed)", error, (unsigned)x,
+         (unsigned)y, (unsigned)z, (unsigned)worker);
   if (!task->pipelined_workgroups)
     profiler_zones_end();
   if (!task->pipelined_workgroups && dispatch.prof_context &&
@@ -930,9 +937,34 @@ static void hexa_cmd_buf_finish_worker(void *argument, uint32_t worker) {
     profiler_measurement_finish_and_record(task->kernel_record);
 }
 
+// A master that waits this long for any dispatch reports the ones in flight,
+// once: the host otherwise sees a hang only as its call timing out (QTimer
+// ticks, 19.2 MHz).
+#define HANG_REPORT_TICKS 19200000ull
+
+static void hexa_cmd_buf_report_hang(const hexa_cmd_buf_sched_t *sched) {
+  for (uint32_t i = 0; i < sched->max_concurrent; ++i) {
+    const hexa_cmd_buf_task_t *task = &sched->tasks[i];
+    if (!task->in_flight)
+      continue;
+    FARF(ERROR,
+         "HEXAGON-RUNTIME-HANG: dispatch %s (command %u) still runs after 1 "
+         "s: %u of %u workgroups claimed, %u workers not done",
+         task->func_name ? task->func_name : "(unnamed)",
+         (unsigned)task->command_index,
+         (unsigned)__atomic_load_n(&task->team_task.next, __ATOMIC_RELAXED),
+         (unsigned)task->team_task.workgroups,
+         (unsigned)__atomic_load_n(&task->team_task.remaining,
+                                   __ATOMIC_RELAXED));
+  }
+  hexagon_rt_team_report(sched->team);
+}
+
 static void hexa_cmd_buf_sched_wait_one(hexa_cmd_buf_sched_t *sched) {
   assert(sched->num_in_flight > 0);
-  for (;;) {
+  uint64_t started = HAP_perf_get_qtimer_count();
+  bool reported = false;
+  for (uint32_t polls = 1;; ++polls) {
     hexagon_rt_team_poll(sched->team);
     for (uint32_t i = 0; i < sched->max_concurrent; ++i) {
       hexa_cmd_buf_task_t *task = &sched->tasks[i];
@@ -943,6 +975,12 @@ static void hexa_cmd_buf_sched_wait_one(hexa_cmd_buf_sched_t *sched) {
       --sched->num_in_flight;
       hexa_cmd_buf_finish_dispatch(sched, i);
       return;
+    }
+    // The timer every few thousand polls, off the completion path.
+    if (!reported && polls % 4096 == 0 &&
+        HAP_perf_get_qtimer_count() - started > HANG_REPORT_TICKS) {
+      hexa_cmd_buf_report_hang(sched);
+      reported = true;
     }
     __asm__ __volatile__("pause(#16)");
   }
@@ -1011,6 +1049,18 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
   task->command_index = command_index;
   const char *name = task->func_name ? task->func_name : "(unnamed)";
 
+  uint64_t workgroups = (uint64_t)task->dispatch_state.workgroup_count_x *
+                        task->dispatch_state.workgroup_count_y *
+                        task->dispatch_state.workgroup_count_z;
+  if (workgroups == 0) {
+    profiler_measurement_finish_and_record(prof_record);
+    return AEE_SUCCESS;
+  }
+  if (workgroups > UINT32_MAX) {
+    profiler_measurement_finish_and_record(prof_record);
+    return AEE_EBADPARM;
+  }
+
   // A dispatch that does not even fit into the empty pool can never run.
   if (task->shared_bytes > sched->vtcm_pool_size ||
       (vtcm_bytes != HEXAGON_RT_VTCM_PARTITION_ALL &&
@@ -1020,15 +1070,8 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
          "vtcm_pool=%llu",
          name, (unsigned long long)vtcm_bytes,
          (unsigned long long)sched->vtcm_pool_size);
-    abort();
-  }
-
-  uint64_t workgroups = (uint64_t)task->dispatch_state.workgroup_count_x *
-                        task->dispatch_state.workgroup_count_y *
-                        task->dispatch_state.workgroup_count_z;
-  if (workgroups > UINT32_MAX) {
     profiler_measurement_finish_and_record(prof_record);
-    return AEE_EBADPARM;
+    return AEE_ENOMEMORY;
   }
   // Run a single workgroup inline while the team is parked. There is no
   // parallel work to expose, and servicing its synchronous HMX requests
@@ -1037,13 +1080,13 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
   // between dependent dispatches. Prepared DMA stages require a worker even
   // when the dispatch contains only one workgroup.
   bool use_team =
-      !uses_hmx && threads == 1 && workgroups &&
+      !uses_hmx && threads == 1 &&
       (workgroups > 1 || task->pipelined_workgroups || sched->team_active);
   uint32_t workers = 1;
   task->slice_bytes = vtcm_bytes;
   if (use_team) {
-    workers = workgroups < HEXAGON_RT_TEAM_WORKERS ? (uint32_t)workgroups
-                                                   : HEXAGON_RT_TEAM_WORKERS;
+    uint32_t team_workers = hexagon_rt_team_workers(sched->team);
+    workers = workgroups < team_workers ? (uint32_t)workgroups : team_workers;
     if (vtcm_bytes == HEXAGON_RT_VTCM_PARTITION_ALL) {
       workers = 1;
       task->slice_bytes = sched->vtcm_pool_size - task->shared_bytes;
@@ -1066,6 +1109,21 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
       sched->team_active = false;
     }
   }
+  // Persistent storage lies in a workgroup's partition: a dispatch declaring
+  // less VTCM than it keeps would reach into its neighbour's.
+  size_t room = use_team ? task->slice_bytes
+                : vtcm_bytes == HEXAGON_RT_VTCM_PARTITION_ALL
+                    ? sched->vtcm_pool_size - task->shared_bytes
+                    : vtcm_bytes - task->shared_bytes;
+  if (task->persistent_bytes > room) {
+    FARF(ERROR,
+         "HEXAGON-DISPATCH-RESOURCES-VIOLATION name=%s persistent=%llu "
+         "partition=%llu",
+         name, (unsigned long long)task->persistent_bytes,
+         (unsigned long long)room);
+    profiler_measurement_finish_and_record(prof_record);
+    return AEE_EBADPARM;
+  }
 
   // Wait until the partition can be carved out of the pool.
   while (!hexagon_rt_try_acquire_vtcm_partition(
@@ -1085,7 +1143,8 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
            "HEXAGON-RUNTIME-ERROR: no contiguous %llu bytes of VTCM for %s "
            "although no dispatch is in flight",
            (unsigned long long)task->vtcm_partition.size, name);
-      abort();
+      profiler_measurement_finish_and_record(prof_record);
+      return AEE_ENOMEMORY;
     }
     // wait for another task to free up some VTCM
     hexa_cmd_buf_sched_wait_one(sched);
@@ -1103,6 +1162,9 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
   // team parked. Serviced HMX calls can instead run from team workgroups.
   if (!use_team) {
     profiler_measurement_finish_and_record(prof_record);
+    // Direct HMX code may load another read-out config than the service's.
+    if (uses_hmx)
+      hexagon_runtime_hmx_forget_read_config();
     task->state = hexa_cmd_buf_run_dispatch(task);
     hexa_cmd_buf_finish_dispatch(sched, task_idx);
     // finish_dispatch has moved the error code to the sched state
@@ -1319,6 +1381,21 @@ static int hexa_cmd_buf_walk_cmds(hexa_cmd_buf_sched_t *sched,
   return AEE_SUCCESS;
 }
 
+// The team, the VTCM pool and HMX's read-out config serve one execution at a
+// time, which the host's calls may not keep to: refuse a second one.
+static uint32_t executing;
+
+static int hexa_cmd_buf_enter(void) {
+  uint32_t idle = 0;
+  if (!__atomic_compare_exchange_n(&executing, &idle, 1, false,
+                                   __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    FARF(ERROR, "HEXAGON-RUNTIME-ERROR: a command buffer executes while "
+                "another one does");
+    return AEE_EBADSTATE;
+  }
+  return AEE_SUCCESS;
+}
+
 /**
  * @brief Execute the commands of a command buffer (without cache maintenance).
  * @param[in] cmd_buf_data pointer to serialized command buffer data
@@ -1479,10 +1556,14 @@ hexa_cmd_buf_exec_buf(const hexagon_dsp_command_buffer_t *command_buffer,
     return err;
   }
 
-  err = hexa_cmd_buf_exec_cmds(
-      command_buffer->cmd_buf_data, command_buffer->cmd_buf_size, &bufs,
-      hexagon_dsp_get_max_concurrent_dispatches(command_buffer->rpc_handle),
-      hexagon_dsp_get_worker_team(command_buffer->rpc_handle), prof_context);
+  err = hexa_cmd_buf_enter();
+  if (err == AEE_SUCCESS) {
+    err = hexa_cmd_buf_exec_cmds(
+        command_buffer->cmd_buf_data, command_buffer->cmd_buf_size, &bufs,
+        hexagon_dsp_get_max_concurrent_dispatches(command_buffer->rpc_handle),
+        hexagon_dsp_get_worker_team(command_buffer->rpc_handle), prof_context);
+    __atomic_store_n(&executing, 0, __ATOMIC_RELEASE);
+  }
 
   // flush cache of all buffers used by the command buffer, also on error to
   // publish whatever has been written so far

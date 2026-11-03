@@ -83,8 +83,10 @@ set(_HEXAGON_BUILTIN_CXX_ISYSTEM_FLAGS
   " -isystem ${_HEXAGON_TOOLS_BIN}/../target/hexagon/include/c++/v1${_HEXAGON_BUILTIN_C_ISYSTEM_FLAGS}"
 )
 
+# v79's HVX is 128 bytes long. Without an explicit length a target can turn
+# HVX off with -mno-hvx.
 set(_HEXAGON_COMMON_FLAGS
-  "-mv${_HEXAGON_MV} -fdata-sections -fstack-protector -fpic -D__V_DYNAMIC__ -mhvx -mhvx-length=128B -DIREE_TIME_NOW_FN=\"\{ return 0; \}\" -DIREE_CPUINFO_TARGET=\\\"\\\" -DIREE_TASK_CPUINFO_DISABLED=1 -DIREE_PLATFORM_GENERIC=1${_HEXAGON_SDK_ISYSTEM_FLAGS}"
+  "-mv${_HEXAGON_MV} -fdata-sections -fstack-protector -fpic -D__V_DYNAMIC__ -mhvx -DIREE_TIME_NOW_FN=\"\{ return 0; \}\" -DIREE_CPUINFO_TARGET=\\\"\\\" -DIREE_TASK_CPUINFO_DISABLED=1 -DIREE_PLATFORM_GENERIC=1${_HEXAGON_SDK_ISYSTEM_FLAGS}"
 )
 
 set(CMAKE_C_FLAGS_INIT "${_HEXAGON_COMMON_FLAGS}${_HEXAGON_BUILTIN_C_ISYSTEM_FLAGS}")

@@ -4,7 +4,6 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include <assert.h>
 #include <stdlib.h>
 
 #include "AEEStdErr.h"
@@ -96,34 +95,29 @@ int hexagon_dsp_close(remote_handle64 rpc_handle) {
 /**
  * @brief Set the max. number of dispatches executing at the same time.
  * @param[in] rpc_handle RPC handle, the value returned by hexagon_dsp_open
- * @param[in] max_concurrent_dispatches limit, 0 to use the number of HVX
- *            contexts (limited by the number of worker threads)
+ * @param[in] max_concurrent_dispatches limit, 0 to use the team's workers
  * @return AEE_SUCCESS for success, AEE_EBADPARM if the limit exceeds the
- *         number of HVX contexts or worker threads
+ *         team's workers
  */
 int hexagon_dsp_set_max_concurrent_dispatches(remote_handle64 rpc_handle,
                                               int max_concurrent_dispatches) {
   hexagon_dsp_private_t *priv = hexagon_dsp_get_priv(rpc_handle);
 
-  // bits 15..8 hold the number of 128 byte HVX contexts
-  int64_t hvx_contexts = (qurt_hvx_get_units() >> 8) & 0xFF;
   if (max_concurrent_dispatches == 1) {
     // One dispatch at a time; its workgroups may still use all workers.
     priv->max_concurrent_dispatches = 1;
     return AEE_SUCCESS;
   }
-  int64_t num_workers = HEXAGON_RT_TEAM_WORKERS;
-  int64_t limit = hvx_contexts < num_workers ? hvx_contexts : num_workers;
-  assert(limit >= 1);
+  // The team has one worker per HVX context, up to HEXAGON_RT_TEAM_WORKERS.
+  int64_t limit = hexagon_rt_team_workers(priv->team);
   if (max_concurrent_dispatches == 0) {
     max_concurrent_dispatches = (int)limit;
   }
   if (max_concurrent_dispatches < 0 || max_concurrent_dispatches > limit) {
     FARF(ERROR,
-         "HEXAGON-RUNTIME-ERROR: max concurrent dispatches %d exceeds %lld "
-         "(HVX contexts: %lld, worker threads: %lld)",
-         max_concurrent_dispatches, (long long)limit, (long long)hvx_contexts,
-         (long long)num_workers);
+         "HEXAGON-RUNTIME-ERROR: max concurrent dispatches %d exceeds the "
+         "team's %lld workers",
+         max_concurrent_dispatches, (long long)limit);
     return AEE_EBADPARM;
   }
   priv->max_concurrent_dispatches = (uint32_t)max_concurrent_dispatches;

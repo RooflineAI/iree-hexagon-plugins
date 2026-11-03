@@ -40,12 +40,14 @@ iree_cc_library(
     "residency.h"
   COPTS
     "-Wswitch-enum"
+    "-mno-hvx"
   DEPS
     hexagon_mlir::bin::runtime::runtime_lib
     iree_hexagon_plugins::plugins::runtime::hexagon::arm_dsp::hexagon_arm_dsp
     iree_hexagon_plugins::plugins::runtime::hexagon::dsp::pmu::hexagon_pmu_helpers
     iree_hexagon_plugins::plugins::runtime::hexagon::dsp::rt::executable_library
     iree_hexagon_plugins::plugins::runtime::hexagon::dsp::rt::hexagon_rt_library
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::rt::hexagon_rt_master
     iree_hexagon_plugins::plugins::runtime::hexagon::dsp::ukernel::hmx::hmx_ukernels
     iree_hexagon_plugins::plugins::runtime::hexagon::interface::hexagon_dsp_skel_hdr_lib
   INCLUDES

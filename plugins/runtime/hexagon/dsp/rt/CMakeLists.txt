@@ -35,22 +35,18 @@ iree_cc_library(
 if(IREE_HEXAGON_MLIR_DSP_BUILD AND IREE_HEXAGON_MLIR_DSP_BUILD)
 iree_cc_library(
   NAME
-    hexagon_rt_library
+    hexagon_rt_master
   HDRS
-    "async_runtime.h"
-    "dma.h"
-    "memref_copy.h"
     "profiler.h"
     "vtcm_partition.h"
     "worker_team.h"
   SRCS
-    "async_runtime.cpp"
-    "dma.c"
     "hmx_service.c"
-    "memref_copy.c"
     "profiler.c"
     "vtcm_partition.cpp"
     "worker_team.c"
+  COPTS
+    "-mno-hvx"
   DEPS
     ::executable_library
     ::vtcm_allocation
@@ -68,11 +64,35 @@ iree_cc_library(
 endif()
 
 if(IREE_HEXAGON_MLIR_DSP_BUILD AND IREE_HEXAGON_MLIR_DSP_BUILD)
+iree_cc_library(
+  NAME
+    hexagon_rt_library
+  HDRS
+    "async_runtime.h"
+    "dma.h"
+    "memref_copy.h"
+  SRCS
+    "async_runtime.cpp"
+    "dma.c"
+    "memref_copy.c"
+  DEPS
+    ::hexagon_rt_master
+    hexagon_mlir::bin::runtime::runtime_lib
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::slow_paths
+  ALWAYSLINK
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/../../..>"
+  PUBLIC
+)
+endif()
+
+if(IREE_HEXAGON_MLIR_DSP_BUILD AND IREE_HEXAGON_MLIR_DSP_BUILD)
 iree_package_name(_PACKAGE_NAME)
-# ALWAYSLINK: ${_PACKAGE_NAME}_hexagon_rt_library itself is an INTERFACE
+# ALWAYSLINK: ${_PACKAGE_NAME}_hexagon_rt_master itself is an INTERFACE
 # target; the real compiled objects live in its ".objects" twin.
 if(IREE_HEXAGON_PLAYGROUND_PROFILER)
-  target_compile_definitions(${_PACKAGE_NAME}_hexagon_rt_library.objects PRIVATE IREE_HAL_HEXAGON_ENABLE_PROFILER)
+  target_compile_definitions(${_PACKAGE_NAME}_hexagon_rt_master.objects PRIVATE IREE_HAL_HEXAGON_ENABLE_PROFILER)
 endif()
 endif()
 
@@ -82,14 +102,16 @@ if(IREE_HEXAGON_MLIR_DSP_BUILD AND IREE_HEXAGON_MLIR_DSP_BUILD)
 iree_package_name(_PACKAGE_NAME)
 # iree_cc_library()'s ALWAYSLINK branch has the same -fvisibility=hidden bug
 # as its SHARED branch: it only re-adds -fvisibility=default when the
-# *global* BUILD_SHARED_LIBS is ON, which this project never sets. This
-# library defines hexagon_runtime_vtcm_alloc etc., which get statically
+# *global* BUILD_SHARED_LIBS is ON, which this project never sets. These
+# libraries define hexagon_runtime_vtcm_alloc etc., which get statically
 # linked into the hexagon_dsp_skel SHARED library; without this, they stay
 # hidden in the final .so and the DSP loader fails to resolve them when
 # dlopen'ing a compiled kernel that imports them via PLT.
 if(IREE_SUPPORTS_VISIBILITY_DEFAULT)
-  target_compile_options(${_PACKAGE_NAME}_hexagon_rt_library.objects PRIVATE
-    "-fvisibility=default"
-  )
+  foreach(_LIBRARY hexagon_rt_master hexagon_rt_library)
+    target_compile_options(${_PACKAGE_NAME}_${_LIBRARY}.objects PRIVATE
+      "-fvisibility=default"
+    )
+  endforeach()
 endif()
 endif()

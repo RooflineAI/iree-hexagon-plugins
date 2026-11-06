@@ -50,14 +50,22 @@ hexa_residency_find(hexagon_dsp_residency_t *residency, int fd) {
   return NULL;
 }
 
-/// Perform a cache operation on a whole mapped allocation.
-/// need to hold the mutex, so another cant unmap while this is in progress
-static int hexa_residency_cache_op(const hexa_residency_entry_t *entry,
-                                   qurt_mem_cache_op_t op) {
-  int err = qurt_mem_cache_clean((qurt_addr_t)entry->vaddr, entry->size, op,
-                                 QURT_MEM_DCACHE);
+int hexagon_dsp_cache_clean(const void *addr, uint64_t size, bool flush,
+                            bool invalidate) {
+  qurt_mem_cache_op_t op;
+  if (size >= HEXAGON_DSP_WHOLE_CACHE_BYTES) {
+    op = invalidate ? QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL
+                    : QURT_MEM_CACHE_FLUSH_ALL;
+  } else if (flush) {
+    op = invalidate ? QURT_MEM_CACHE_FLUSH_INVALIDATE : QURT_MEM_CACHE_FLUSH;
+  } else {
+    op = QURT_MEM_CACHE_INVALIDATE;
+  }
   // according to doc, the only error is QURT_EVAL - invalid cache type
-  return err == QURT_EOK ? AEE_SUCCESS : AEE_EFAILED;
+  return qurt_mem_cache_clean((qurt_addr_t)addr, size, op, QURT_MEM_DCACHE) ==
+                 QURT_EOK
+             ? AEE_SUCCESS
+             : AEE_EFAILED;
 }
 
 /// Unmap an entry (ref_count must be 0) and remove it from the cache.
@@ -66,7 +74,7 @@ static void hexa_residency_unmap_entry(hexagon_dsp_residency_t *residency,
                                        hexa_residency_entry_t *entry) {
   // Publish what was written, and leave no cache line at the addresses another
   // allocation may be mapped at next.
-  hexa_residency_cache_op(entry, QURT_MEM_CACHE_FLUSH_INVALIDATE);
+  hexagon_dsp_cache_clean(entry->vaddr, entry->size, true, true);
   int err = HAP_munmap2(entry->vaddr, entry->size);
   if (err != AEE_SUCCESS) {
     FARF(ERROR, "HEXAGON-RUNTIME-ERROR: HAP_munmap2 of fd %d failed: 0x%x",
@@ -230,6 +238,15 @@ int hexagon_dsp_residency_acquire(hexagon_dsp_residency_t *residency, int fd,
   return err;
 }
 
+uint64_t hexagon_dsp_residency_room(hexagon_dsp_residency_t *residency) {
+  qurt_mutex_lock(&residency->mutex);
+  uint64_t room = residency->budget > residency->in_use_bytes
+                      ? residency->budget - residency->in_use_bytes
+                      : 0;
+  qurt_mutex_unlock(&residency->mutex);
+  return room;
+}
+
 void hexagon_dsp_residency_release(hexagon_dsp_residency_t *residency, int fd) {
   qurt_mutex_lock(&residency->mutex);
   hexa_residency_entry_t *entry = hexa_residency_find(residency, fd);
@@ -249,13 +266,7 @@ int hexagon_dsp_residency_invalidate_if_mapped(
   qurt_mutex_lock(&residency->mutex);
   hexa_residency_entry_t *entry = hexa_residency_find(residency, fd);
   if (entry && length > 0) {
-    // according to doc, the only error is QURT_EVAL - invalid cache type
-    err = qurt_mem_cache_clean((qurt_addr_t)(entry->vaddr + offset), length,
-                               flush ? QURT_MEM_CACHE_FLUSH_INVALIDATE
-                                     : QURT_MEM_CACHE_INVALIDATE,
-                               QURT_MEM_DCACHE) == QURT_EOK
-              ? AEE_SUCCESS
-              : AEE_EFAILED;
+    err = hexagon_dsp_cache_clean(entry->vaddr + offset, length, flush, true);
   }
   qurt_mutex_unlock(&residency->mutex);
   return err;

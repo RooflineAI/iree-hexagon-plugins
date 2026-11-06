@@ -60,6 +60,10 @@ int hexagon_dsp_residency_set_budget(hexagon_dsp_residency_t *residency,
 int hexagon_dsp_residency_acquire(hexagon_dsp_residency_t *residency, int fd,
                                   uint64_t alloc_size, uint8_t **out_vaddr);
 
+/// Bytes that further holds could take: the budget less the bytes held, which
+/// unmapping what is not held makes room for.
+uint64_t hexagon_dsp_residency_room(hexagon_dsp_residency_t *residency);
+
 /// Stop holding an allocation acquired with hexagon_dsp_residency_acquire. It
 /// stays mapped until its address space is needed.
 void hexagon_dsp_residency_release(hexagon_dsp_residency_t *residency, int fd);
@@ -86,5 +90,23 @@ int hexagon_dsp_residency_invalidate_if_mapped(
  */
 void hexagon_dsp_residency_forget(hexagon_dsp_residency_t *residency, int fd,
                                   bool *out_in_use);
+
+/// Ranges from this size on are cleaned by cleaning the whole data cache,
+/// whose cost doesn't grow with the range: a range costs about 17 us a MB
+/// (SmolLM2-135M's weights, OnePlus 13). At 4 MiB the whole cache still lost
+/// (an attention's 4 MiB of inputs and output: 8 us before its dispatch,
+/// 11 us after, 14 us in it, which starts from an empty cache); at 10 MiB it
+/// saved 0.4 ms a call.
+#define HEXAGON_DSP_WHOLE_CACHE_BYTES (8ull << 20)
+
+/**
+ * @brief Flush and/or invalidate [addr, addr + size) in the data cache, or the
+ *        whole data cache from HEXAGON_DSP_WHOLE_CACHE_BYTES on. The whole
+ *        cache is invalidated by flushing it too, which only writes back dirty
+ *        lines early.
+ * @retval AEE_SUCCESS for success
+ */
+int hexagon_dsp_cache_clean(const void *addr, uint64_t size, bool flush,
+                            bool invalidate);
 
 #endif // #ifndef HEXAGON_DSP_RESIDENCY_H

@@ -326,6 +326,36 @@ iree_hexagon_hmx_pack_transposed_tile(uint8_t *dest, const _Float16 *source,
   }
 }
 
+// Gathers the valid transposed sub-region of a tile of unaligned rows into a
+// zeroed interleave-major scratch (scratch[i][o] = source[base_o+o][base_i+i]),
+// which is exactly the standard operand tile layout, then shuffles it. Kept out
+// of line, as iree_hexagon_hmx_gather_tile, so that only its callers carry the
+// scratch's frame.
+static __attribute__((noinline)) void
+iree_hexagon_hmx_gather_transposed_tile(uint8_t *dest, const _Float16 *source,
+                                        uint32_t source_stride, uint32_t base_i,
+                                        uint32_t base_o, uint32_t valid_i,
+                                        uint32_t valid_o) {
+  _Float16 scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
+  memset(scratch, 0, sizeof(scratch));
+  for (uint32_t o = 0; o < valid_o; ++o) {
+    const _Float16 *src_row =
+        source + (size_t)(base_o + o) * source_stride + base_i;
+    for (uint32_t i = 0; i < valid_i; ++i) {
+      scratch[i * HMX_TILE + o] = src_row[i];
+    }
+  }
+  HVX_Vector *packed = (HVX_Vector *)dest;
+  for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
+    hmx_vector_halves_t combined;
+    combined.halves[0] =
+        *(const hmx_half_vector_t *)(scratch + (2u * row_pair) * HMX_TILE);
+    combined.halves[1] =
+        *(const hmx_half_vector_t *)(scratch + (2u * row_pair + 1u) * HMX_TILE);
+    packed[row_pair] = Q6_Vh_vshuff_Vh(combined.vector);
+  }
+}
+
 // Pack a (possibly ragged) TRANSPOSED row-major matrix into an
 // `interleave_tiles` x `other_tiles` grid of HMX tiles. `source` is stored
 // [actual_other][actual_interleave] (e.g. a weight B^T laid out [n][k]); the
@@ -366,30 +396,10 @@ void iree_hexagon_hmx_pack_transposed_f16(
         }
         continue;
       }
-      // Unaligned rows: gather the valid transposed sub-region into a
-      // zeroed interleave-major scratch (scratch[i][o] =
-      // source[base_o+o][base_i+i]), which is exactly the standard operand tile
-      // layout, then shuffle it.
+      // Unaligned rows, element by element.
       ++scalar_tiles;
-      _Float16 scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
-      memset(scratch, 0, sizeof(scratch));
-      for (uint32_t o = 0; o < valid_o; ++o) {
-        const _Float16 *src_row =
-            source + (size_t)(base_o + o) * source_stride + base_i;
-        for (uint32_t i = 0; i < valid_i; ++i) {
-          scratch[i * HMX_TILE + o] = src_row[i];
-        }
-      }
-      HVX_Vector *packed = (HVX_Vector *)tile;
-      for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
-        hmx_vector_halves_t combined;
-        combined.halves[0] =
-            *(const hmx_half_vector_t *)(scratch + (2u * row_pair) * HMX_TILE);
-        combined.halves[1] =
-            *(const hmx_half_vector_t *)(scratch +
-                                         (2u * row_pair + 1u) * HMX_TILE);
-        packed[row_pair] = Q6_Vh_vshuff_Vh(combined.vector);
-      }
+      iree_hexagon_hmx_gather_transposed_tile(tile, source, source_stride,
+                                              base_i, base_o, valid_i, valid_o);
     }
   }
   if (scalar_tiles) {
@@ -614,6 +624,33 @@ void iree_hexagon_hmx_unpack_store_f16_to_f32(
 // packer's `Q6_Vh_vshuff_Vh`, splitting the interleaved vector into its two
 // 32-wide f16 rows (the two 64-byte halves). The valid region is added to the
 // destination to preserve linalg.matmul destination-passing semantics.
+// Boundary/ragged tile of iree_hexagon_hmx_unpack_acc_tile_f16: de-interleave
+// into a scratch, then add only the valid region. Kept out of line, so that its
+// 2 KiB scratch is only on the stack while a ragged tile is unpacked.
+static __attribute__((noinline)) void
+iree_hexagon_hmx_unpack_acc_ragged_tile_f16(_Float16 *dest,
+                                            const HVX_Vector *src,
+                                            uint32_t dest_stride,
+                                            uint32_t valid_rows,
+                                            uint32_t valid_cols) {
+  _Float16 scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
+  for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
+    hmx_vector_halves_t rows;
+    rows.vector = Q6_Vh_vdeal_Vh(src[row_pair]);
+    *(hmx_half_vector_t *)(scratch + (2u * row_pair) * HMX_TILE) =
+        rows.halves[0];
+    *(hmx_half_vector_t *)(scratch + (2u * row_pair + 1u) * HMX_TILE) =
+        rows.halves[1];
+  }
+  for (uint32_t r = 0; r < valid_rows; ++r) {
+    _Float16 *drow = dest + r * dest_stride;
+    const _Float16 *srow = scratch + r * HMX_TILE;
+    for (uint32_t c = 0; c < valid_cols; ++c) {
+      drow[c] += srow[c];
+    }
+  }
+}
+
 static void iree_hexagon_hmx_unpack_acc_tile_f16(_Float16 *dest,
                                                  const HVX_Vector *src,
                                                  uint32_t dest_stride,
@@ -637,24 +674,8 @@ static void iree_hexagon_hmx_unpack_acc_tile_f16(_Float16 *dest,
     }
     return;
   }
-  // Boundary/ragged tile: de-interleave into a scratch, then copy only the
-  // valid region.
-  _Float16 scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
-  for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
-    hmx_vector_halves_t rows;
-    rows.vector = Q6_Vh_vdeal_Vh(src[row_pair]);
-    *(hmx_half_vector_t *)(scratch + (2u * row_pair) * HMX_TILE) =
-        rows.halves[0];
-    *(hmx_half_vector_t *)(scratch + (2u * row_pair + 1u) * HMX_TILE) =
-        rows.halves[1];
-  }
-  for (uint32_t r = 0; r < valid_rows; ++r) {
-    _Float16 *drow = dest + r * dest_stride;
-    const _Float16 *srow = scratch + r * HMX_TILE;
-    for (uint32_t c = 0; c < valid_cols; ++c) {
-      drow[c] += srow[c];
-    }
-  }
+  iree_hexagon_hmx_unpack_acc_ragged_tile_f16(dest, src, dest_stride,
+                                              valid_rows, valid_cols);
 }
 
 // Unpack a `row_tiles` x `col_tiles` grid of HMX accumulator-read tiles into a

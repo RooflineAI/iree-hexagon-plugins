@@ -130,9 +130,11 @@ hexagon_plugin_library(
 hexagon_plugin_library(
     name = "HexagonTargetBackend",
     srcs = [
+        "HexagonMegakernel.cpp",
         "HexagonTargetBackend.cpp",
     ],
     hdrs = [
+        "HexagonMegakernel.h",
         "HexagonTargetBackend.h",
     ],
     hdr_deps = [
@@ -148,6 +150,7 @@ hexagon_plugin_library(
         ":HexagonExecutableSerialization",
         ":HexagonLLVMTarget",
         ":HexagonOptions",
+        "//plugins/compiler/hexagon/CodeGen:HexagonDispatchABI",
         "//plugins/compiler/hexagon/CodeGen:codegen",
         "//plugins/compiler/hexagon/CodeGen/IR:HexagonIR",
     ],

@@ -47,22 +47,32 @@ void hexagon_dsp_residency_destroy(hexagon_dsp_residency_t *residency);
 int hexagon_dsp_residency_set_budget(hexagon_dsp_residency_t *residency,
                                      uint64_t budget_bytes);
 
+/// The allocations the caller will acquire, in order and repeating, as an
+/// execution's paged constants: what to unmap is the allocation acquired again
+/// last, which for a loop over more than fits maps the fewest.
+typedef struct hexagon_dsp_residency_future_s {
+  const int *fds;
+  uint32_t count;
+  /// position in fds of the next acquire after this one
+  uint32_t next;
+} hexagon_dsp_residency_future_t;
+
 /**
  * @brief Map an allocation if not mapped yet and hold it mapped until
  *        hexagon_dsp_residency_release.
  * @param[in] fd file descriptor of the registered allocation
  * @param[in] alloc_size size of the whole allocation
+ * @param[in] future what the caller acquires next, which picks the allocations
+ *            to unmap for room; NULL unmaps the least recently used
  * @param[out] out_vaddr DSP address of the start of the allocation
  * @retval AEE_SUCCESS for success
  * @retval AEE_EWOULDBLOCK if it does not fit, even after unmapping all unused
  *         allocations; releasing allocations in use may make it fit
  */
 int hexagon_dsp_residency_acquire(hexagon_dsp_residency_t *residency, int fd,
-                                  uint64_t alloc_size, uint8_t **out_vaddr);
-
-/// Bytes that further holds could take: the budget less the bytes held, which
-/// unmapping what is not held makes room for.
-uint64_t hexagon_dsp_residency_room(hexagon_dsp_residency_t *residency);
+                                  uint64_t alloc_size,
+                                  const hexagon_dsp_residency_future_t *future,
+                                  uint8_t **out_vaddr);
 
 /// Stop holding an allocation acquired with hexagon_dsp_residency_acquire. It
 /// stays mapped until its address space is needed.

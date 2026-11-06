@@ -44,8 +44,12 @@ typedef struct hexagon_dsp_command_buffer_s {
   /// mapped for each execution, but given no cache maintenance
   hexagon_rt_arm_dsp_binding_t *const_bufs;
   uint32_t num_const_bufs;
-  /// the most bytes of constants' allocations one dispatch reads
-  uint64_t max_dispatch_const_bytes;
+  /// the allocations of constants the dispatches read, in command order and
+  /// each once a dispatch, and the index of the command reading each: what an
+  /// execution that pages its constants acquires
+  int *const_reads;
+  uint32_t *const_read_cmds;
+  uint32_t num_const_reads;
 } hexagon_dsp_command_buffer_t;
 
 /**
@@ -136,19 +140,20 @@ static void hexa_cmd_buf_add_direct_buf(const hexagon_rt_arm_dsp_buf_ref_t *ref,
  * @param[out] bufs array to store merged direct buffer references in,
  *                  NULL to only count (without merging)
  * @param[out] num_bufs number of entries (to be) stored in bufs
- * @param[out] max_dispatch_bytes the most bytes of the allocations one dispatch
- *                                refers to as constants, may be NULL
+ * @param[out] reads the allocations of constants each dispatch reads, once a
+ *                   dispatch, NULL to only count
+ * @param[out] read_cmds the index of the command of each of reads
+ * @param[out] num_reads number of entries (to be) stored in reads, NULL to
+ *                       collect no reads
  * @retval AEE_SUCCESS for success
  */
-static int hexa_cmd_buf_collect_direct_bufs(const uint8_t *cmd_buf_data,
-                                            int cmd_buf_size,
-                                            bool read_only_constants,
-                                            hexagon_rt_arm_dsp_binding_t *bufs,
-                                            uint32_t *num_bufs,
-                                            uint64_t *max_dispatch_bytes) {
+static int hexa_cmd_buf_collect_direct_bufs(
+    const uint8_t *cmd_buf_data, int cmd_buf_size, bool read_only_constants,
+    hexagon_rt_arm_dsp_binding_t *bufs, uint32_t *num_bufs, int *reads,
+    uint32_t *read_cmds, uint32_t *num_reads) {
   *num_bufs = 0;
-  if (max_dispatch_bytes) {
-    *max_dispatch_bytes = 0;
+  if (num_reads) {
+    *num_reads = 0;
   }
   READ_SERIALIZED(cmd_buf_data, cmd_buf_size, hexagon_rt_arm_dsp_cmd_buf_t,
                   cmd_buf)
@@ -172,11 +177,10 @@ static int hexa_cmd_buf_collect_direct_bufs(const uint8_t *cmd_buf_data,
                                                   cmd_dispatch->function_handle)
                                         : NULL;
       uint64_t read_only = attrs ? attrs->read_only_bindings : 0;
-      // The allocations of the dispatch's constants, each counted once (a
+      // The allocations of the dispatch's constants, each read once (a
       // dispatch binds at most 64, which the read-only mask covers).
       int const_fds[64];
       uint32_t num_const_fds = 0;
-      uint64_t const_bytes = 0;
       for (uint32_t b = 0; b < cmd_dispatch->num_bindings; ++b) {
         READ_SERIALIZED(cmd_buf_data, cmd_buf_size,
                         hexagon_rt_arm_dsp_buf_ref_t, buf_ref)
@@ -186,19 +190,20 @@ static int hexa_cmd_buf_collect_direct_bufs(const uint8_t *cmd_buf_data,
         if (constant == read_only_constants) {
           hexa_cmd_buf_add_direct_buf(buf_ref, bufs, num_bufs);
         }
-        if (constant) {
+        if (constant && num_reads && buf_ref->fd != -1) {
           uint32_t idx = 0;
           while (idx < num_const_fds && const_fds[idx] != buf_ref->fd) {
             ++idx;
           }
           if (idx == num_const_fds) {
             const_fds[num_const_fds++] = buf_ref->fd;
-            const_bytes += buf_ref->alloc_size;
+            if (reads) {
+              reads[*num_reads] = buf_ref->fd;
+              read_cmds[*num_reads] = idx_entry;
+            }
+            ++*num_reads;
           }
         }
-      }
-      if (max_dispatch_bytes && const_bytes > *max_dispatch_bytes) {
-        *max_dispatch_bytes = const_bytes;
       }
       break;
     }
@@ -257,7 +262,8 @@ static int hexa_cmd_buf_residency_exceeded(const char *what) {
  * @brief Allocate and fill the merged direct buffer references of a command
  *        buffer: those to constants that dispatches only read, or all others.
  *        The first pass counts (upper bound), the second fills and
- *        deduplicates.
+ *        deduplicates. With out_num_reads, also the constants each dispatch
+ *        reads, as hexa_cmd_buf_collect_direct_bufs.
  * @param[out] out_bufs allocated array, NULL when there are none
  * @param[out] out_num_bufs number of entries in out_bufs
  * @retval AEE_SUCCESS for success
@@ -265,12 +271,13 @@ static int hexa_cmd_buf_residency_exceeded(const char *what) {
 static int hexa_cmd_buf_collect(const uint8_t *cmd_buf_data, int cmd_buf_size,
                                 bool read_only_constants,
                                 hexagon_rt_arm_dsp_binding_t **out_bufs,
-                                uint32_t *out_num_bufs,
-                                uint64_t *max_dispatch_bytes) {
+                                uint32_t *out_num_bufs, int **out_reads,
+                                uint32_t **out_read_cmds,
+                                uint32_t *out_num_reads) {
   uint32_t max_bufs = 0;
-  int err = hexa_cmd_buf_collect_direct_bufs(cmd_buf_data, cmd_buf_size,
-                                             read_only_constants, NULL,
-                                             &max_bufs, max_dispatch_bytes);
+  int err = hexa_cmd_buf_collect_direct_bufs(
+      cmd_buf_data, cmd_buf_size, read_only_constants, NULL, &max_bufs, NULL,
+      NULL, out_num_reads);
   if (err != AEE_SUCCESS || max_bufs == 0) {
     return err;
   }
@@ -279,12 +286,23 @@ static int hexa_cmd_buf_collect(const uint8_t *cmd_buf_data, int cmd_buf_size,
   if (err == AEE_SUCCESS && !*out_bufs) {
     err = AEE_ENOMEMORY;
   }
+  if (err == AEE_SUCCESS && out_num_reads && *out_num_reads > 0) {
+    err = HAP_malloc(*out_num_reads * sizeof(int), (void **)out_reads);
+    if (err == AEE_SUCCESS) {
+      err = HAP_malloc(*out_num_reads * sizeof(uint32_t),
+                       (void **)out_read_cmds);
+    }
+    if (err == AEE_SUCCESS && (!*out_reads || !*out_read_cmds)) {
+      err = AEE_ENOMEMORY;
+    }
+  }
   if (err != AEE_SUCCESS) {
     return err;
   }
-  return hexa_cmd_buf_collect_direct_bufs(cmd_buf_data, cmd_buf_size,
-                                          read_only_constants, *out_bufs,
-                                          out_num_bufs, NULL);
+  return hexa_cmd_buf_collect_direct_bufs(
+      cmd_buf_data, cmd_buf_size, read_only_constants, *out_bufs, out_num_bufs,
+      out_reads ? *out_reads : NULL, out_read_cmds ? *out_read_cmds : NULL,
+      out_num_reads);
 }
 
 /// An RPCmem file descriptor an execution uses: held for the whole execution
@@ -307,6 +325,11 @@ typedef struct hexa_cmd_buf_bufs_s {
   hexagon_dsp_residency_t *residency;
   hexa_cmd_buf_mapping_t *mappings;
   uint32_t num_mappings;
+  /// the command buffer's constant reads, the order paged constants are
+  /// acquired in
+  const int *const_reads;
+  const uint32_t *const_read_cmds;
+  uint32_t num_const_reads;
 } hexa_cmd_buf_bufs_t;
 
 /// The mapping of a file descriptor the execution uses, or NULL.
@@ -321,14 +344,13 @@ hexa_cmd_buf_lookup(const hexa_cmd_buf_bufs_t *bufs, int fd) {
 }
 
 /// Acquire each file descriptor in entries that isn't acquired yet, for the
-/// execution; mappings must have room for all entries. The residency cache
-/// keeps them mapped across executions. With a reserve, a constant that would
-/// leave less room than the reserve is paged instead.
+/// execution, or with page, leave it to each dispatch that reads it;
+/// mappings must have room for all entries. The residency cache keeps them
+/// mapped across executions.
 /// @retval AEE_EWOULDBLOCK if an entry does not fit next to those held
 static int hexa_cmd_buf_map_all(hexa_cmd_buf_bufs_t *bufs,
                                 const hexagon_rt_arm_dsp_binding_t *entries,
-                                uint32_t num_entries, bool page,
-                                uint64_t reserve) {
+                                uint32_t num_entries, bool page) {
   for (uint32_t idx = 0; idx < num_entries; ++idx) {
     int fd = entries[idx].fd;
     if (fd == -1 || hexa_cmd_buf_lookup(bufs, fd)) {
@@ -338,15 +360,12 @@ static int hexa_cmd_buf_map_all(hexa_cmd_buf_bufs_t *bufs,
     *mapping = (hexa_cmd_buf_mapping_t){
         .fd = fd,
         .alloc_size = entries[idx].alloc_size,
-        .paged = page && entries[idx].alloc_size + reserve >
-                             hexagon_dsp_residency_room(bufs->residency),
+        .paged = page,
     };
-    if (!mapping->paged) {
+    if (!page) {
       int err = hexagon_dsp_residency_acquire(
-          bufs->residency, fd, mapping->alloc_size, &mapping->dsp_vaddr);
-      // A fragmented address space may not fit what the budget does.
-      mapping->paged = page && err == AEE_EWOULDBLOCK;
-      if (err != AEE_SUCCESS && !mapping->paged) {
+          bufs->residency, fd, mapping->alloc_size, NULL, &mapping->dsp_vaddr);
+      if (err != AEE_SUCCESS) {
         return err;
       }
     }
@@ -462,19 +481,24 @@ int hexagon_dsp_command_buffer_create(remote_handle64 rpc_handle,
   command_buffer->num_direct_bufs = 0;
   command_buffer->const_bufs = NULL;
   command_buffer->num_const_bufs = 0;
-  command_buffer->max_dispatch_const_bytes = 0;
+  command_buffer->const_reads = NULL;
+  command_buffer->const_read_cmds = NULL;
+  command_buffer->num_const_reads = 0;
   err = hexa_cmd_buf_collect(command_buffer->cmd_buf_data, cmd_buf_size,
                              /*read_only_constants=*/false,
                              &command_buffer->direct_bufs,
-                             &command_buffer->num_direct_bufs, NULL);
+                             &command_buffer->num_direct_bufs, NULL, NULL,
+                             NULL);
   if (err == AEE_SUCCESS) {
-    err = hexa_cmd_buf_collect(command_buffer->cmd_buf_data, cmd_buf_size,
-                               /*read_only_constants=*/true,
-                               &command_buffer->const_bufs,
-                               &command_buffer->num_const_bufs,
-                               &command_buffer->max_dispatch_const_bytes);
+    err = hexa_cmd_buf_collect(
+        command_buffer->cmd_buf_data, cmd_buf_size,
+        /*read_only_constants=*/true, &command_buffer->const_bufs,
+        &command_buffer->num_const_bufs, &command_buffer->const_reads,
+        &command_buffer->const_read_cmds, &command_buffer->num_const_reads);
   }
   if (err != AEE_SUCCESS) {
+    HAP_free(command_buffer->const_read_cmds);
+    HAP_free(command_buffer->const_reads);
     HAP_free(command_buffer->const_bufs);
     HAP_free(command_buffer->direct_bufs);
     HAP_free(command_buffer->cmd_buf_data);
@@ -498,6 +522,8 @@ int hexagon_dsp_command_buffer_destroy(remote_handle64 rpc_handle,
   hexagon_dsp_command_buffer_t *command_buffer =
       (hexagon_dsp_command_buffer_t *)command_buffer_handle;
   // free command buffer data
+  HAP_free(command_buffer->const_read_cmds);
+  HAP_free(command_buffer->const_reads);
   HAP_free(command_buffer->const_bufs);
   HAP_free(command_buffer->direct_bufs);
   HAP_free(command_buffer->cmd_buf_data);
@@ -679,12 +705,30 @@ typedef struct hexa_cmd_buf_sched_s {
   int status;
 } hexa_cmd_buf_sched_t;
 
+/// Position in the execution's constant reads of the first by a command after
+/// command_index, or of the next execution's first.
+static uint32_t hexa_cmd_buf_reads_after(const hexa_cmd_buf_bufs_t *bufs,
+                                         uint32_t command_index) {
+  uint32_t low = 0;
+  uint32_t high = bufs->num_const_reads;
+  while (low < high) {
+    uint32_t mid = low + (high - low) / 2;
+    if (bufs->const_read_cmds[mid] <= command_index) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low < bufs->num_const_reads ? low : 0;
+}
+
 /**
  * @brief Prepare a dispatch command buffer entry for execution: resolve
  *        buffers and build the dispatch state in a free task slot. Does not
  *        acquire VTCM.
- * @param[out] task free task slot to prepare, to be finished by
- *                  hexa_cmd_buf_finish_dispatch on success
+ * @param[out] task free task slot to prepare, with the command index of the
+ *                  dispatch set, to be finished by hexa_cmd_buf_finish_dispatch
+ *                  on success
  * @param[in,out] cmd_buf_data pointer to pointer to serialized dispatch command
  *                data, updated by amount of processed data
  * @param[in,out] cmd_buf_size pointer to size of serialized command buffer
@@ -794,6 +838,11 @@ static int hexa_cmd_buf_prepare_dispatch(
   // Resolve buffer references and fill buffer pointers and lengths in
   // dispatch state. The dispatch holds the paged constants it reads until
   // it is finished.
+  hexagon_dsp_residency_future_t future = {
+      .fds = bufs->const_reads,
+      .count = bufs->num_const_reads,
+      .next = hexa_cmd_buf_reads_after(bufs, task->command_index),
+  };
   for (uint32_t idx_buf_ref = 0; idx_buf_ref < num_buf_refs; ++idx_buf_ref) {
     READ_SERIALIZED(*cmd_buf_data, *cmd_buf_size, hexagon_rt_arm_dsp_buf_ref_t,
                     buf_ref)
@@ -808,7 +857,7 @@ static int hexa_cmd_buf_prepare_dispatch(
       }
       // AEE_EWOULDBLOCK: not beside the constants of dispatches in flight.
       err = hexagon_dsp_residency_acquire(bufs->residency, res_buf.fd,
-                                          res_buf.mapping->alloc_size,
+                                          res_buf.mapping->alloc_size, &future,
                                           &res_buf.dsp_vaddr);
       if (err != AEE_SUCCESS) {
         return err;
@@ -1144,6 +1193,7 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
   uint64_t threads = (uint64_t)INT64_MAX;
   const uint8_t *entry_data = *cmd_buf_data;
   int entry_size = *cmd_buf_size;
+  task->command_index = command_index;
   int err = hexa_cmd_buf_prepare_dispatch(task, cmd_buf_data, cmd_buf_size,
                                           bufs, prof_context, &vtcm_bytes,
                                           &uses_hmx, &threads);
@@ -1166,7 +1216,6 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
     profiler_measurement_finish_and_record(prof_record);
     return err;
   }
-  task->command_index = command_index;
   const char *name = task->func_name ? task->func_name : "(unnamed)";
 
   uint64_t workgroups = (uint64_t)task->dispatch_state.workgroup_count_x *
@@ -1631,12 +1680,13 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
  * keeps the mappings across executions.
  *
  * An execution whose buffers do not fit the residency budget together, as a
- * model's weights larger than the DSP's address space, holds the buffers its
- * commands write and the constants that fit beside them and two dispatches'
- * constants. The others are paged: a dispatch holds those it reads while it
- * runs, and the cache unmaps them as others need the room. Since executions
- * repeat, the held constants stay mapped and only the paged ones are mapped
- * again, once per execution.
+ * model's weights larger than the DSP's address space, holds only the buffers
+ * its commands write. Its constants are paged: a dispatch holds those it reads
+ * while it runs, and for room, the cache unmaps the allocation the execution
+ * reads again last. Since executions repeat, that maps the fewest bytes a
+ * loop over more than fits can. Unmapping the least recently used maps far
+ * more: an allocation holds one kind of weight of several layers, so a layer
+ * reads several allocations, which get unmapped between their reads.
  */
 static int
 hexa_cmd_buf_exec_buf(const hexagon_dsp_command_buffer_t *command_buffer,
@@ -1654,6 +1704,9 @@ hexa_cmd_buf_exec_buf(const hexagon_dsp_command_buffer_t *command_buffer,
       .bind_tab = (const hexagon_rt_arm_dsp_binding_t *)bind_tab_data,
       .bind_tab_num_ent = bind_tab_num_ent,
       .residency = hexagon_dsp_get_residency(command_buffer->rpc_handle),
+      .const_reads = command_buffer->const_reads,
+      .const_read_cmds = command_buffer->const_read_cmds,
+      .num_const_reads = command_buffer->num_const_reads,
   };
   uint32_t max_mappings = bind_tab_num_ent + command_buffer->num_direct_bufs +
                           command_buffer->num_const_bufs;
@@ -1673,22 +1726,18 @@ hexa_cmd_buf_exec_buf(const hexagon_dsp_command_buffer_t *command_buffer,
       profiler_measurement_start(prof_context, MEMORY_MANAGEMENT, NULL);
   int err = AEE_SUCCESS;
   for (int attempt = 0; attempt < 2; ++attempt) {
-    // The second attempt pages the constants that don't fit beside the
-    // buffers commands write: each dispatch that reads one holds it.
+    // The second attempt pages the constants: each dispatch that reads one
+    // holds it.
     bool page = attempt == 1;
     hexa_cmd_buf_unmap_all(&bufs);
-    err =
-        hexa_cmd_buf_map_all(&bufs, bufs.bind_tab, bind_tab_num_ent, false, 0);
+    err = hexa_cmd_buf_map_all(&bufs, bufs.bind_tab, bind_tab_num_ent, false);
     if (err == AEE_SUCCESS) {
       err = hexa_cmd_buf_map_all(&bufs, command_buffer->direct_bufs,
-                                 command_buffer->num_direct_bufs, false, 0);
+                                 command_buffer->num_direct_bufs, false);
     }
-    // Leave room for the constants of two dispatches: one running, one
-    // being prepared.
     if (err == AEE_SUCCESS) {
       err = hexa_cmd_buf_map_all(&bufs, command_buffer->const_bufs,
-                                 command_buffer->num_const_bufs, page,
-                                 2 * command_buffer->max_dispatch_const_bytes);
+                                 command_buffer->num_const_bufs, page);
     }
     if (err != AEE_EWOULDBLOCK) {
       break;

@@ -90,13 +90,15 @@ module attributes {hal.executable.target = #hexagon_target} {
 
     // Verifies the runtime state is the dispatch-state argument itself.
     %state = iree_hexagon.get_runtime_state : !iree_hexagon.runtime_state
+    %workgroup = iree_hexagon.get_workgroup_state : !iree_hexagon.workgroup_state
 
     func.call @consume(%id_x, %id_y, %id_z, %size_x, %size_y, %size_z,
                        %count_x, %count_y, %count_z, %constant,
-                       %executable_constant, %state)
+                       %executable_constant, %state, %workgroup)
         : (index, index, index, index, index, index, index, index, index,
-           index, i32, !iree_hexagon.runtime_state) -> ()
-    // CHECK: llvm.call @consume(%[[ID_X_32]], %[[ID_Y_32]], %[[ID_Z]], %[[SIZE_X_32]], %[[SIZE_Y_32]], %[[SIZE_Z]], %[[COUNT_X_32]], %[[COUNT_Y_32]], %[[COUNT_Z]], %[[CONSTANT_32]], %[[EXEC_CONSTANT]], %[[DISPATCH]]) : (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, !llvm.ptr) -> ()
+           index, i32, !iree_hexagon.runtime_state,
+           !iree_hexagon.workgroup_state) -> ()
+    // CHECK: llvm.call @consume(%[[ID_X_32]], %[[ID_Y_32]], %[[ID_Z]], %[[SIZE_X_32]], %[[SIZE_Y_32]], %[[SIZE_Z]], %[[COUNT_X_32]], %[[COUNT_Y_32]], %[[COUNT_Z]], %[[CONSTANT_32]], %[[EXEC_CONSTANT]], %[[DISPATCH]], %[[WORKGROUP]]) : (i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, !llvm.ptr, !llvm.ptr) -> ()
     // CHECK: %[[ZERO:.+]] = llvm.mlir.constant(0 : i32) : i32
     // CHECK: llvm.return %[[ZERO]] : i32
     return
@@ -111,7 +113,8 @@ module attributes {hal.executable.target = #hexagon_target} {
       %size_x: index, %size_y: index, %size_z: index,
       %count_x: index, %count_y: index, %count_z: index,
       %constant: index, %executable_constant: i32,
-      %state: !iree_hexagon.runtime_state) {
+      %state: !iree_hexagon.runtime_state,
+      %workgroup: !iree_hexagon.workgroup_state) {
     return
   }
 }
@@ -119,4 +122,5 @@ module attributes {hal.executable.target = #hexagon_target} {
 // CHECK-NOT: hal.interface
 // CHECK-NOT: hal.executable.constant.load
 // CHECK-NOT: iree_hexagon.get_runtime_state
+// CHECK-NOT: iree_hexagon.get_workgroup_state
 // CHECK-NOT: builtin.unrealized_conversion_cast

@@ -219,6 +219,30 @@ struct ConvertGetRuntimeStateOp
   HexagonDispatchABI &abi;
 };
 
+/// Lowers `iree_hexagon.get_workgroup_state` to the dispatch function's
+/// workgroup state argument.
+struct ConvertGetWorkgroupStateOp
+    : public ConvertOpToLLVMPattern<IREE::Hexagon::GetWorkgroupStateOp> {
+  ConvertGetWorkgroupStateOp(HexagonDispatchABI &abi,
+                             LLVMTypeConverter &typeConverter)
+      : ConvertOpToLLVMPattern(typeConverter), abi(abi) {}
+
+  LogicalResult
+  matchAndRewrite(IREE::Hexagon::GetWorkgroupStateOp getStateOp, OpAdaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto funcOp = getStateOp->getParentOfType<LLVM::LLVMFuncOp>();
+    if (!funcOp || funcOp.getNumArguments() < 3) {
+      return rewriter.notifyMatchFailure(
+          getStateOp,
+          "expected an enclosing function with a workgroup state argument");
+    }
+    rewriter.replaceOp(getStateOp, abi.getWorkgroupStateAtEntry(getStateOp));
+    return success();
+  }
+
+  HexagonDispatchABI &abi;
+};
+
 /// Lowers `iree_hexagon.profiler.begin` to a call to the
 /// `hexagon_runtime_profiler_zone_begin` runtime entry point.
 struct ConvertProfilerBeginOp
@@ -301,11 +325,15 @@ populateHexagonRuntimeToLLVMConversionPatterns(HexagonDispatchABI &abi,
         return LLVM::LLVMPointerType::get(type.getContext());
       });
   typeConverter.addConversion(
+      [](IREE::Hexagon::WorkgroupStateType type) -> std::optional<Type> {
+        return LLVM::LLVMPointerType::get(type.getContext());
+      });
+  typeConverter.addConversion(
       [](IREE::Hexagon::ProfilerRecordType type) -> std::optional<Type> {
         return LLVM::LLVMPointerType::get(type.getContext());
       });
-  patterns.addWithLabel<ConvertGetRuntimeStateOp>({"hexagon-runtime-to-llvm"},
-                                                  abi, typeConverter);
+  patterns.addWithLabel<ConvertGetRuntimeStateOp, ConvertGetWorkgroupStateOp>(
+      {"hexagon-runtime-to-llvm"}, abi, typeConverter);
   patterns.addWithLabel<ConvertProfilerBeginOp, ConvertProfilerEndOp>(
       {"hexagon-runtime-to-llvm"}, typeConverter);
 }

@@ -25,6 +25,21 @@ def IREEHexagon_RuntimeStateType :
 }
 
 //===----------------------------------------------------------------------===//
+// Workgroup state type.
+//===----------------------------------------------------------------------===//
+
+def IREEHexagon_WorkgroupStateType :
+    TypeDef<IREEHexagon_Dialect, "WorkgroupState"> {
+  let mnemonic = "workgroup_state";
+  let summary = "Handle to the Hexagon workgroup state";
+  let description = [{
+    Opaque handle to the state of the running workgroup, which holds its VTCM
+    partition. The type lowers to an `!llvm.ptr` pointing at the workgroup
+    state.
+  }];
+}
+
+//===----------------------------------------------------------------------===//
 // Profiler record type.
 //===----------------------------------------------------------------------===//
 

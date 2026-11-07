@@ -110,6 +110,10 @@ public:
     return target::refuseMergedCall(exportOp);
   }
 
+  std::optional<int64_t> maxMergedConstantBytes() const override {
+    return hexagonOptions.megakernelConstantMiB << 20;
+  }
+
   mlir::LogicalResult
   emitMergedDispatch(HAL::ExecutableExportOp mergedOp,
                      mlir::OpBuilder &moduleBuilder,

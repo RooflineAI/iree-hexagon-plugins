@@ -30,6 +30,45 @@
 #include "hexagon_dsp.h"
 #include "qurt.h"
 
+// UserDMA runtime imports: address space 0 is DDR, a status of 0 success.
+extern uint32_t hexagon_runtime_dma_start(void *src, int src_space, void *dst,
+                                          int dst_space, uint32_t length,
+                                          bool bypass_src, bool bypass_dst,
+                                          int *status);
+extern void hexagon_runtime_dma_wait(uint32_t token);
+
+/// Bytes from which the master copies by DMA, DDR to DDR through the cache,
+/// which keeps it coherent with what dispatches wrote and will read. The
+/// master holds no HVX context beside the team's, and its memcpy moves 1.9
+/// GB/s, cold: the 0.5 MB of keys pi0.5's action expert concatenates took
+/// 425 us a layer and step, and take 8 by DMA (61 GB/s).
+#define HEXA_CMD_BUF_DMA_COPY_BYTES 4096u
+/// The most bytes of a transfer, whose descriptor counts them in 24 bits.
+#define HEXA_CMD_BUF_DMA_MAX_BYTES (8u << 20)
+
+/// memcpy of ranges that don't overlap, by DMA from
+/// HEXA_CMD_BUF_DMA_COPY_BYTES on.
+static void hexa_cmd_buf_copy_bytes(uint8_t *dest, const uint8_t *src,
+                                    uint64_t length) {
+  while (length >= HEXA_CMD_BUF_DMA_COPY_BYTES) {
+    uint32_t bytes = length < HEXA_CMD_BUF_DMA_MAX_BYTES
+                         ? (uint32_t)length
+                         : HEXA_CMD_BUF_DMA_MAX_BYTES;
+    int status = 0;
+    uint32_t token = hexagon_runtime_dma_start((void *)src, 0, dest, 0, bytes,
+                                               false, false, &status);
+    if (status != 0) {
+      // No transfer started: memcpy moves the rest.
+      break;
+    }
+    hexagon_runtime_dma_wait(token);
+    dest += bytes;
+    src += bytes;
+    length -= bytes;
+  }
+  memcpy(dest, src, length);
+}
+
 /// data about a command buffer
 typedef struct hexagon_dsp_command_buffer_s {
   /// handle of owning RPC session
@@ -1423,8 +1462,9 @@ static int hexa_cmd_buf_exec_copy(const uint8_t **cmd_buf_data,
     return AEE_EBADITEM;
   }
   // copy data (cache maintenance is done for whole command buffer)
-  memcpy(dest.dsp_vaddr + dest.offset, src.dsp_vaddr + src.offset,
-         dest.length < src.length ? dest.length : src.length);
+  hexa_cmd_buf_copy_bytes(dest.dsp_vaddr + dest.offset,
+                          src.dsp_vaddr + src.offset,
+                          dest.length < src.length ? dest.length : src.length);
   return AEE_SUCCESS;
 }
 
@@ -1455,13 +1495,19 @@ static int hexa_cmd_buf_exec_fill(const uint8_t **cmd_buf_data,
   // fill buffer with pattern (cache maintenance is done for whole command
   // buffer), eight bytes a store: a byte at a time took about 10 ns a byte.
   // A pattern of 1, 2 or 4 bytes, as IREE's, repeats within each word.
+  // Stores fill the first bytes, a whole number of patterns; each copy then
+  // doubles them: stores alone wrote 5.5 GB/s, each line read first (the
+  // 0.8 MB a SigLIP layer pads its heads to took 144 us, three times).
   const uint8_t *pattern = cmd_fill->pattern;
   const uint8_t pattern_length = cmd_fill->pattern_length;
   if (pattern_length != 1 && pattern_length != 2 && pattern_length != 4) {
     return AEE_EBADITEM;
   }
   uint8_t *bytes = dest.dsp_vaddr + dest.offset;
-  const uint64_t length = cmd_fill->trgt.length;
+  const uint64_t filled = cmd_fill->trgt.length;
+  const uint64_t length = filled < HEXA_CMD_BUF_DMA_COPY_BYTES
+                              ? filled
+                              : HEXA_CMD_BUF_DMA_COPY_BYTES;
   uint64_t i = 0;
   for (; i < length && ((uintptr_t)(bytes + i) & 7) != 0; ++i) {
     bytes[i] = pattern[i % pattern_length];
@@ -1475,6 +1521,11 @@ static int hexa_cmd_buf_exec_fill(const uint8_t **cmd_buf_data,
   }
   for (; i < length; ++i) {
     bytes[i] = pattern[i % pattern_length];
+  }
+  for (uint64_t done = length; done < filled;) {
+    uint64_t step = filled - done < done ? filled - done : done;
+    hexa_cmd_buf_copy_bytes(bytes + done, bytes, step);
+    done += step;
   }
   return AEE_SUCCESS;
 }

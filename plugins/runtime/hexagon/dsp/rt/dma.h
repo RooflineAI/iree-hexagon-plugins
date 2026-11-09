@@ -20,11 +20,19 @@ uint32_t hexagon_runtime_dma2d_start(void *src, int src_space, void *dst,
                                      uint32_t cache_allocation_policy,
                                      int *status);
 
+// hexagon-mlir's 1-D DMA start.
+uint32_t hexagon_runtime_dma_start(void *src, int src_space, void *dst,
+                                   int dst_space, uint32_t length,
+                                   bool bypass_src, bool bypass_dst,
+                                   int *status);
+
 // hexagon_runtime_dma2d_start, for generated code where the compiler can't
-// rule out a start beyond the descriptor's 16-bit fields, which UserDMA::copy2D
-// issues a row at a time, waiting for each row but the last: such a start adds
-// 1 to the running dispatch's IREE_HEXAGON_DMA_SPLIT_STARTS and its wait to
-// IREE_HEXAGON_DMA_SPLIT_WAIT (hexagon/dsp/slow_paths.h).
+// rule out a start beyond the descriptor's 16-bit fields, which
+// UserDMA::copy2D issues a row at a time, waiting for each row but the last.
+// Such a start goes as a 1-D transfer a row instead, linked, none waited for:
+// its token is the last row's, which is done after the others. It adds 1 to
+// the running dispatch's IREE_HEXAGON_DMA_SPLIT_STARTS
+// (hexagon/dsp/slow_paths.h).
 uint32_t hexagon_runtime_dma2d_start_counted(
     void *src, int src_space, void *dst, int dst_space, uint32_t width,
     uint32_t height, uint32_t src_stride, uint32_t dst_stride, bool bypass_src,

@@ -21,10 +21,8 @@ extern "C" {
 // profile zones are.
 // The tiles an HMX pack or unpack moved element by element.
 #define IREE_HEXAGON_HMX_SCALAR_TILES "hmx_scalar_tiles"
-// The 2-D DMA starts issued a row at a time.
+// The 2-D DMA starts issued a transfer a row.
 #define IREE_HEXAGON_DMA_SPLIT_STARTS "dma_split_starts"
-// The DSP timer ticks those starts waited for their rows.
-#define IREE_HEXAGON_DMA_SPLIT_WAIT "dma_split_wait"
 
 // The alignment of an HMX pack's f16 source rows (half a vector) and of an
 // unpack's f32 destination rows (a vector).
@@ -41,10 +39,9 @@ static inline int iree_hexagon_hmx_rows_aligned(uintptr_t first,
   return (stride % 32u) == 0u && (first % bytes) == 0u;
 }
 
-// A 2-D DMA descriptor's fields of 16 bits: a start exceeding one is issued a
-// row at a time, each row but the last waited for (UserDMA::copy2D's
-// kDesc2DFieldMax, from the hexagon-mlir fork's "Fall back to row-wise DMA
-// when 2D fields overflow").
+// A 2-D DMA descriptor's fields of 16 bits (UserDMA::copy2D's
+// kDesc2DFieldMax): a start exceeding one is issued a transfer a row
+// (hexagon_runtime_dma2d_start_counted).
 #define IREE_HEXAGON_DMA2D_FIELD_MAX 0xFFFFu
 
 // Whether a 2-D DMA start fits its descriptor's fields.

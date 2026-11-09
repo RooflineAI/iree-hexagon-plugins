@@ -5,7 +5,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "hexagon/dsp/rt/dma.h"
-#include "hexagon/dsp/rt/profiler.h"
+
+#include <stddef.h>
+
 #include "hexagon/dsp/slow_paths.h"
 
 uint32_t hexagon_runtime_dma2d_start_counted(
@@ -18,11 +20,22 @@ uint32_t hexagon_runtime_dma2d_start_counted(
         src, src_space, dst, dst_space, width, height, src_stride, dst_stride,
         bypass_src, bypass_dst, is_ordered, cache_allocation_policy, status);
   }
+  // A transfer a row, linked in order, so that the last one's token stands
+  // for them all: UserDMA::copy2D waits for each row before it starts the
+  // next, which a matmul's block of HMX's grid, a run of tiles a column tile
+  // 1 MB apart, spent a third of its time in. A full descriptor ring blocks a
+  // start until its oldest transfer is done.
   hexagon_runtime_counter_add(IREE_HEXAGON_DMA_SPLIT_STARTS, 1u);
-  const uint64_t start = hexagon_runtime_zone_begin();
-  const uint32_t token = hexagon_runtime_dma2d_start(
-      src, src_space, dst, dst_space, width, height, src_stride, dst_stride,
-      bypass_src, bypass_dst, is_ordered, cache_allocation_policy, status);
-  hexagon_runtime_zone_end(IREE_HEXAGON_DMA_SPLIT_WAIT, start);
+  uint32_t token = 0;
+  *status = 0;
+  for (uint32_t row = 0; row < height; ++row) {
+    token = hexagon_runtime_dma_start(
+        (uint8_t *)src + (size_t)row * src_stride, src_space,
+        (uint8_t *)dst + (size_t)row * dst_stride, dst_space, width, bypass_src,
+        bypass_dst, status);
+    if (*status) {
+      return 0;
+    }
+  }
   return token;
 }

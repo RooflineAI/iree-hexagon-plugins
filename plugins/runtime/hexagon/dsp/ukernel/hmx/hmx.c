@@ -787,7 +787,6 @@ void iree_hexagon_hmx_matmul_grid_a16(uint16_t *out, const uint16_t *lhs,
   // weights' type chosen once, and an activation load and its weight load in
   // one basic block (the SDK compiler's scheduler asserts otherwise).
   const uint32_t tile = HMX_TILE_BYTES / sizeof(uint16_t);
-  const uint32_t weight = nibbles ? 512u : 1024u;
   Q6_mxmem2_bias_A(saved);
   for (uint32_t m = 0; m < m_tiles; ++m) {
     const uint16_t *activation = lhs + m * lhs_row_stride;

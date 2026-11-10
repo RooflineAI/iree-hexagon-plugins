@@ -45,6 +45,7 @@ _TORCH_DTYPES: dict[str, torch.dtype] = {
     "bfloat16": torch.bfloat16,
     "int64": torch.int64,
     "int32": torch.int32,
+    "int8": torch.int8,
     "bool": torch.bool,
 }
 
@@ -220,7 +221,7 @@ def generate_inputs(
     tensors = []
     for input_spec in spec.inputs:
         dtype = _TORCH_DTYPES[input_spec.dtype]
-        INTEGRAL = ("int64", "int32", "bool")
+        INTEGRAL = ("int64", "int32", "int8", "bool")
         generator = torch.Generator().manual_seed(input_spec.seed)
         if input_spec.generator == "image":
             tensor = _load_image(spec, input_spec)

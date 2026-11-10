@@ -90,6 +90,7 @@ typedef struct {
   uint16_t *out;
   const uint16_t *lhs;
   const uint8_t *rhs;
+  const uint8_t *states;
   uint8_t *saved;
   uint32_t m, n, k, lhs_stride, out_stride, rhs_columns, nibbles;
 } fixed_grid_t;
@@ -98,26 +99,28 @@ _Static_assert(sizeof(fixed_grid_t) <= HEXAGON_RT_HMX_ARGUMENT_BYTES,
 
 static void multiply_fixed(void *argument) {
   const fixed_grid_t *grid = argument;
-  iree_hexagon_hmx_matmul_grid_a16(grid->out, grid->lhs, grid->rhs, grid->m,
-                                   grid->n, grid->k, grid->lhs_stride,
-                                   grid->out_stride, grid->rhs_columns,
-                                   grid->nibbles, grid->saved);
+  iree_hexagon_hmx_matmul_grid_a16(
+      grid->out, grid->lhs, grid->rhs, grid->states, grid->m, grid->n, grid->k,
+      grid->lhs_stride, grid->out_stride, grid->rhs_columns, grid->nibbles,
+      grid->saved);
 }
 
 void *hexagon_runtime_hmx_matmul_grid_a16_start(
-    uint16_t *out, const uint16_t *lhs, const uint8_t *rhs, uint32_t m,
-    uint32_t n, uint32_t k, uint32_t lhs_stride, uint32_t out_stride,
-    uint32_t rhs_columns, uint32_t nibbles, uint8_t *saved) {
-  fixed_grid_t grid = {out, lhs,        rhs,        saved,       m,      n,
-                       k,   lhs_stride, out_stride, rhs_columns, nibbles};
+    uint16_t *out, const uint16_t *lhs, const uint8_t *rhs,
+    const uint8_t *states, uint32_t m, uint32_t n, uint32_t k,
+    uint32_t lhs_stride, uint32_t out_stride, uint32_t rhs_columns,
+    uint32_t nibbles, uint8_t *saved) {
+  fixed_grid_t grid = {out, lhs, rhs,        states,     saved,       m,
+                       n,   k,   lhs_stride, out_stride, rhs_columns, nibbles};
   return hexagon_runtime_hmx_post_copy(multiply_fixed, &grid, sizeof(grid));
 }
 
 void hexagon_runtime_hmx_matmul_grid_a16(
-    uint16_t *out, const uint16_t *lhs, const uint8_t *rhs, uint32_t m,
-    uint32_t n, uint32_t k, uint32_t lhs_stride, uint32_t out_stride,
-    uint32_t rhs_columns, uint32_t nibbles, uint8_t *saved) {
+    uint16_t *out, const uint16_t *lhs, const uint8_t *rhs,
+    const uint8_t *states, uint32_t m, uint32_t n, uint32_t k,
+    uint32_t lhs_stride, uint32_t out_stride, uint32_t rhs_columns,
+    uint32_t nibbles, uint8_t *saved) {
   hexagon_runtime_hmx_await(hexagon_runtime_hmx_matmul_grid_a16_start(
-      out, lhs, rhs, m, n, k, lhs_stride, out_stride, rhs_columns, nibbles,
-      saved));
+      out, lhs, rhs, states, m, n, k, lhs_stride, out_stride, rhs_columns,
+      nibbles, saved));
 }

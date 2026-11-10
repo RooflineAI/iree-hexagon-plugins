@@ -777,9 +777,9 @@ void iree_hexagon_hmx_matmul_grid_f16(_Float16 *out, const _Float16 *lhs,
 #define HMX_FIXED_ACT_RT 2047u
 
 void iree_hexagon_hmx_matmul_grid_a16(uint16_t *out, const uint16_t *lhs,
-                                      const uint8_t *rhs, uint32_t m_tiles,
-                                      uint32_t n_tiles, uint32_t k_tiles,
-                                      uint32_t lhs_row_stride,
+                                      const uint8_t *rhs, const uint8_t *states,
+                                      uint32_t m_tiles, uint32_t n_tiles,
+                                      uint32_t k_tiles, uint32_t lhs_row_stride,
                                       uint32_t out_row_stride,
                                       uint32_t rhs_column_stride,
                                       uint32_t nibbles, uint8_t *saved) {
@@ -787,13 +787,13 @@ void iree_hexagon_hmx_matmul_grid_a16(uint16_t *out, const uint16_t *lhs,
   // weights' type chosen once, and an activation load and its weight load in
   // one basic block (the SDK compiler's scheduler asserts otherwise).
   const uint32_t tile = HMX_TILE_BYTES / sizeof(uint16_t);
-  const uint32_t weight = nibbles ? 512u : 1024u, state = k_tiles * weight;
+  const uint32_t weight = nibbles ? 512u : 1024u;
   Q6_mxmem2_bias_A(saved);
   for (uint32_t m = 0; m < m_tiles; ++m) {
     const uint16_t *activation = lhs + m * lhs_row_stride;
     for (uint32_t n = 0; n < n_tiles; ++n) {
       const uint8_t *column = rhs + n * rhs_column_stride;
-      Q6_bias_mxmem2_A((void *)(column + state));
+      Q6_bias_mxmem2_A((void *)(states + n * 256u));
       Q6_mxclracc();
       if (nibbles) {
         for (uint32_t k = 0; k < k_tiles; ++k) {

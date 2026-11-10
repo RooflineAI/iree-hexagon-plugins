@@ -32,6 +32,8 @@ SYMBOLS = [
     "hexagon_runtime_hmx_matmul_grid_f16",
     "hexagon_runtime_hmx_matmul_grid_f16_start",
     "hexagon_runtime_hmx_matmul_pairs_grid_f16",
+    "hexagon_runtime_hmx_matmul_grid_a16",
+    "hexagon_runtime_hmx_matmul_grid_a16_start",
     "hexagon_runtime_hmx_await",
     "hexagon_runtime_memref_copy",
     "hexagon_runtime_profiler_zone_begin",
@@ -67,6 +69,7 @@ SYMBOLS = [
     "iree_hexagon_hmx_acc_read_f16",
     "iree_hexagon_hmx_matmul_grid_f16",
     "iree_hexagon_hmx_matmul_pairs_grid_f16",
+    "iree_hexagon_hmx_matmul_grid_a16",
     "iree_hexagon_hmx_pack_strided_f16",
 ]
 

@@ -100,6 +100,26 @@ void iree_hexagon_hmx_matmul_pairs_grid_f16(
     uint32_t lhs_row_stride, uint32_t rhs_row_stride, uint32_t out_row_stride,
     uint32_t rhs_column_stride);
 
+// The m_tiles x n_tiles grid of 32x32 output tiles in HMX's 16 x 8 or 16 x 4
+// bit fixed point. `lhs` holds m_tiles x k_tiles tiles of 16-bit activations
+// stored as u16 (x + 32768) in the f16 tile layout, which HMX loads as pairs
+// of byte rows. `rhs` holds n_tiles columns rhs_column_stride bytes apart,
+// each k_tiles weight tiles, s8 in 1 KB as [k / 4][n][k % 4] or, with
+// `nibbles`, signed 4-bit in 512 B (byte b of a column's word holds k = b and
+// b + 4 of 8), then the column's read-out state: 32 scales, half bits read as
+// 1.m * 2^(e - 24), and 32 accumulator biases. Each tile reads out as u16,
+// saturated, floor((acc_odd + (acc_even >> 8) + bias) * scale * 2^8) of its
+// odd (high) and even (low) byte rows: the next product's activations. HMX's
+// read-out state is saved to `saved` (256 bytes of VTCM) and restored, so the
+// f16 kernels' identity scale survives. Strides count u16 elements.
+void iree_hexagon_hmx_matmul_grid_a16(uint16_t *out, const uint16_t *lhs,
+                                      const uint8_t *rhs, uint32_t m_tiles,
+                                      uint32_t n_tiles, uint32_t k_tiles,
+                                      uint32_t lhs_row_stride,
+                                      uint32_t out_row_stride,
+                                      uint32_t rhs_column_stride,
+                                      uint32_t nibbles, uint8_t *saved);
+
 // As iree_hexagon_hmx_pack_f16, for a source whose columns lie `col_stride`
 // elements apart, as a weight's slice at one tap of a convolution's window.
 // Full tiles are gathered by HVX, which needs the source in VTCM; a ragged

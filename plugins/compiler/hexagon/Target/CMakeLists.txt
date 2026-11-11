@@ -114,6 +114,7 @@ iree_cc_library(
     iree::compiler::Dialect::HAL::IR
     iree::compiler::Dialect::HAL::Target
     iree::compiler::Utils
+    iree_hexagon_plugins::plugins::compiler::hexagon::CodeGen::HexagonDispatchABI
     iree_hexagon_plugins::plugins::compiler::hexagon::CodeGen::IR::HexagonIR
     iree_hexagon_plugins::plugins::compiler::hexagon::CodeGen::codegen
     iree_hexagon_plugins::plugins::compiler::hexagon::Target::Linking::HexagonLinker
@@ -129,8 +130,10 @@ iree_cc_library(
   NAME
     HexagonTargetBackend
   HDRS
+    "HexagonMegakernel.h"
     "HexagonTargetBackend.h"
   SRCS
+    "HexagonMegakernel.cpp"
     "HexagonTargetBackend.cpp"
   DEPS
     ::HexagonExecutableSerialization

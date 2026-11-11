@@ -1,0 +1,28 @@
+// Copyright 2026 RooflineAI GmbH
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#ifndef IREE_HEXAGON_HAL_HEXAGONMEGAKERNEL_H_
+#define IREE_HEXAGON_HAL_HEXAGONMEGAKERNEL_H_
+
+#include <string>
+
+#include "iree/compiler/Dialect/HAL/Target/Megakernel.h"
+
+namespace mlir::iree_compiler::hexagon::target {
+
+// TargetBackend::refuseMergedCall: why a dispatch of |exportOp| can't run in
+// a merged dispatch, empty if it can.
+std::string refuseMergedCall(IREE::HAL::ExecutableExportOp exportOp);
+
+// TargetBackend::emitMergedDispatch: the merged dispatch's function and its
+// resources.
+LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
+                                 OpBuilder &moduleBuilder,
+                                 ArrayRef<IREE::HAL::MegakernelCall> calls);
+
+} // namespace mlir::iree_compiler::hexagon::target
+
+#endif // IREE_HEXAGON_HAL_HEXAGONMEGAKERNEL_H_

@@ -15,6 +15,7 @@
 #include "hexagon/Dialect/HexagonMem/IR/HexagonMemDialect.h"
 #include "hexagon/Target/HexagonExecutableSerialization.h"
 #include "hexagon/Target/HexagonLLVMTarget.h"
+#include "hexagon/Target/HexagonMegakernel.h"
 #include "iree/compiler/Dialect/Encoding/IR/EncodingTypes.h"
 #include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -102,6 +103,22 @@ public:
     // Hexagon executables instead of skipping with an empty target filter.
     mlir::iree_compiler::hexagon::codegen::buildHexagonLinkingPassPipeline(
         passManager, std::make_optional<std::string>("hexagon"));
+  }
+
+  std::string
+  refuseMergedCall(HAL::ExecutableExportOp exportOp) const override {
+    return target::refuseMergedCall(exportOp);
+  }
+
+  std::optional<int64_t> maxMergedConstantBytes() const override {
+    return hexagonOptions.megakernelConstantMiB << 20;
+  }
+
+  mlir::LogicalResult
+  emitMergedDispatch(HAL::ExecutableExportOp mergedOp,
+                     mlir::OpBuilder &moduleBuilder,
+                     llvm::ArrayRef<HAL::MegakernelCall> calls) const override {
+    return target::emitMergedDispatch(mergedOp, moduleBuilder, calls);
   }
 
   mlir::LogicalResult

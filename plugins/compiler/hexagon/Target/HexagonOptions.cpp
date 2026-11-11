@@ -29,6 +29,12 @@ void HexagonOptions::bindOptions(mlir::iree_compiler::OptionsBinder &binder) {
       llvm::cl::desc("Hexagon linker tool path to use during serialization. "
                      "Currently supported linkers are lld and hexagon-clang "
                      "(available in Hexagon's SDK)"));
+
+  binder.opt<int64_t>(
+      "iree-hexagon-megakernel-constant-mib", megakernelConstantMiB,
+      llvm::cl::cat(category),
+      llvm::cl::desc("The most MiB of constants one merged dispatch binds "
+                     "(--iree-hal-megakernel-workers); more cut its group."));
 }
 
 } // namespace mlir::iree_compiler::hexagon::target

@@ -13,6 +13,7 @@
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
+#include <optional>
 
 namespace mlir::iree_compiler::hexagon::codegen {
 
@@ -26,6 +27,20 @@ inline constexpr llvm::StringLiteral kNativeRuntimeLinkVariantAttrName =
 //          uint64_t alignment)
 inline constexpr llvm::StringLiteral kVtcmAllocFnName =
     "hexagon_runtime_vtcm_alloc";
+inline constexpr llvm::StringLiteral kVtcmSharedFnName =
+    "hexagon_runtime_vtcm_shared";
+inline constexpr llvm::StringLiteral kVtcmPersistentFnName =
+    "hexagon_runtime_vtcm_persistent";
+inline constexpr llvm::StringLiteral kWorkgroupStageFnName =
+    "hexagon_runtime_workgroup_stage";
+inline constexpr llvm::StringLiteral kWorkgroupDmaSaveFnName =
+    "hexagon_runtime_workgroup_dma_save";
+inline constexpr llvm::StringLiteral kWorkgroupDmaAwaitFnName =
+    "hexagon_runtime_workgroup_dma_await";
+inline constexpr llvm::StringLiteral kWorkgroupWaitFnName =
+    "hexagon_runtime_workgroup_wait";
+inline constexpr llvm::StringLiteral kWorkgroupPublishFnName =
+    "hexagon_runtime_workgroup_publish";
 // Allocator of the coroutine frames of the async threads, in DDR:
 //   void *(int64_t alignment, int64_t size) and void (void *)
 inline constexpr llvm::StringLiteral kCoroAllocFnName =
@@ -42,6 +57,13 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames();
 const llvm::StringSet<> &getHexKLSymbolNames();
 const llvm::StringSet<> &getNativeRuntimeHelperAliasNames();
 const llvm::StringSet<> &getCanonicalNativeRuntimeHelperNames();
+
+// Execution resources of runtime calls that neither allocate VTCM nor launch
+// nested threads. HMX means instructions on the calling thread; the HMX
+// service runs products on the master instead. Unknown imports have no
+// bounded contract. VTCM allocation is accounted for from its arguments.
+enum class RuntimeExecution { Scalar, HVX, HMX };
+std::optional<RuntimeExecution> getRuntimeExecution(llvm::StringRef symbolName);
 
 inline bool isHexagonRuntimeSymbol(llvm::StringRef symbolName) {
   return getHexagonRuntimeSymbolNames().contains(symbolName);

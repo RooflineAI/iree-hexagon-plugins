@@ -42,6 +42,11 @@ typedef struct hexagon_rt_vtcm_partition_s {
   size_t back;
   /// name of the owning dispatch, for diagnostics only
   const char *dispatch_name;
+  // Dispatch-shared storage, retained when a worker takes its private slice.
+  char *shared_base;
+  size_t shared_size;
+  char *persistent_base;
+  size_t persistent_size;
 } hexagon_rt_vtcm_partition_t;
 
 /**
@@ -130,7 +135,9 @@ void hexagon_rt_free_vtcm_spare(hexagon_rt_vtcm_spare_t *spare);
 /**
  * @brief Free all allocations of a partition at once.
  *
- * The partition keeps its VTCM, but has nothing allocated afterwards.
+ * The partition keeps its VTCM, but has nothing allocated afterwards except
+ * its persistent storage and the shared storage before it, which outlive a
+ * workgroup.
  * @param[in,out] partition partition to empty
  */
 void hexagon_rt_vtcm_partition_reset(hexagon_rt_vtcm_partition_t *partition);
@@ -163,6 +170,20 @@ void *hexagon_rt_vtcm_partition_alloc(hexagon_rt_vtcm_partition_t *partition,
 void *hexagon_runtime_vtcm_alloc(
     const hexagon_executable_workgroup_state_t *workgroup_state, size_t nbytes,
     uint64_t alignment);
+
+// A fixed view of dispatch-shared storage. The compiler reserves the largest
+// offset + nbytes in dispatch resources. Repeated calls return the same bytes;
+// synchronization and disjoint writes are the generated program's
+// responsibility. Offsets must be aligned to 128 bytes; the region's base is 2
+// KiB aligned.
+void *hexagon_runtime_vtcm_shared(
+    const hexagon_executable_workgroup_state_t *workgroup_state, size_t offset,
+    size_t nbytes);
+
+// Fixed per-worker storage, surviving allocation resets between entry calls.
+void *hexagon_runtime_vtcm_persistent(
+    const hexagon_executable_workgroup_state_t *workgroup_state, size_t offset,
+    size_t nbytes);
 
 #ifdef __cplusplus
 } // extern "C"

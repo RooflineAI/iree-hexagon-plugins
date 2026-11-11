@@ -1,0 +1,258 @@
+// Copyright 2026 RooflineAI GmbH
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "HAP_farf.h"
+#include "hexagon/dsp/rt/vtcm_partition.h"
+#include "hexagon/dsp/rt/worker_team.h"
+
+extern uint32_t hexagon_runtime_dma_start(void *, int, void *, int, uint32_t,
+                                          bool, bool, int *);
+#include "hexagon_types.h"
+#include "hvx_hexagon_protos.h"
+#include "qurt.h"
+
+#define GROUPS 64
+#define TASKS 18
+#define WORDS 32
+#define TASK_WORDS (2 * GROUPS * WORDS + HEXAGON_RT_TEAM_WORKERS * 4 * WORDS)
+
+struct outputs {
+  uint32_t visits[GROUPS];
+  uint32_t values[GROUPS];
+  uint32_t workers;
+  qurt_thread_t master;
+  bool fail;
+  bool chain;
+  bool pipeline;
+  uint32_t *source;
+  uint32_t *result;
+  uint32_t *buffers;
+  uint32_t prepared[GROUPS];
+  uint32_t lookahead;
+};
+
+struct product {
+  qurt_thread_t master;
+  uint32_t value;
+  bool wrong_thread;
+};
+
+static void product(void *argument) {
+  struct product *p = argument;
+  p->wrong_thread = qurt_thread_get_id() != p->master;
+  p->value += 7;
+}
+
+struct copied_product {
+  struct product *out;
+  uint32_t *ready;
+  uint32_t value;
+};
+
+static void copied_product(void *argument) {
+  const struct copied_product *copy = argument;
+  while (!__atomic_load_n(copy->ready, __ATOMIC_ACQUIRE))
+    __asm__ __volatile__("pause(#16)");
+  copy->out->wrong_thread = qurt_thread_get_id() != copy->out->master;
+  copy->out->value = copy->value + 13;
+}
+
+static int prepare(void *argument, uint32_t index, uint32_t worker) {
+  struct outputs *out = argument;
+  uint32_t stage = hexagon_runtime_workgroup_stage();
+  if ((stage & 1) || worker >= out->workers)
+    return 21;
+  unsigned slot = stage >> 1;
+  uint32_t *buffer = out->buffers + (worker * 4 + slot) * WORDS;
+  int status = 0;
+  uint32_t token =
+      hexagon_runtime_dma_start(out->source + index * WORDS, 1, buffer, 1,
+                                WORDS * 4, true, true, &status);
+  if (status)
+    return 22;
+  hexagon_runtime_workgroup_dma_save(token, 0);
+  __atomic_fetch_add(&out->prepared[index], 1, __ATOMIC_RELAXED);
+  return 0;
+}
+
+static int run(void *argument, uint32_t index, uint32_t worker) {
+  struct outputs *out = argument;
+  if (worker >= out->workers)
+    return 11;
+  uint32_t *output = NULL;
+  if (out->pipeline) {
+    uint32_t stage = hexagon_runtime_workgroup_stage();
+    if (!(stage & 1) || out->prepared[index] != 1)
+      return 23;
+    unsigned slot = stage >> 1;
+    hexagon_runtime_workgroup_dma_await(0);
+    uint32_t *input = out->buffers + (worker * 4 + slot) * WORDS;
+    for (unsigned k = 0; k < WORDS; ++k)
+      if (input[k] != index + k)
+        return 24;
+    for (unsigned k = index + 1; k < GROUPS; ++k)
+      if (__atomic_load_n(&out->prepared[k], __ATOMIC_RELAXED)) {
+        __atomic_fetch_add(&out->lookahead, 1, __ATOMIC_RELAXED);
+        break;
+      }
+    hexagon_runtime_workgroup_dma_await(1);
+    output = out->buffers + (worker * 4 + 2 + slot) * WORDS;
+    for (unsigned k = 0; k < WORDS; ++k)
+      output[k] = input[k] + 7;
+  }
+  // A later workgroup waits on an earlier one: claiming in order must make
+  // progress even when every worker is in such a wait.
+  if (index && (out->chain || index == GROUPS - 1)) {
+    hexagon_runtime_workgroup_wait(index - 1);
+    for (unsigned i = 0; i < index; ++i)
+      if (out->visits[i] != 1 || out->values[i] != i + 7)
+        return 14;
+    if (out->pipeline && out->chain)
+      for (unsigned i = 0; i < index; ++i)
+        for (unsigned k = 0; k < WORDS; ++k)
+          if (out->result[i * WORDS + k] != i + k + 7)
+            return 25;
+  }
+  // Let later groups finish out of order and fill the bounded completion
+  // window while its first group is still running.
+  if (!out->chain && index == 0)
+    for (unsigned i = 0; i < 2000; ++i)
+      __asm__ __volatile__("pause(#16)");
+  struct product p = {.master = out->master, .value = index};
+  void *request = hexagon_runtime_hmx_post(product, &p);
+  // Exercise HVX ownership while the master services the request. Each
+  // begin/end cycle must release these contexts so the master can use HVX.
+  volatile HVX_Vector vector = Q6_V_vsplat_R(index);
+  (void)vector;
+  hexagon_runtime_hmx_await(request);
+  if (p.wrong_thread || p.value != index + 7)
+    return 12;
+  out->values[index] = p.value;
+  uint32_t ready = 0;
+  struct copied_product copy = {&p, &ready, index};
+  request = hexagon_runtime_hmx_post_copy(copied_product, &copy, sizeof(copy));
+  // Force the master to read the descriptor only after its source changed.
+  copy.value = UINT32_MAX;
+  __atomic_store_n(&ready, 1, __ATOMIC_RELEASE);
+  hexagon_runtime_hmx_await(request);
+  if (p.wrong_thread || p.value != index + 13)
+    return 13;
+  __atomic_fetch_add(&out->visits[index], 1, __ATOMIC_RELEASE);
+  if (out->pipeline) {
+    __asm__ __volatile__("syncht" ::: "memory");
+    int status = 0;
+    uint32_t token =
+        hexagon_runtime_dma_start(output, 1, out->result + index * WORDS, 1,
+                                  WORDS * 4, true, true, &status);
+    if (status)
+      return 26;
+    hexagon_runtime_workgroup_dma_save(token, 1);
+  }
+  if (!out->chain) {
+    hexagon_runtime_workgroup_publish();
+    if (index == 0)
+      for (unsigned i = 0; i < 2000; ++i)
+        __asm__ __volatile__("pause(#16)");
+  }
+  return out->fail && index == 3 ? 17 : 0;
+}
+
+int main(int argc, char **argv) {
+  (void)argc;
+  (void)argv;
+  hexagon_rt_team_t *team;
+  int error = hexagon_rt_team_create(&team);
+  if (error) {
+    FARF(ALWAYS, "worker team create failed: %d", error);
+    return 1;
+  }
+  hexagon_rt_vtcm_partition_t storage;
+  hexagon_rt_acquire_vtcm_partition(TASK_WORDS * TASKS * sizeof(uint32_t),
+                                    "worker pipeline test", &storage);
+  struct outputs outputs[TASKS];
+  hexagon_rt_team_task_t tasks[TASKS];
+  int result = 0;
+  for (unsigned call = 0; call < 100 && !result; ++call) {
+    memset(outputs, 0, sizeof(outputs));
+    memset(tasks, 0, sizeof(tasks));
+    uint32_t *data = (uint32_t *)storage.base;
+    for (unsigned i = 0; i < TASKS; ++i) {
+      outputs[i].source = data + i * TASK_WORDS;
+      outputs[i].result = outputs[i].source + GROUPS * WORDS;
+      outputs[i].buffers = outputs[i].result + GROUPS * WORDS;
+      outputs[i].pipeline = i % 3 == 2;
+      for (unsigned j = 0; j < GROUPS; ++j)
+        for (unsigned k = 0; k < WORDS; ++k) {
+          outputs[i].source[j * WORDS + k] = j + k;
+          outputs[i].result[j * WORDS + k] = UINT32_MAX;
+        }
+    }
+    __asm__ __volatile__("syncht" ::: "memory");
+    hexagon_rt_team_begin(team);
+    // More tasks than queue slots, with several workgroup counts and VTCM
+    // slice counts. Includes an empty dispatch and a failed workgroup.
+    for (unsigned i = 0; i < TASKS; ++i) {
+      outputs[i].workers = i % HEXAGON_RT_TEAM_WORKERS + 1;
+      outputs[i].master = qurt_thread_get_id();
+      outputs[i].fail = i == 7;
+      outputs[i].chain = (i + call) % 2;
+      tasks[i] = (hexagon_rt_team_task_t){
+          .run = run,
+          .prepare = outputs[i].pipeline ? prepare : NULL,
+          .context = &outputs[i],
+          .workgroups = i == 0 ? 0 : GROUPS,
+          .workers = outputs[i].workers,
+          .ordered = true};
+      hexagon_rt_team_submit(team, &tasks[i]);
+    }
+    hexagon_rt_team_end(team);
+    for (unsigned i = 0; i < TASKS; ++i) {
+      if (!hexagon_rt_team_complete(&tasks[i]) ||
+          tasks[i].error != (outputs[i].fail ? 17 : 0))
+        result = 2;
+      for (unsigned j = 0; j < tasks[i].workgroups; ++j)
+        if (outputs[i].visits[j] != 1 || outputs[i].values[j] != j + 7)
+          result = 3;
+      if (outputs[i].pipeline) {
+        if (!outputs[i].lookahead)
+          result = 4;
+        for (unsigned j = 0; j < tasks[i].workgroups; ++j)
+          for (unsigned k = 0; k < WORDS; ++k)
+            if (outputs[i].prepared[j] != 1 ||
+                outputs[i].result[j * WORDS + k] != j + k + 7)
+              result = 5;
+      }
+    }
+    if (result) {
+      printf("failed call %u\n", call);
+      for (unsigned i = 0; i < TASKS; ++i) {
+        printf("task %u error %d pipeline %u chain %u ahead %u\n", i,
+               tasks[i].error, outputs[i].pipeline, outputs[i].chain,
+               (unsigned)outputs[i].lookahead);
+        if (!outputs[i].pipeline)
+          continue;
+        for (unsigned j = 0; j < tasks[i].workgroups; ++j) {
+          if (outputs[i].prepared[j] != 1 ||
+              outputs[i].result[j * WORDS] != j + 7) {
+            printf("first bad item %u prepared %u result %u visits %u\n", j,
+                   (unsigned)outputs[i].prepared[j],
+                   (unsigned)outputs[i].result[j * WORDS],
+                   (unsigned)outputs[i].visits[j]);
+            break;
+          }
+        }
+      }
+    }
+    volatile HVX_Vector vector = Q6_V_vsplat_R(call);
+    (void)vector;
+  }
+  hexagon_rt_team_destroy(team);
+  hexagon_rt_release_vtcm_partition(NULL, &storage);
+  printf("worker team: %s (%d)\n", result ? "FAIL" : "PASS", result);
+  return result;
+}

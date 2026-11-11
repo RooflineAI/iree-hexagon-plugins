@@ -183,6 +183,10 @@ struct DispatchResources {
   /// declares `DispatchResourcesAttr::kUnboundedThreads`.
   bool threadsUnbounded = false;
   int64_t vtcmBytes = 0;
+  int64_t sharedVtcmBytes = 0;
+  bool orderedWorkgroups = false;
+  bool pipelinedWorkgroups = false;
+  int64_t persistentVtcmBytes = 0;
   /// Set when the VTCM use cannot be bounded; the dispatch then declares
   /// `DispatchResourcesAttr::kUnboundedVTCMBytes`.
   bool vtcmUnbounded = false;
@@ -229,12 +233,41 @@ LogicalResult collectResources(FunctionOpInterface funcOp, SymbolTable &symbols,
         return WalkResult::interrupt();
       return WalkResult::advance();
     }
-    // Code already lowered to LLVM, such as a pass of
-    // --iree-hexagon-extra-passes-before-llvm splices in, takes the VTCM its
-    // calls of the partition allocator ask for. Its HMX and thread use cannot
-    // be inspected: it may use HMX and any number of threads.
+    // Follow lowered functions as well as func calls. Their runtime imports
+    // have target ABI resource contracts; an unknown call stays conservative.
     if (auto callOp = dyn_cast<LLVM::CallOp>(op)) {
       std::optional<StringRef> name = callOp.getCallee();
+      if (name == kWorkgroupWaitFnName || name == kWorkgroupPublishFnName) {
+        resources.orderedWorkgroups = true;
+        return WalkResult::advance();
+      }
+      if (name == kWorkgroupStageFnName || name == kWorkgroupDmaSaveFnName ||
+          name == kWorkgroupDmaAwaitFnName) {
+        resources.pipelinedWorkgroups = true;
+        return WalkResult::advance();
+      }
+      if (name == kVtcmSharedFnName || name == kVtcmPersistentFnName) {
+        APInt offset, bytes;
+        if (callOp.getNumOperands() != 3 ||
+            !matchPattern(callOp.getOperand(1), m_ConstantInt(&offset)) ||
+            !matchPattern(callOp.getOperand(2), m_ConstantInt(&bytes)) ||
+            offset.isNegative() || bytes.isNegative() ||
+            offset.getLimitedValue() > UINT32_MAX - 2047 ||
+            bytes.getLimitedValue() >
+                UINT32_MAX - 2047 - offset.getLimitedValue() ||
+            offset.getZExtValue() % 128) {
+          op->emitError(
+              "shared VTCM needs constant, nonnegative bounds fitting "
+              "the DSP address space and a 128-byte aligned offset");
+          return WalkResult::interrupt();
+        }
+        int64_t &fixedBytes = name == kVtcmSharedFnName
+                                  ? resources.sharedVtcmBytes
+                                  : resources.persistentVtcmBytes;
+        fixedBytes = std::max<int64_t>(fixedBytes, offset.getZExtValue() +
+                                                       bytes.getZExtValue());
+        return WalkResult::advance();
+      }
       if (name == kVtcmAllocFnName) {
         APInt bytes, alignment;
         if (callOp.getNumOperands() != 3 ||
@@ -252,8 +285,6 @@ LogicalResult collectResources(FunctionOpInterface funcOp, SymbolTable &symbols,
       }
       auto callee = name ? symbols.lookup<LLVM::LLVMFuncOp>(*name) : nullptr;
       if (callee && !callee.isExternal()) {
-        resources.hmx = resources.hvx = true;
-        resources.threadsUnbounded = true;
         // Each call takes the callee's VTCM anew, which counts once: for one
         // call outside loops. A recursive callee is not seen to repeat; the
         // runtime aborts if it takes more than declared.
@@ -272,6 +303,13 @@ LogicalResult collectResources(FunctionOpInterface funcOp, SymbolTable &symbols,
                           "dispatch declares all of VTCM");
           resources.vtcmUnbounded = true;
         }
+      } else if (auto execution =
+                     name ? getRuntimeExecution(*name) : std::nullopt) {
+        resources.hvx |= *execution != RuntimeExecution::Scalar;
+        resources.hmx |= *execution == RuntimeExecution::HMX;
+      } else {
+        resources.hmx = resources.hvx = true;
+        resources.threadsUnbounded = resources.vtcmUnbounded = true;
       }
       return WalkResult::advance();
     }
@@ -327,13 +365,27 @@ struct HexagonAnnotateDispatchResourcesPass
       int64_t threads = resources.threadsUnbounded
                             ? DispatchResourcesAttr::kUnboundedThreads
                             : resources.threads;
-      int64_t vtcmBytes = resources.vtcmUnbounded
-                              ? DispatchResourcesAttr::kUnboundedVTCMBytes
-                              : resources.vtcmBytes;
-      exportOp->setAttr(DispatchResourcesAttr::getAttrName(),
-                        DispatchResourcesAttr::get(&getContext(), resources.hvx,
-                                                   resources.hmx, threads,
-                                                   vtcmBytes));
+      int64_t vtcmBytes =
+          resources.vtcmUnbounded
+              ? DispatchResourcesAttr::kUnboundedVTCMBytes
+              : resources.vtcmBytes +
+                    llvm::alignTo(resources.persistentVtcmBytes, 2048);
+      if ((resources.orderedWorkgroups || resources.pipelinedWorkgroups) &&
+          threads != 1) {
+        funcOp.emitError("workgroup waits cannot run on nested async threads");
+        return signalPassFailure();
+      }
+      if (resources.pipelinedWorkgroups && resources.hmx) {
+        funcOp.emitError(
+            "pipelined workgroups cannot execute HMX on the worker");
+        return signalPassFailure();
+      }
+      exportOp->setAttr(
+          DispatchResourcesAttr::getAttrName(),
+          DispatchResourcesAttr::get(
+              &getContext(), resources.hvx, resources.hmx, threads, vtcmBytes,
+              resources.sharedVtcmBytes, resources.orderedWorkgroups,
+              resources.persistentVtcmBytes, resources.pipelinedWorkgroups));
     }
   }
 };

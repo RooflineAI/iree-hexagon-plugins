@@ -117,7 +117,11 @@ void hexagon_rt_release_vtcm_partition(hexagon_rt_vtcm_spare_t *spare,
 }
 
 void hexagon_rt_vtcm_partition_reset(hexagon_rt_vtcm_partition_t *partition) {
-  partition->front = 0;
+  partition->front = partition->persistent_base
+                         ? (size_t)(partition->persistent_base -
+                                    partition->base) +
+                               partition->persistent_size
+                         : 0;
   partition->back = 0;
 }
 
@@ -202,4 +206,27 @@ void *hexagon_runtime_vtcm_alloc(
     uint64_t alignment) {
   return hexagon_rt_vtcm_partition_alloc(workgroup_state->vtcm_partition,
                                          nbytes, alignment);
+}
+
+void *hexagon_runtime_vtcm_shared(
+    const hexagon_executable_workgroup_state_t *workgroup_state, size_t offset,
+    size_t nbytes) {
+  const hexagon_rt_vtcm_partition_t *partition =
+      workgroup_state->vtcm_partition;
+  if (offset % 128 || offset > partition->shared_size ||
+      nbytes > partition->shared_size - offset)
+    partition_overflow(partition, nbytes);
+  return partition->shared_base ? partition->shared_base + offset : nullptr;
+}
+
+void *hexagon_runtime_vtcm_persistent(
+    const hexagon_executable_workgroup_state_t *workgroup_state, size_t offset,
+    size_t nbytes) {
+  const hexagon_rt_vtcm_partition_t *partition =
+      workgroup_state->vtcm_partition;
+  if (offset % 128 || offset > partition->persistent_size ||
+      nbytes > partition->persistent_size - offset)
+    partition_overflow(partition, nbytes);
+  return partition->persistent_base ? partition->persistent_base + offset
+                                    : nullptr;
 }

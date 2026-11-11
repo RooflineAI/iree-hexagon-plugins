@@ -61,11 +61,16 @@ static_assert(static_cast<uint32_t>(LibraryBuilder::Version::LATEST) ==
 
 // guard against struct layout changes
 static_assert(
-    sizeof(hexagon_executable_dispatch_attrs_t) == 32 &&
+    sizeof(hexagon_executable_dispatch_attrs_t) == 48 &&
         offsetof(hexagon_executable_dispatch_attrs_t, hexagon_flags) == 0 &&
         offsetof(hexagon_executable_dispatch_attrs_t, vtcm_bytes) == 8 &&
         offsetof(hexagon_executable_dispatch_attrs_t, threads) == 16 &&
-        offsetof(hexagon_executable_dispatch_attrs_t, read_only_bindings) == 24,
+        offsetof(hexagon_executable_dispatch_attrs_t, read_only_bindings) ==
+            24 &&
+        offsetof(hexagon_executable_dispatch_attrs_t, shared_vtcm_bytes) ==
+            32 &&
+        offsetof(hexagon_executable_dispatch_attrs_t, persistent_vtcm_bytes) ==
+            40,
     "dispatch attrs layout differs from LibraryBuilder");
 static_assert(
     static_cast<uint64_t>(
@@ -74,7 +79,13 @@ static_assert(
         static_cast<uint64_t>(LibraryBuilder::HexagonDispatchFlags::USES_HVX) ==
             HEXAGON_DISPATCH_FLAG_USES_HVX &&
         static_cast<uint64_t>(LibraryBuilder::HexagonDispatchFlags::USES_HMX) ==
-            HEXAGON_DISPATCH_FLAG_USES_HMX,
+            HEXAGON_DISPATCH_FLAG_USES_HMX &&
+        static_cast<uint64_t>(
+            LibraryBuilder::HexagonDispatchFlags::ORDERED_WORKGROUPS) ==
+            HEXAGON_DISPATCH_FLAG_ORDERED_WORKGROUPS &&
+        static_cast<uint64_t>(
+            LibraryBuilder::HexagonDispatchFlags::PIPELINED_WORKGROUPS) ==
+            HEXAGON_DISPATCH_FLAG_PIPELINED_WORKGROUPS,
     "LibraryBuilder::HexagonDispatchFlags differ from the ABI header");
 
 // Temporary files handed to the linker. Each one is deleted when its remover is
@@ -266,7 +277,13 @@ static void buildExecutableMetadata(llvm::Module &llvmModule,
         flags |= static_cast<uint64_t>(HexagonFlags::USES_HVX);
       if (resources.getHmx())
         flags |= static_cast<uint64_t>(HexagonFlags::USES_HMX);
+      if (resources.getOrderedWorkgroups())
+        flags |= static_cast<uint64_t>(HexagonFlags::ORDERED_WORKGROUPS);
+      if (resources.getPipelinedWorkgroups())
+        flags |= static_cast<uint64_t>(HexagonFlags::PIPELINED_WORKGROUPS);
       dispatchAttrs.hexagonFlags = flags;
+      dispatchAttrs.persistentVtcmBytes = resources.getPersistentVtcmBytes();
+      dispatchAttrs.sharedVtcmBytes = resources.getSharedVtcmBytes();
       dispatchAttrs.vtcmBytes = static_cast<uint64_t>(resources.getVtcmBytes());
       dispatchAttrs.threads = static_cast<uint64_t>(resources.getThreads());
     }

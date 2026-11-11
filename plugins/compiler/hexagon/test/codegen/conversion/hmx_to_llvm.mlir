@@ -322,3 +322,22 @@ func.func private @lower_second_function() {
   %acc = iree_hexagon.hmx.acc.zero : !iree_hexagon.hmx.acc<32x32xf32>
   return
 }
+
+// -----
+
+// A single outer grid row is contiguous despite its inherited row stride.
+// Dynamic subview offsets are passed through the first-element pointer.
+// CHECK-LABEL: llvm.func internal @lower_contiguous_grid_panel(
+// CHECK: llvm.call @iree_hexagon_hmx_pack_f16
+// CHECK: llvm.call @iree_hexagon_hmx_unpack_acc_f16_to_f32
+func.func private @lower_contiguous_grid_panel(
+    %source: memref<32x64xf16, 1>,
+    %panel: memref<1x2x16x32x2xf16, strided<[4096, 1024, 64, 2, 1], offset: ?>, 1>,
+    %dest: memref<32x64xf32, 1>) {
+  %s = memref.assume_alignment %source, 128 : memref<32x64xf16, 1>
+  %p = memref.assume_alignment %panel, 2048 : memref<1x2x16x32x2xf16, strided<[4096, 1024, 64, 2, 1], offset: ?>, 1>
+  %d = memref.assume_alignment %dest, 128 : memref<32x64xf32, 1>
+  iree_hexagon.hmx.pack ins(%s : memref<32x64xf16, 1>) outs(%p : memref<1x2x16x32x2xf16, strided<[4096, 1024, 64, 2, 1], offset: ?>, 1>) <dim = 0>
+  iree_hexagon.hmx.unpack ins(%p : memref<1x2x16x32x2xf16, strided<[4096, 1024, 64, 2, 1], offset: ?>, 1>) outs(%d : memref<32x64xf32, 1>) <dim = 0>
+  return
+}

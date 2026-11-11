@@ -7,6 +7,7 @@
 #ifndef HEXAGON_DSP_DEVICE_H
 #define HEXAGON_DSP_DEVICE_H
 
+#include "hexagon/dsp/rt/worker_team.h"
 #include <stdint.h>
 
 #include "hexagon/dsp/residency.h"
@@ -25,5 +26,7 @@ uint32_t hexagon_dsp_get_max_concurrent_dispatches(remote_handle64 rpc_handle);
  * @param[in] rpc_handle RPC handle, the value returned by hexagon_dsp_open
  */
 hexagon_dsp_residency_t *hexagon_dsp_get_residency(remote_handle64 rpc_handle);
+
+hexagon_rt_team_t *hexagon_dsp_get_worker_team(remote_handle64 rpc_handle);
 
 #endif // #ifndef HEXAGON_DSP_DEVICE_H

@@ -46,10 +46,13 @@ public:
     HEXAGON_1 = 0x4858'0001u,
     // Dispatch attrs gain readOnlyBindings.
     HEXAGON_2 = 0x4858'0002u,
+    // Dispatch-shared VTCM and ordered workgroups.
+    HEXAGON_3 = 0x4858'0003u,
 
     // Pinned to the latest version.
     // Requires that the runtime be compiled with the same version.
-    LATEST = HEXAGON_2,
+    HEXAGON_4 = 0x4858'0004u,
+    LATEST = HEXAGON_4,
   };
 
   // hexagon_dispatch_flags_t
@@ -62,6 +65,8 @@ public:
     USES_HVX = 1ull << 1,
     // HEXAGON_DISPATCH_FLAG_USES_HMX
     USES_HMX = 1ull << 2,
+    ORDERED_WORKGROUPS = 1ull << 3,
+    PIPELINED_WORKGROUPS = 1ull << 4,
   };
 
   // hexagon_executable_dispatch_attrs_t
@@ -78,6 +83,8 @@ public:
     // Bit b is set when the dispatch only reads binding b; bindings past 64
     // count as written.
     uint64_t readOnlyBindings = 0;
+    uint64_t sharedVtcmBytes = 0;
+    uint64_t persistentVtcmBytes = 0;
   };
 
   LibraryBuilder(llvm::Module *module, Version version = Version::LATEST)

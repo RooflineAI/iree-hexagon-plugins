@@ -13,6 +13,7 @@
 #include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Dialect/LLVMIR/FunctionCallUtils.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/MemRef/Utils/MemRefUtils.h"
 #include "mlir/IR/BuiltinOps.h"
 
 namespace mlir::iree_compiler::hexagon::codegen {
@@ -108,6 +109,9 @@ struct ConvertPackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxPackOp> {
     Location loc = op.getLoc();
     Buffer source(op.getSource(), adaptor.getSource());
     Buffer dest(op.getDest(), adaptor.getDest());
+    if (!memref::isStaticShapeAndContiguousRowMajor(dest.type))
+      return op.emitOpError(
+          "native pack requires a contiguous destination tile grid");
 
     // The destination tile-major grid is always [interleave_tiles, other_tiles]
     // regardless of source layout. The `dim` attribute names which source
@@ -154,6 +158,9 @@ struct ConvertUnpackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxUnpackOp> {
     Location loc = op.getLoc();
     Buffer source(op.getSource(), adaptor.getSource());
     Buffer dest(op.getDest(), adaptor.getDest());
+    if (!memref::isStaticShapeAndContiguousRowMajor(source.type))
+      return op.emitOpError(
+          "native unpack requires a contiguous source tile grid");
 
     // The accumulator read-out tile is always f16; the runtime routine to call
     // depends on the destination (output matmul) element type. An f32 dest

@@ -303,11 +303,11 @@ hal.executable private @executable {
 }
 
 // CHECK-LABEL: hal.executable.export public @calls_lowered
-// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 0>}
-// CHECK-LABEL: hal.executable.export public @calls_external
 // CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 0>}
+// CHECK-LABEL: hal.executable.export public @calls_external
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 9223372036854775807>}
 // CHECK-LABEL: hal.executable.export public @calls_lowered_vtcm
-// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 4224>}
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 4224>}
 
 // -----
 
@@ -394,10 +394,126 @@ hal.executable private @executable {
 }
 
 // CHECK-LABEL: hal.executable.export public @lowered_dynamic
-// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 9223372036854775807>}
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 9223372036854775807>}
 // CHECK-LABEL: hal.executable.export public @lowered_loop
-// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 9223372036854775807>}
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 9223372036854775807>}
 // CHECK-LABEL: hal.executable.export public @called_in_loop
-// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 9223372036854775807>}
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 9223372036854775807>}
 // CHECK-LABEL: hal.executable.export public @called_twice
-// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 9223372036854775807>}
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 9223372036854775807>}
+
+// -----
+
+// The resource contract is that of the runtime operation, independent of
+// which schedule or function calls it. A serviced HMX operation runs on a
+// worker; the direct version needs the master, which owns HMX.
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon">
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+hal.executable private @runtime_resources {
+  hal.executable.variant public @variant target(#target) {
+    hal.executable.export public @serviced ordinal(0) layout(#layout) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    hal.executable.export public @direct ordinal(1) layout(#layout) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    builtin.module {
+      llvm.func @hexagon_runtime_hmx_setup_read_f16(!llvm.ptr)
+      llvm.func @iree_hexagon_hmx_acc_setup_read_f16(!llvm.ptr)
+      llvm.func @hexagon_runtime_hmx_matmul_grid_f16_start(!llvm.ptr, !llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32) -> !llvm.ptr
+      llvm.func @hexagon_runtime_hmx_await(!llvm.ptr)
+      llvm.func @setup(%p: !llvm.ptr) {
+        llvm.call @hexagon_runtime_hmx_setup_read_f16(%p) : (!llvm.ptr) -> ()
+        llvm.return
+      }
+      func.func @serviced() {
+        %p = llvm.mlir.zero : !llvm.ptr
+        llvm.call @setup(%p) : (!llvm.ptr) -> ()
+        %one = llvm.mlir.constant(1 : i32) : i32
+        %request = llvm.call @hexagon_runtime_hmx_matmul_grid_f16_start(%p, %p, %p, %one, %one, %one, %one, %one, %one) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32) -> !llvm.ptr
+        llvm.call @hexagon_runtime_hmx_await(%request) : (!llvm.ptr) -> ()
+        return
+      }
+      func.func @direct() {
+        %p = llvm.mlir.zero : !llvm.ptr
+        llvm.call @iree_hexagon_hmx_acc_setup_read_f16(%p) : (!llvm.ptr) -> ()
+        return
+      }
+    }
+  }
+}
+// CHECK-LABEL: hal.executable.export public @serviced
+// CHECK: } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 1, vtcm_bytes = 0>}
+// CHECK-LABEL: hal.executable.export public @direct
+// CHECK: } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 1, vtcm_bytes = 0>}
+
+// -----
+
+// Shared views reserve their largest extent, once across loops and callees.
+// CHECK-LABEL: hal.executable private @shared_views
+// CHECK: iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 6144, ordered_workgroups = true>
+hal.executable private @shared_views {
+  hal.executable.variant public @hexagon target(#hal.executable.target<"hexagon", "embedded-elf-hexagon", {}>) {
+    hal.executable.export public @entry ordinal(0) layout(#hal.pipeline.layout<bindings = []>) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    builtin.module {
+      llvm.func @hexagon_runtime_vtcm_shared(!llvm.ptr, i32, i32) -> !llvm.ptr
+      llvm.func @hexagon_runtime_workgroup_wait(i32)
+      llvm.func @view(%state: !llvm.ptr) {
+        %offset = llvm.mlir.constant(2048 : i32) : i32
+        %size = llvm.mlir.constant(4096 : i32) : i32
+        %view = llvm.call @hexagon_runtime_vtcm_shared(%state, %offset, %size) : (!llvm.ptr, i32, i32) -> !llvm.ptr
+        llvm.return
+      }
+      func.func @entry(%state: !llvm.ptr) {
+        %c0 = arith.constant 0 : index
+        %c8 = arith.constant 8 : index
+        %c1 = arith.constant 1 : index
+        scf.for %i = %c0 to %c8 step %c1 {
+          llvm.call @view(%state) : (!llvm.ptr) -> ()
+        }
+        %zero = llvm.mlir.constant(0 : i32) : i32
+        llvm.call @hexagon_runtime_workgroup_wait(%zero) : (i32) -> ()
+        return
+      }
+    }
+  }
+}
+
+// -----
+
+// Persistent views reserve one rounded prefix, in addition to bump scratch.
+// Repeated views neither allocate nor make the resource bound unbounded.
+// CHECK-LABEL: hal.executable private @persistent_views
+// CHECK: iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 8192, persistent_vtcm_bytes = 6144, pipelined_workgroups = true>
+hal.executable private @persistent_views {
+  hal.executable.variant public @hexagon target(#hal.executable.target<"hexagon", "embedded-elf-hexagon", {}>) {
+    hal.executable.export public @entry ordinal(0) layout(#hal.pipeline.layout<bindings = []>) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    builtin.module {
+      llvm.func @hexagon_runtime_vtcm_persistent(!llvm.ptr, i32, i32) -> !llvm.ptr
+      llvm.func @hexagon_runtime_vtcm_alloc(!llvm.ptr, i32, i64) -> !llvm.ptr
+      llvm.func @hexagon_runtime_workgroup_stage() -> i32
+      func.func @entry(%state: !llvm.ptr) {
+        %offset = llvm.mlir.constant(2048 : i32) : i32
+        %size = llvm.mlir.constant(4096 : i32) : i32
+        %alignment = llvm.mlir.constant(2048 : i64) : i64
+        %stage = llvm.call @hexagon_runtime_workgroup_stage() : () -> i32
+        %scratch = llvm.call @hexagon_runtime_vtcm_alloc(%state, %offset, %alignment) : (!llvm.ptr, i32, i64) -> !llvm.ptr
+        %c0 = arith.constant 0 : index
+        %c8 = arith.constant 8 : index
+        %c1 = arith.constant 1 : index
+        scf.for %i = %c0 to %c8 step %c1 {
+          %view = llvm.call @hexagon_runtime_vtcm_persistent(%state, %offset, %size) : (!llvm.ptr, i32, i32) -> !llvm.ptr
+        }
+        return
+      }
+    }
+  }
+}

@@ -110,12 +110,12 @@ typedef struct hexagon_rt_prof_zones_s {
 } hexagon_rt_prof_zones_t;
 
 /**
- * @brief Makes the zone row of the dispatch at |command_index|, zeroed, the
+ * @brief Makes the zone row of the dispatch at |command_index| the
  *        one hexagon_runtime_zone_end adds to on this thread until
  *        profiler_zones_end.
- * A dispatch's workgroups run one at a time on one thread, so one row is
- * active per thread; zones timed by the dispatch's own worker tasks are not
- * counted.
+ * Rows are zeroed once at context initialization. Workgroups on several
+ * threads add to one dispatch's row atomically; each thread keeps its own
+ * cache of zone names.
  * @param prof_context The profiler context, NULL when not profiling: then no
  *                     row is active.
  * @param command_index The dispatch's command index.

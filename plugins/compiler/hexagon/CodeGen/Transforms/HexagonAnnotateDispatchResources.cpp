@@ -7,6 +7,7 @@
 // Measures the hardware resources of each dispatch on the final IR before LLVM
 // conversion and records them on its hal.executable.export.
 
+#include "hexagon/CodeGen/Conversion/HexagonRuntimeLinking.h"
 #include "hexagon/CodeGen/IR/HexagonAttrs.h"
 #include "hexagon/CodeGen/IR/HexagonDialect.h"
 #include "hexagon/CodeGen/IR/HexagonOps.h"
@@ -17,6 +18,7 @@
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
@@ -184,6 +186,8 @@ struct DispatchResources {
   /// Set when the VTCM use cannot be bounded; the dispatch then declares
   /// `DispatchResourcesAttr::kUnboundedVTCMBytes`.
   bool vtcmUnbounded = false;
+  /// Functions lowered to LLVM whose calls take VTCM.
+  llvm::SmallPtrSet<Operation *, 4> vtcmCallees;
 };
 
 /// Accumulates the resources `funcOp` and its callees defined in the module
@@ -223,6 +227,52 @@ LogicalResult collectResources(FunctionOpInterface funcOp, SymbolTable &symbols,
       if (callee && failed(collectResources(callee, symbols, dataLayout,
                                             visited, resources)))
         return WalkResult::interrupt();
+      return WalkResult::advance();
+    }
+    // Code already lowered to LLVM, such as a pass of
+    // --iree-hexagon-extra-passes-before-llvm splices in, takes the VTCM its
+    // calls of the partition allocator ask for. Its HMX and thread use cannot
+    // be inspected: it may use HMX and any number of threads.
+    if (auto callOp = dyn_cast<LLVM::CallOp>(op)) {
+      std::optional<StringRef> name = callOp.getCallee();
+      if (name == kVtcmAllocFnName) {
+        APInt bytes, alignment;
+        if (callOp.getNumOperands() != 3 ||
+            !matchPattern(callOp.getOperand(1), m_ConstantInt(&bytes)) ||
+            !matchPattern(callOp.getOperand(2), m_ConstantInt(&alignment)) ||
+            isInLoop(op, funcOp)) {
+          op->emitWarning("cannot bound the VTCM this allocation takes; the "
+                          "dispatch declares all of VTCM");
+          resources.vtcmUnbounded = true;
+        } else {
+          resources.vtcmBytes += getPartitionAllocBytes(
+              bytes.getSExtValue(), alignment.getZExtValue());
+        }
+        return WalkResult::advance();
+      }
+      auto callee = name ? symbols.lookup<LLVM::LLVMFuncOp>(*name) : nullptr;
+      if (callee && !callee.isExternal()) {
+        resources.hmx = resources.hvx = true;
+        resources.threadsUnbounded = true;
+        // Each call takes the callee's VTCM anew, which counts once: for one
+        // call outside loops. A recursive callee is not seen to repeat; the
+        // runtime aborts if it takes more than declared.
+        bool repeated = visited.contains(callee);
+        int64_t vtcmBefore = resources.vtcmBytes;
+        bool unboundedBefore = resources.vtcmUnbounded;
+        if (failed(collectResources(callee, symbols, dataLayout, visited,
+                                    resources)))
+          return WalkResult::interrupt();
+        if (resources.vtcmBytes != vtcmBefore ||
+            resources.vtcmUnbounded != unboundedBefore)
+          resources.vtcmCallees.insert(callee);
+        if ((repeated || isInLoop(op, funcOp)) &&
+            resources.vtcmCallees.contains(callee)) {
+          op->emitWarning("cannot bound the VTCM this call takes; the "
+                          "dispatch declares all of VTCM");
+          resources.vtcmUnbounded = true;
+        }
+      }
       return WalkResult::advance();
     }
 

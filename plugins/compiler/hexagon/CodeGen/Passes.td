@@ -36,7 +36,9 @@ def HexagonAnnotateDispatchResourcesPass :
       VTCM pool.
     An export whose VTCM use cannot be bounded, e.g. because of a dynamically
     sized allocation, declares `vtcm_bytes = INT64_MAX`, so the DSP treats it as
-    needing all of VTCM. A heap allocation still inside a loop (a loop op or
+    needing all of VTCM. A call of code already lowered to LLVM, which the
+    pass cannot inspect, declares HMX, unbounded threads and all of VTCM. A
+    heap allocation still inside a loop (a loop op or
     a control-flow cycle) is an error: HoistStaticallyBoundAllocations should
     have moved it out, and counting it once would not bound the peak.
   }];

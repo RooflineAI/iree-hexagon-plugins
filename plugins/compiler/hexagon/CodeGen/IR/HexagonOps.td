@@ -44,6 +44,23 @@ def IREEHexagon_GetRuntimeStateOp :
   let assemblyFormat = "attr-dict `:` type($state)";
 }
 
+def IREEHexagon_GetWorkgroupStateOp :
+    IREEHexagon_Op<"get_workgroup_state", [Pure]> {
+  let summary = "Get the state of the running workgroup";
+  let description = [{
+    Produces the workgroup state the runtime passes the surrounding dispatch
+    function, which holds the workgroup's VTCM partition, for code the dispatch
+    calls that allocates VTCM. The operation lowers to the dispatch function's
+    workgroup state argument, which does not change while the workgroup runs.
+  }];
+
+  let arguments = (ins);
+
+  let results = (outs IREEHexagon_WorkgroupStateType:$state);
+
+  let assemblyFormat = "attr-dict `:` type($state)";
+}
+
 //===----------------------------------------------------------------------===//
 // Profiler marker ops.
 //===----------------------------------------------------------------------===//

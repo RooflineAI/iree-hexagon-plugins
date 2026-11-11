@@ -240,6 +240,19 @@ hexagon_mlir_configure = use_repo_rule(
 hexagon_mlir_configure(name = "hexagon-mlir")
 
 ###############################################################################
+# "@iree_v2_hexagon" - RooflineAI's Hexagon codegen extensions, which live in
+# iree-v2 for now. A stub unless
+# --repo_env=IREE_V2_HEXAGON=<iree-v2>/hexagon names them.
+###############################################################################
+
+roof_hexagon = use_repo_rule(
+    "//build_tools/bazel:roof_hexagon.bzl",
+    "roof_hexagon",
+)
+
+roof_hexagon(name = "iree_v2_hexagon")
+
+###############################################################################
 # Android NDK detection, Hexagon SDK, and HexKL - root-owned (direct
 # use_repo_rule() calls, not module extensions, since these .bzl files are
 # already ours - no cross-module sharing needed).

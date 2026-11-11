@@ -36,6 +36,7 @@
 #include "mlir/Dialect/Linalg/Passes.h"
 #include "mlir/Dialect/MemRef/Transforms/Passes.h"
 #include "mlir/Pass/PassManager.h"
+#include "mlir/Pass/PassRegistry.h"
 #include "mlir/Transforms/Passes.h"
 #include "llvm/Support/CommandLine.h"
 
@@ -93,6 +94,12 @@ static llvm::cl::opt<bool> clHexagonInstrumentMemoryAccesses{
     llvm::cl::desc("Instrument memory accesses in dispatches when dispatch "
                    "instrumentation is enabled."),
     llvm::cl::init(false)};
+
+static llvm::cl::opt<std::string> clHexagonExtraPassesBeforeLLVM(
+    "iree-hexagon-extra-passes-before-llvm",
+    llvm::cl::desc("Textual module pass pipeline run right before dispatch "
+                   "resources are annotated for the Hexagon LLVM conversion"),
+    llvm::cl::init(""));
 
 static llvm::cl::opt<bool> clHexagonEnableProfilerMarkers(
     "iree-hexagon-enable-profiler-markers",
@@ -708,6 +715,13 @@ void addHexagonPreLLVMConversionPasses(OpPassManager &modulePassManager) {
       .addPass(createCSEPass)
       .addPredicatedPass(clHexagonInstrumentMemoryAccesses,
                          createInstrumentMemoryAccessesPass);
+
+  if (!clHexagonExtraPassesBeforeLLVM.empty() &&
+      failed(parsePassPipeline(clHexagonExtraPassesBeforeLLVM,
+                               modulePassManager))) {
+    llvm::reportFatalUsageError(
+        "invalid --iree-hexagon-extra-passes-before-llvm");
+  }
 }
 
 void addHexagonConvertToLLVMPasses(OpPassManager &modulePassManager) {

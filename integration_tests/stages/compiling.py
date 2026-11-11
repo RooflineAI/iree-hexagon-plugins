@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import dataclasses
+import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -90,6 +92,8 @@ def compile_model(
         str(output_vmfb),
         *compile_case.flags(model_flags),
         *(linker_flags(linker) if linker is not None else []),
+        # Extra flags for every compile, e.g. to select early codegen.
+        *shlex.split(os.environ.get("IREE_HEXAGON_EXTRA_COMPILE_FLAGS", "")),
     ]
     result = subprocess.run(argv, capture_output=True, text=True)
     log = result.stdout + result.stderr

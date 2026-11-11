@@ -21,6 +21,7 @@ def iree_default_compiler_plugin_ids():
         "hal_target_local",
         "hal_target_vmvx",
         "hexagon",
+        "roof_hexagon",
         "example",
         "simple_io_sample",
     ]
@@ -57,6 +58,9 @@ def iree_default_compiler_plugins():
         # from within "@iree"'s repo mapping, where bare "//" would mean
         # "@iree" itself, not this root module.
         "hexagon": "@//plugins/compiler/hexagon:registration",
+        # RooflineAI's iree-v2 extensions; a stub unless IREE_V2_HEXAGON names
+        # them (see MODULE.bazel).
+        "roof_hexagon": "@iree_v2_hexagon//compiler:registration",
         # Sample plugins.
         "example": "@iree//samples/compiler_plugins/example:registration",
         "simple_io_sample": "@iree//samples/compiler_plugins/simple_io_sample:registration",

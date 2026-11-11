@@ -240,3 +240,164 @@ hal.executable private @executable {
 
 // CHECK-LABEL: hal.executable.export public @dynamic_threads
 // CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 9223372036854775807, vtcm_bytes = 0>}
+
+// -----
+
+// A call of code already lowered to LLVM declares HMX and any number of
+// threads, which the pass cannot inspect, and the VTCM that code's calls of
+// the partition allocator take. A call of an external function declares
+// nothing.
+
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon">
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+
+hal.executable private @executable {
+  hal.executable.variant public @variant target(#target) {
+    hal.executable.export public @calls_lowered ordinal(0) layout(#layout) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    hal.executable.export public @calls_external ordinal(1) layout(#layout) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    hal.executable.export public @calls_lowered_vtcm ordinal(2) layout(#layout) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    builtin.module {
+      llvm.func @lowered() {
+        llvm.return
+      }
+      llvm.func @external()
+      llvm.func @hexagon_runtime_vtcm_alloc(!llvm.ptr, i32, i64) -> !llvm.ptr
+      // 4000 bytes at 2048 take 4096 bytes and 100 bytes at 128 take 128.
+      llvm.func @lowered_vtcm(%state: !llvm.ptr) {
+        %bytes = llvm.mlir.constant(4000 : i32) : i32
+        %alignment = llvm.mlir.constant(2048 : i64) : i64
+        %0 = llvm.call @hexagon_runtime_vtcm_alloc(%state, %bytes, %alignment) : (!llvm.ptr, i32, i64) -> !llvm.ptr
+        llvm.call @lowered_vtcm_helper(%state) : (!llvm.ptr) -> ()
+        llvm.return
+      }
+      llvm.func @lowered_vtcm_helper(%state: !llvm.ptr) {
+        %bytes = llvm.mlir.constant(100 : i32) : i32
+        %alignment = llvm.mlir.constant(128 : i64) : i64
+        %0 = llvm.call @hexagon_runtime_vtcm_alloc(%state, %bytes, %alignment) : (!llvm.ptr, i32, i64) -> !llvm.ptr
+        llvm.return
+      }
+      func.func @calls_lowered() {
+        llvm.call @lowered() : () -> ()
+        return
+      }
+      func.func @calls_external() {
+        llvm.call @external() : () -> ()
+        return
+      }
+      func.func @calls_lowered_vtcm() {
+        %state = llvm.mlir.zero : !llvm.ptr
+        llvm.call @lowered_vtcm(%state) : (!llvm.ptr) -> ()
+        return
+      }
+    }
+  }
+}
+
+// CHECK-LABEL: hal.executable.export public @calls_lowered
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 0>}
+// CHECK-LABEL: hal.executable.export public @calls_external
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 0>}
+// CHECK-LABEL: hal.executable.export public @calls_lowered_vtcm
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 4224>}
+
+// -----
+
+// Lowered code's partition allocation of a size that is not a constant, or in
+// a loop, cannot be bounded: the export declares all of VTCM. Nor can a
+// lowered function's VTCM that is called in a loop or more than once.
+
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon">
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer>]>
+
+hal.executable private @executable {
+  hal.executable.variant public @variant target(#target) {
+    hal.executable.export public @lowered_dynamic ordinal(0) layout(#layout) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    hal.executable.export public @lowered_loop ordinal(1) layout(#layout) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    hal.executable.export public @called_in_loop ordinal(2) layout(#layout) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    hal.executable.export public @called_twice ordinal(3) layout(#layout) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    builtin.module {
+      llvm.func @hexagon_runtime_vtcm_alloc(!llvm.ptr, i32, i64) -> !llvm.ptr
+      llvm.func @dynamic(%state: !llvm.ptr, %bytes: i32) {
+        %alignment = llvm.mlir.constant(128 : i64) : i64
+        // expected-warning @+1 {{cannot bound the VTCM this allocation takes; the dispatch declares all of VTCM}}
+        %0 = llvm.call @hexagon_runtime_vtcm_alloc(%state, %bytes, %alignment) : (!llvm.ptr, i32, i64) -> !llvm.ptr
+        llvm.return
+      }
+      llvm.func @loop(%state: !llvm.ptr, %again: i1) {
+        %bytes = llvm.mlir.constant(128 : i32) : i32
+        %alignment = llvm.mlir.constant(128 : i64) : i64
+        llvm.br ^body
+      ^body:
+        // expected-warning @+1 {{cannot bound the VTCM this allocation takes; the dispatch declares all of VTCM}}
+        %0 = llvm.call @hexagon_runtime_vtcm_alloc(%state, %bytes, %alignment) : (!llvm.ptr, i32, i64) -> !llvm.ptr
+        llvm.cond_br %again, ^body, ^exit
+      ^exit:
+        llvm.return
+      }
+      func.func @lowered_dynamic(%bytes: i32) {
+        %state = llvm.mlir.zero : !llvm.ptr
+        llvm.call @dynamic(%state, %bytes) : (!llvm.ptr, i32) -> ()
+        return
+      }
+      func.func @lowered_loop(%again: i1) {
+        %state = llvm.mlir.zero : !llvm.ptr
+        llvm.call @loop(%state, %again) : (!llvm.ptr, i1) -> ()
+        return
+      }
+      llvm.func @once(%state: !llvm.ptr) {
+        %bytes = llvm.mlir.constant(128 : i32) : i32
+        %alignment = llvm.mlir.constant(128 : i64) : i64
+        %0 = llvm.call @hexagon_runtime_vtcm_alloc(%state, %bytes, %alignment) : (!llvm.ptr, i32, i64) -> !llvm.ptr
+        llvm.return
+      }
+      func.func @called_in_loop() {
+        %state = llvm.mlir.zero : !llvm.ptr
+        %c0 = arith.constant 0 : index
+        %c1 = arith.constant 1 : index
+        %c4 = arith.constant 4 : index
+        scf.for %i = %c0 to %c4 step %c1 {
+          // expected-warning @+1 {{cannot bound the VTCM this call takes; the dispatch declares all of VTCM}}
+          llvm.call @once(%state) : (!llvm.ptr) -> ()
+        }
+        return
+      }
+      func.func @called_twice() {
+        %state = llvm.mlir.zero : !llvm.ptr
+        llvm.call @once(%state) : (!llvm.ptr) -> ()
+        // expected-warning @+1 {{cannot bound the VTCM this call takes; the dispatch declares all of VTCM}}
+        llvm.call @once(%state) : (!llvm.ptr) -> ()
+        return
+      }
+    }
+  }
+}
+
+// CHECK-LABEL: hal.executable.export public @lowered_dynamic
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 9223372036854775807>}
+// CHECK-LABEL: hal.executable.export public @lowered_loop
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 9223372036854775807>}
+// CHECK-LABEL: hal.executable.export public @called_in_loop
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 9223372036854775807>}
+// CHECK-LABEL: hal.executable.export public @called_twice
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 9223372036854775807, vtcm_bytes = 9223372036854775807>}

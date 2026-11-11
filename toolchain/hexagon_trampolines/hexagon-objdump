@@ -1,2 +1,2 @@
 #! /bin/sh
-exec external/*hexagon_sdk/tools/HEXAGON_Tools/19.0.04/Tools/bin/hexagon-objdump "$@"
+exec "$(dirname "$0")/run_sdk_tool" external/*hexagon_sdk/tools/HEXAGON_Tools/19.0.04/Tools/bin/hexagon-objdump "$@"

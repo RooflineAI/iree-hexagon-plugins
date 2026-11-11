@@ -12,8 +12,8 @@ repo supersedes all three with its own top-level third-party/ copies:
   - llvm-raw and torch-mlir-raw are created in MODULE.bazel from
     third-party/{llvm-project,torch-mlir} and fed to IREE's module extension
     via inject_repo().
-  - stablehlo is repointed at third-party/stablehlo by
-    patches/iree/iree_extensions_embedded_paths.patch.
+  - stablehlo is repointed at third-party/stablehlo by the IREE fork's
+    "Configure LLVM, torch-mlir and StableHLO from injected sources" commit.
 
 IREE's *other* submodules (googletest, flatcc, benchmark, spirv_cross,
 vulkan_headers, webgpu-headers, tracy, musl, hip-build-deps,
@@ -29,14 +29,17 @@ SM_EXCLUDE_PATTERN = re.compile(r"third_party/(llvm-project|torch-mlir|stablehlo
 
 
 def iree_submodule_paths(iree_dir: Path) -> list[str]:
-    """List paths of IREE's submodules (recursive), minus the excluded three.
+    """List paths of IREE's submodules, minus the excluded three.
 
-    `git submodule status --recursive` lines look like
-    "<flag><sha> <path> [(<describe>)]"; the second whitespace-delimited field
-    is the submodule path.
+    Read from IREE's .gitmodules rather than `git submodule status`, which
+    refuses to run once the excluded three are symlinks (git >= 2.50), i.e. on
+    every run after the first. None of the remaining submodules has nested
+    submodules of its own.
+
+    `git config --get-regexp` lines look like "submodule.<name>.path <path>".
     """
     result = subprocess.run(
-        ["git", "submodule", "status", "--recursive"],
+        ["git", "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"],
         cwd=iree_dir,
         check=True,
         text=True,
@@ -44,10 +47,7 @@ def iree_submodule_paths(iree_dir: Path) -> list[str]:
     )
     paths = []
     for line in result.stdout.splitlines():
-        parts = line.split()
-        if len(parts) < 2:
-            continue
-        path = parts[1]
+        path = line.split(maxsplit=1)[1]
         if SM_EXCLUDE_PATTERN.search(path):
             continue
         paths.append(path)

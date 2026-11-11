@@ -7,10 +7,11 @@ of the main IREE repo `https://github.com/iree-org/iree/`.
 
 ## Submodules
 
-The `third-party/iree` submodule needs a handful of patches applied to its
-working tree for the Bazel build to work (see `patches/iree/` - one `.patch`
-file per topic/issue). They address current limitations of upstream IREE being
-used as a submodule (those need to be fixed upstream).
+On this branch `third-party/iree` and `third-party/llvm-project` point at the
+RooflineAI forks (both at their `bartel/early-codegen-on-iree-20261027`
+branch), which carry the changes this build needs as commits: IREE's
+embedded-build fixes and the early-codegen work, and its LLVM prerequisites.
+Only IREE's nested `third_party/tracy` is still patched (see `patches/tracy/`).
 
 `third-party/hexagon-mlir` is pinned to the commit tagged
 `iree-hexagon-integrate-YYYYMMDD` of
@@ -49,6 +50,13 @@ sudo mkdir -p /opt/android-sdk/ndk
 sudo mv "/opt/android-ndk-${NDK_VERSION}" "/opt/android-sdk/ndk/${NDK_FOLDER}"
 ```
 
+On macOS, install it with Homebrew's `sdkmanager`:
+
+```sh
+brew install --cask temurin android-commandlinetools
+sdkmanager --sdk_root=/opt/homebrew/share/android-commandlinetools "ndk;28.2.13676358"
+```
+
 ## Configuring
 
 This is the same configuration that `build_tools/bazel/build_and_package.sh`
@@ -63,6 +71,17 @@ cat - >configured.bazelrc << 'EOF'
 build --config=generic_clang
 build --config=mlinux
 build --linkopt=-Wl,-rpath,$ORIGIN/../lib
+build --incompatible_strict_action_env
+EOF
+```
+
+On macOS, build the host tools with the host clang instead. `macos_clang` has
+the compile options of `generic_clang` without its GNU-style linker flags,
+which the macOS linkers reject:
+
+```sh
+cat - >configured.bazelrc << 'EOF'
+build --config=macos_clang
 build --incompatible_strict_action_env
 EOF
 ```

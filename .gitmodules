@@ -1,6 +1,6 @@
 [submodule "third-party/iree"]
 	path = third-party/iree
-	url = https://github.com/iree-org/iree
+	url = https://github.com/RooflineAI/iree-fork.git
 [submodule "third-party/hexagon-mlir"]
 	path = third-party/hexagon-mlir
 	url = https://github.com/iree-org/hexagon-mlir.git
@@ -9,7 +9,7 @@
 	url = https://github.com/iree-org/torch-mlir.git
 [submodule "third-party/llvm-project"]
 	path = third-party/llvm-project
-	url = https://github.com/iree-org/llvm-project.git
+	url = https://github.com/RooflineAI/llvm-project-fork.git
 [submodule "third-party/stablehlo"]
 	path = third-party/stablehlo
 	url = https://github.com/iree-org/stablehlo.git

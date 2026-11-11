@@ -30,13 +30,13 @@ def _hexagon_interface_impl(ctx):
     skel = ctx.actions.declare_file(output_name_base + "_skel.c")
     outputs = [header, skel, stub]
     ctx.actions.run(
-        executable = ctx.file._qaic,
-        arguments = ["-mdll", "-o", header.dirname] + inc_flags + [ctx.file.input_idl.path],
+        executable = ctx.file._run_sdk_tool,
+        arguments = [ctx.file._qaic.path, "-mdll", "-o", header.dirname] + inc_flags + [ctx.file.input_idl.path],
         inputs = [ctx.file.input_idl],
         outputs = outputs,
         mnemonic = "qaic",
         progress_message = "Generating interface from %s" % ctx.file.input_idl.short_path,
-        tools = [ctx.file._qaic] + ctx.files._incs_tree,
+        tools = [ctx.file._qaic, ctx.file._container_image] + ctx.files._incs_tree,
     )
 
     return [DefaultInfo(files = depset(outputs)), OutputGroupInfo(header = depset([header]), stub = depset([stub]), skel = depset([skel]))]
@@ -45,6 +45,9 @@ hexagon_interface = rule(
     implementation = _hexagon_interface_impl,
     attrs = {
         "_qaic": attr.label(default = Label("@hexagon_sdk//:qaic"), allow_single_file = True),
+        # qaic is a Linux x86_64 binary; run_sdk_tool runs it in a container on macOS.
+        "_run_sdk_tool": attr.label(default = Label("//toolchain:hexagon_trampolines/run_sdk_tool"), allow_single_file = True, executable = True, cfg = "exec"),
+        "_container_image": attr.label(default = Label("@hexagon_sdk_container//:image"), allow_single_file = True),
         "_incs_tree": attr.label(default = Label("@hexagon_sdk//:incs_tree"), allow_files = True),
         "input_idl": attr.label(allow_single_file = True, mandatory = True),
         "interface_name": attr.string(mandatory = True),

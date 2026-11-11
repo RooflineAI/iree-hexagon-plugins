@@ -255,6 +255,8 @@ android_ndk_detect(
     ndk_dirs = [
         "/opt/android-sdk/ndk/28.2.13676358",
         "/usr/local/lib/android/sdk/ndk/28.2.13676358",
+        # macOS: sdkmanager from Homebrew's android-commandlinetools.
+        "/opt/homebrew/share/android-commandlinetools/ndk/28.2.13676358",
     ],
 )
 
@@ -264,6 +266,18 @@ hexagon_sdk_repository = use_repo_rule(
 )
 
 hexagon_sdk_repository(name = "hexagon_sdk")
+
+# On macOS the SDK's Linux binaries run in an Apple container; this builds its
+# image (see toolchain/hexagon_trampolines/run_sdk_tool).
+hexagon_sdk_container = use_repo_rule(
+    "//build_tools/bazel:hexagon_sdk_container.bzl",
+    "hexagon_sdk_container",
+)
+
+hexagon_sdk_container(
+    name = "hexagon_sdk_container",
+    containerfile = "//toolchain:hexagon_trampolines/Containerfile",
+)
 
 hexkl_repository = use_repo_rule(
     "//build_tools/bazel:hexkl_repository.bzl",

@@ -10,6 +10,6 @@
 // Workers of a team at most, one per HVX context.
 #define HEXAGON_RT_TEAM_WORKERS 6
 // Transfers one DMA channel of a workgroup holds.
-#define HEXAGON_RT_CHANNEL_TRANSFERS 4
+#define HEXAGON_RT_CHANNEL_TRANSFERS 8
 
 #endif

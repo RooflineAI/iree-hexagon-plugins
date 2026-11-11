@@ -104,8 +104,9 @@ TEST(CommandBufferSerializeTest, ConcatenatesSerializedEntries) {
   auto dispatch_entry = make_entry(dispatch_cmd_size);
   IREE_EXPECT_OK(iree_hal_hexagon_cmd_dispatch_serialize_exec(
       /*function_handle=*/0xCAFE, &dispatch_config, &empty_constants,
-      &dispatch_binding_list, hexagon_test_get_buffer_fd,
-      dispatch_entry.cmd_data, dispatch_entry.entry->size));
+      &dispatch_binding_list, /*immutable_bindings=*/0,
+      hexagon_test_get_buffer_fd, dispatch_entry.cmd_data,
+      dispatch_entry.entry->size));
 
   // Barrier entry.
   iree_host_size_t barrier_cmd_size = 0;

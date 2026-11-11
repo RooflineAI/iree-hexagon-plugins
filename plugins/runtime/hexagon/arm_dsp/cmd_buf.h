@@ -26,6 +26,11 @@ typedef struct hexagon_rt_arm_dsp_con_s {
   uint32_t value;
 } __attribute__((packed)) hexagon_rt_arm_dsp_con_t;
 
+/// A direct reference to an immutable buffer: when its dispatch only reads the
+/// binding, the buffer needs no cache maintenance, since no command writes it
+/// anymore.
+#define HEXAGON_RT_ARM_DSP_BUF_REF_FLAG_IMMUTABLE (1u << 0)
+
 /// reference to a buffer for dispatch
 typedef struct hexagon_rt_arm_dsp_buf_ref_s {
   uint32_t slot; ///< dispatch time binding slot, used if fd is -1
@@ -34,6 +39,7 @@ typedef struct hexagon_rt_arm_dsp_buf_ref_s {
   uint64_t length;
   /// size of the whole RPCmem allocation, 0 if fd is -1
   uint64_t alloc_size;
+  uint32_t flags; ///< HEXAGON_RT_ARM_DSP_BUF_REF_FLAG_*
 } __attribute__((packed)) hexagon_rt_arm_dsp_buf_ref_t;
 
 /// type of command buffer entry

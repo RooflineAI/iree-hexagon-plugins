@@ -60,6 +60,7 @@ iree_status_t iree_hal_hexagon_cmd_fill_serialize_exec(
   fill->trgt.offset = normalized_target_ref.offset;
   fill->trgt.length = normalized_target_ref.length;
   fill->trgt.alloc_size = alloc_size;
+  fill->trgt.flags = 0;
 
   return iree_ok_status();
 }

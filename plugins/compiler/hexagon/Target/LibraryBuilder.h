@@ -44,10 +44,12 @@ public:
   enum class Version : uint32_t {
     // 'HX' in the upper half keeps it apart from upstream IREE versions.
     HEXAGON_1 = 0x4858'0001u,
+    // Dispatch attrs gain readOnlyBindings.
+    HEXAGON_2 = 0x4858'0002u,
 
     // Pinned to the latest version.
     // Requires that the runtime be compiled with the same version.
-    LATEST = HEXAGON_1,
+    LATEST = HEXAGON_2,
   };
 
   // hexagon_dispatch_flags_t
@@ -73,6 +75,9 @@ public:
     // Maximum number of tasks in flight on worker threads, 1 if none. Only
     // meaningful if hexagonFlags has RESOURCES_VALID.
     uint64_t threads = 1;
+    // Bit b is set when the dispatch only reads binding b; bindings past 64
+    // count as written.
+    uint64_t readOnlyBindings = 0;
   };
 
   LibraryBuilder(llvm::Module *module, Version version = Version::LATEST)

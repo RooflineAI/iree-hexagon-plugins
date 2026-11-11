@@ -6,6 +6,8 @@
 
 #include "hexagon/allocator.h"
 
+#include <limits.h>
+
 #include <iree/base/bitfield.h>
 #include <iree/base/status.h>
 #include <iree/hal/allocator.h>
@@ -150,15 +152,30 @@ static iree_status_t iree_hal_hexagon_allocator_query_memory_heaps(
   iree_hal_hexagon_allocator_t *allocator =
       iree_hal_hexagon_allocator_cast(base_allocator);
 
-  // TODO(hexagon): return heap information. This is called at least once with a
-  // capacity that may be 0 (indicating a query for the total count) and the
-  // heaps should only be populated if capacity is sufficient to store all of
-  // them.
+  // All buffers come from one heap of RPC memory, which RPCMEM_DEFAULT_FLAGS
+  // makes cached and coherent on the ARM side (see mem_alloc.c). Callers query
+  // the count with a capacity that may be too small, then the heaps.
   (void)allocator;
-  iree_status_t status =
-      iree_make_status(IREE_STATUS_UNIMPLEMENTED, "heap query not implemented");
-
-  return status;
+  const iree_host_size_t count = 1;
+  if (out_count)
+    *out_count = count;
+  if (capacity < count)
+    return iree_status_from_code(IREE_STATUS_OUT_OF_RANGE);
+  heaps[0] = (iree_hal_allocator_memory_heap_t){
+      .type = IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL |
+              IREE_HAL_MEMORY_TYPE_HOST_VISIBLE |
+              IREE_HAL_MEMORY_TYPE_HOST_COHERENT,
+      .allowed_usage = IREE_HAL_BUFFER_USAGE_TRANSFER |
+                       IREE_HAL_BUFFER_USAGE_DISPATCH |
+                       IREE_HAL_BUFFER_USAGE_MAPPING_SCOPED |
+                       IREE_HAL_BUFFER_USAGE_MAPPING_PERSISTENT |
+                       IREE_HAL_BUFFER_USAGE_MAPPING_OPTIONAL |
+                       IREE_HAL_BUFFER_USAGE_MAPPING_ACCESS_RANDOM |
+                       IREE_HAL_BUFFER_USAGE_MAPPING_ACCESS_SEQUENTIAL_WRITE,
+      .max_allocation_size = INT_MAX, // what rpcmem_alloc() takes
+      .min_alignment = IREE_HAL_HEXAGON_MEM_ALLOC_ALIGN,
+  };
+  return iree_ok_status();
 }
 
 static iree_hal_buffer_compatibility_t

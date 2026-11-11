@@ -79,14 +79,17 @@ void iree_hexagon_hmx_acc_read_f16(_Float16 *output);
 // The m_tiles x n_tiles grid of 32x32 output tiles of `lhs` (m_tiles x k_tiles
 // packed activation tiles) times `rhs` (k_tiles x n_tiles packed weight
 // tiles), each read out into `out` as iree_hexagon_hmx_acc_read_f16 does.
-// Within a grid row tiles are adjacent; the row strides count f16 elements.
-// The read-out must be set up first (iree_hexagon_hmx_acc_setup_read_f16).
+// Within a row of `lhs` or `out` tiles are adjacent; `rhs`'s lie
+// rhs_column_stride apart, as in a grid stored a column of tiles at a time.
+// Strides count f16 elements. The read-out must be set up first
+// (iree_hexagon_hmx_acc_setup_read_f16).
 void iree_hexagon_hmx_matmul_grid_f16(_Float16 *out, const _Float16 *lhs,
                                       const _Float16 *rhs, uint32_t m_tiles,
                                       uint32_t n_tiles, uint32_t k_tiles,
                                       uint32_t lhs_row_stride,
                                       uint32_t rhs_row_stride,
-                                      uint32_t out_row_stride);
+                                      uint32_t out_row_stride,
+                                      uint32_t rhs_column_stride);
 
 // As iree_hexagon_hmx_matmul_grid_f16, for the sum of `pairs` products
 // lhs[p] times rhs[p], all of one shape and strides: HMX accumulates them all
@@ -94,7 +97,8 @@ void iree_hexagon_hmx_matmul_grid_f16(_Float16 *out, const _Float16 *lhs,
 void iree_hexagon_hmx_matmul_pairs_grid_f16(
     _Float16 *out, const _Float16 *const *lhs, const _Float16 *const *rhs,
     uint32_t pairs, uint32_t m_tiles, uint32_t n_tiles, uint32_t k_tiles,
-    uint32_t lhs_row_stride, uint32_t rhs_row_stride, uint32_t out_row_stride);
+    uint32_t lhs_row_stride, uint32_t rhs_row_stride, uint32_t out_row_stride,
+    uint32_t rhs_column_stride);
 
 // As iree_hexagon_hmx_pack_f16, for a source whose columns lie `col_stride`
 // elements apart, as a weight's slice at one tap of a convolution's window.

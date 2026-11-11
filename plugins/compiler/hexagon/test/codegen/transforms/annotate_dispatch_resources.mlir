@@ -422,7 +422,7 @@ hal.executable private @runtime_resources {
     builtin.module {
       llvm.func @hexagon_runtime_hmx_setup_read_f16(!llvm.ptr)
       llvm.func @iree_hexagon_hmx_acc_setup_read_f16(!llvm.ptr)
-      llvm.func @hexagon_runtime_hmx_matmul_grid_f16_start(!llvm.ptr, !llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32) -> !llvm.ptr
+      llvm.func @hexagon_runtime_hmx_matmul_grid_f16_start(!llvm.ptr, !llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32) -> !llvm.ptr
       llvm.func @hexagon_runtime_hmx_await(!llvm.ptr)
       llvm.func @setup(%p: !llvm.ptr) {
         llvm.call @hexagon_runtime_hmx_setup_read_f16(%p) : (!llvm.ptr) -> ()
@@ -432,7 +432,7 @@ hal.executable private @runtime_resources {
         %p = llvm.mlir.zero : !llvm.ptr
         llvm.call @setup(%p) : (!llvm.ptr) -> ()
         %one = llvm.mlir.constant(1 : i32) : i32
-        %request = llvm.call @hexagon_runtime_hmx_matmul_grid_f16_start(%p, %p, %p, %one, %one, %one, %one, %one, %one) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32) -> !llvm.ptr
+        %request = llvm.call @hexagon_runtime_hmx_matmul_grid_f16_start(%p, %p, %p, %one, %one, %one, %one, %one, %one, %one) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32) -> !llvm.ptr
         llvm.call @hexagon_runtime_hmx_await(%request) : (!llvm.ptr) -> ()
         return
       }

@@ -164,4 +164,26 @@ def IREEHexagon_DispatchResourcesAttr :
   }];
 }
 
+//===----------------------------------------------------------------------===//
+// Encoding resolver.
+//===----------------------------------------------------------------------===//
+
+def IREEHexagon_EncodingResolverAttr
+    : AttrDef<IREEHexagon_Dialect, "EncodingResolver"> {
+  let mnemonic = "encoding_resolver";
+  let summary = "Packs the weights of HMX matmuls in early data tiling";
+  let description = [{
+    The encoding resolver of Hexagon targets. With
+    `--iree-opt-early-data-tiling`, B of an f16 matmul the HMX schedule takes
+    is packed into HMX's tile grid ahead of time; every other operand keeps
+    its layout. The layout interfaces are external models, in
+    CodeGen/Encoding/HexagonEncodingExternalModels.cpp.
+  }];
+  let assemblyFormat = "`<` struct(params) `>`";
+  let parameters =
+      (ins OptionalParameter<"DictionaryAttr",
+                             "Executable target configuration, "
+                             "used in a pass scope only.">:$configuration);
+}
+
 #endif // IREE_HEXAGON_CODEGEN_IR_HEXAGONATTRS

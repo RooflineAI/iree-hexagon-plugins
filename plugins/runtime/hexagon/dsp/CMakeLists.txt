@@ -10,6 +10,17 @@
 
 iree_add_all_subdirs()
 
+iree_cc_library(
+  NAME
+    slow_paths
+  HDRS
+    "slow_paths.h"
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/../..>"
+  PUBLIC
+)
+
 if(IREE_HEXAGON_MLIR_DSP_BUILD AND IREE_HEXAGON_MLIR_DSP_BUILD)
 iree_cc_library(
   NAME

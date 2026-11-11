@@ -50,6 +50,7 @@ iree_cc_library(
     iree::base
     iree::base::internal
     iree::hal
+    iree::hal::local::profile
     iree::hal::utils::file_transfer
     iree::hal::utils::files
     iree::hal::utils::queue_emulation
@@ -87,6 +88,7 @@ iree_cc_library(
     iree::base
     iree::base::internal
     iree::hal
+    iree::hal::local::profile
     iree::hal::utils::file_transfer
     iree::hal::utils::files
     iree::hal::utils::queue_emulation

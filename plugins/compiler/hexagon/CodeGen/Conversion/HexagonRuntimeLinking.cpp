@@ -21,6 +21,7 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     llvm::StringSet<> set;
     set.insert(mlir::hexagon::getDMAStartFnName());
     set.insert(mlir::hexagon::getDMA2DStartFnName());
+    set.insert("hexagon_runtime_dma2d_start_counted");
     set.insert(mlir::hexagon::getDMAWaitFnName());
     for (bool isCroutonType : {false, true}) {
       set.insert(mlir::hexagonmem::getAllocFnName(isCroutonType));
@@ -44,6 +45,8 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert(kCoroFreeFnName);
     set.insert("hexagon_runtime_profiler_zone_begin");
     set.insert("hexagon_runtime_profiler_zone_end");
+    set.insert("hexagon_runtime_zone_begin");
+    set.insert("hexagon_runtime_zone_end");
     set.insert("iree_hexagon_hmx_pack_f16");
     set.insert("iree_hexagon_hmx_pack_transposed_f16");
     set.insert("iree_hexagon_hmx_unpack_acc_f16_to_f32");

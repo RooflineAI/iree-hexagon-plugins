@@ -15,6 +15,7 @@ from elftools.elf.sections import SymbolTableSection
 SYMBOLS = [
     "hexagon_runtime_dma_start",
     "hexagon_runtime_dma2d_start",
+    "hexagon_runtime_dma2d_start_counted",
     "hexagon_runtime_dma_wait",
     "hexagon_runtime_alloc_1d_dsp",
     "hexagon_runtime_free_1d_dsp",
@@ -23,6 +24,8 @@ SYMBOLS = [
     "hexagon_runtime_memref_copy",
     "hexagon_runtime_profiler_zone_begin",
     "hexagon_runtime_profiler_zone_end",
+    "hexagon_runtime_zone_begin",
+    "hexagon_runtime_zone_end",
     "hexagon_runtime_coro_alloc",
     "hexagon_runtime_coro_free",
     "hexagon_runtime_thread_group_create",

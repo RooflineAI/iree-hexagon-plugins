@@ -8,19 +8,231 @@
 
 #include "iree/base/status.h"
 
-#if !defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "hexagon/arm_dsp/profiler.h"
+#include "hexagon/command_buffer.h"
+#include "hexagon/serialize/command_buffer_types.h"
+
+#include "rpcmem.h"
 
 iree_status_t iree_hal_hexagon_alloc_and_init_profiler_data(
     iree_hal_command_buffer_t *command_buffer,
     const iree_hal_hexagon_device_options_t *device_options,
+    uint32_t counter_count,
+    const char (*counter_names)[HEXAGON_PROFILER_COUNTER_NAME_SIZE],
     uint8_t **profiler_data, iree_host_size_t *profiler_data_size) {
-  (void)command_buffer;
-  (void)device_options;
-  (void)profiler_data;
-  (void)profiler_data_size;
-  return iree_make_status(IREE_STATUS_UNAVAILABLE,
-                          "profiler is not enabled in this build");
+  iree_hal_hexagon_command_buffer_t *hexagon_command_buffer =
+      (iree_hal_hexagon_command_buffer_t *)command_buffer;
+
+  // A zone row per command, indexed by command index.
+  uint32_t row_count = 0;
+  if (counter_count) {
+    const iree_hal_profile_command_operation_record_t *operations = NULL;
+    iree_host_size_t operation_count = 0;
+    iree_hal_hexagon_command_buffer_profile_operations(
+        command_buffer, &operations, &operation_count);
+    row_count = (uint32_t)operation_count;
+  }
+  const iree_host_size_t rows_offset =
+      iree_host_align(sizeof(hexagon_rt_prof_header_t) +
+                          hexagon_command_buffer->profiler_record_capacity *
+                              sizeof(hexagon_rt_prof_record_t),
+                      sizeof(uint64_t));
+  *profiler_data_size = rows_offset + (iree_host_size_t)row_count *
+                                          counter_count * sizeof(uint64_t);
+  if (*profiler_data_size >
+      INT_MAX /* max size supported by rpcmem_alloc() */) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "profiler data structure too big");
+  }
+
+  *profiler_data = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS,
+                                *profiler_data_size);
+  if (!*profiler_data) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "out of RPC memory");
+  }
+
+  // Initialize shared buffer.
+  memset(*profiler_data, 0, *profiler_data_size);
+  hexagon_rt_prof_header_t *header = (hexagon_rt_prof_header_t *)*profiler_data;
+
+  header->num_records = hexagon_command_buffer->profiler_record_capacity;
+  header->counter_count = counter_count;
+  header->counter_row_count = row_count;
+  header->counter_rows_offset = (uint32_t)rows_offset;
+  if (counter_count) {
+    memcpy(header->counter_names, counter_names,
+           counter_count * sizeof(*counter_names));
+  }
+#if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
+  uint32_t count = device_options ? device_options->pmu_event_ids_count : 0;
+  for (uint32_t i = 0; i < HEXAGON_PMU_COUNTERS; ++i) {
+    header->pmu_event_ids.ids[i] =
+        i < count ? device_options->pmu_event_ids[i] : default_ids.ids[i];
+  }
+  header->start_cmd_buffer_exec_cpu_time = iree_tracing_time();
+#endif
+
+  return iree_ok_status();
 }
+
+// Writes two clock samples for one execution: the DSP's span (in timer ticks)
+// placed in the middle of the host's call, |start_host_time_ns| to
+// |end_host_time_ns|, as the Tracy export does. Their host CPU timestamps are
+// IREE host times, so device times derived from them compare with host spans.
+static iree_status_t iree_hal_hexagon_record_clock_samples(
+    iree_hal_local_profile_recorder_t *recorder,
+    iree_hal_local_profile_queue_scope_t scope, uint64_t submission_id,
+    const hexagon_rt_prof_record_t *execution, iree_time_t start_host_time_ns,
+    iree_time_t end_host_time_ns) {
+  if (execution->zone_type != DSP_EXECUTION || !execution->record_completed) {
+    return iree_make_status(IREE_STATUS_DATA_LOSS,
+                            "the DSP's first profiler record isn't its "
+                            "execution");
+  }
+  const uint64_t ticks = execution->stop_timer_ticks_timestamp -
+                         execution->start_timer_ticks_timestamp;
+  // The timer runs a little faster than nominal (19.23 MHz by a clock fit),
+  // so a long execution can come out longer than its call: fit it in.
+  const iree_time_t dsp_ns =
+      iree_min((iree_time_t)((double)ticks * 1000.0 / tick_timer_freq_MHz),
+               end_host_time_ns - start_host_time_ns);
+  const iree_time_t slack = end_host_time_ns - start_host_time_ns - dsp_ns;
+  iree_hal_profile_clock_correlation_record_t samples[2];
+  for (int i = 0; i < 2; ++i) {
+    samples[i] = iree_hal_profile_clock_correlation_record_default();
+    samples[i].flags =
+        IREE_HAL_PROFILE_CLOCK_CORRELATION_FLAG_DEVICE_TICK |
+        IREE_HAL_PROFILE_CLOCK_CORRELATION_FLAG_HOST_CPU_TIMESTAMP |
+        IREE_HAL_PROFILE_CLOCK_CORRELATION_FLAG_HOST_TIME_BRACKET;
+    samples[i].physical_device_ordinal = scope.physical_device_ordinal;
+    samples[i].sample_id = 2 * submission_id - 1 + i;
+    samples[i].host_time_begin_ns = start_host_time_ns;
+    samples[i].host_time_end_ns = end_host_time_ns;
+  }
+  samples[0].device_tick = execution->start_timer_ticks_timestamp;
+  samples[0].host_cpu_timestamp_ns = start_host_time_ns + slack / 2;
+  samples[1].device_tick = execution->stop_timer_ticks_timestamp;
+  samples[1].host_cpu_timestamp_ns = start_host_time_ns + slack / 2 + dsp_ns;
+  return iree_hal_local_profile_recorder_write_clock_correlations(
+      recorder, IREE_ARRAYSIZE(samples), samples);
+}
+
+iree_status_t iree_hal_hexagon_record_profiler_data(
+    iree_hal_local_profile_recorder_t *recorder,
+    iree_hal_local_profile_queue_scope_t scope, uint64_t submission_id,
+    iree_hal_command_buffer_t *command_buffer, const uint8_t *profiler_data,
+    iree_time_t start_host_time_ns, iree_time_t end_host_time_ns) {
+  const hexagon_rt_prof_header_t *header =
+      (const hexagon_rt_prof_header_t *)profiler_data;
+  if (header->dropped_records > 0) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "the DSP dropped %u profiler records; raise the device's "
+        "profiler_extra_records_per_dispatch",
+        (unsigned int)header->dropped_records);
+  }
+  const hexagon_rt_prof_record_t *records =
+      (const hexagon_rt_prof_record_t *)(profiler_data + sizeof(*header));
+  const uint32_t count = header->started_records < header->num_records
+                             ? header->started_records
+                             : header->num_records;
+  if (count == 0) {
+    return iree_make_status(IREE_STATUS_DATA_LOSS,
+                            "the DSP filled no profiler records");
+  }
+  IREE_RETURN_IF_ERROR(iree_hal_hexagon_record_clock_samples(
+      recorder, scope, submission_id, &records[0], start_host_time_ns,
+      end_host_time_ns));
+  const iree_hal_profile_command_operation_record_t *operations = NULL;
+  iree_host_size_t operation_count = 0;
+  iree_hal_hexagon_command_buffer_profile_operations(
+      command_buffer, &operations, &operation_count);
+
+  // Dispatches may run concurrently on the DSP, so its KERNEL records come in
+  // the order the dispatches started, each naming its command. The events go
+  // out in command order; the search starts after the last record found.
+  const uint64_t *counter_rows =
+      (const uint64_t *)(profiler_data + header->counter_rows_offset);
+  uint32_t kernel_count = 0;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (records[i].zone_type == KERNEL) {
+      ++kernel_count;
+    }
+  }
+  uint32_t dispatch_count = 0;
+  uint32_t hint = 0;
+  for (iree_host_size_t op = 0; op < operation_count; ++op) {
+    const iree_hal_profile_command_operation_record_t *dispatch =
+        &operations[op];
+    if (dispatch->type != IREE_HAL_PROFILE_COMMAND_OPERATION_TYPE_DISPATCH) {
+      continue;
+    }
+    ++dispatch_count;
+    const hexagon_rt_prof_record_t *record = NULL;
+    for (uint32_t n = 0; n < count && !record; ++n) {
+      const hexagon_rt_prof_record_t *candidate = &records[(hint + n) % count];
+      if (candidate->zone_type == KERNEL &&
+          candidate->command_index == dispatch->command_index) {
+        record = candidate;
+        hint = (hint + n + 1) % count;
+      }
+    }
+    if (!record || !record->record_completed) {
+      return iree_make_status(IREE_STATUS_DATA_LOSS,
+                              "the DSP has no complete kernel record of "
+                              "command %u",
+                              dispatch->command_index);
+    }
+    iree_hal_local_profile_dispatch_event_info_t event =
+        iree_hal_local_profile_dispatch_event_info_default();
+    event.scope = scope;
+    event.submission_id = submission_id;
+    event.command_buffer_id = dispatch->command_buffer_id;
+    event.executable_id = dispatch->executable_id;
+    event.command_index = dispatch->command_index;
+    event.function_ordinal = dispatch->function_ordinal;
+    memcpy(event.workgroup_count, dispatch->workgroup_count,
+           sizeof(event.workgroup_count));
+    memcpy(event.workgroup_size, dispatch->workgroup_size,
+           sizeof(event.workgroup_size));
+    event.start_tick = record->start_timer_ticks_timestamp;
+    event.end_tick = record->stop_timer_ticks_timestamp;
+    uint64_t event_id = 0;
+    IREE_RETURN_IF_ERROR(iree_hal_local_profile_recorder_append_dispatch_event(
+        recorder, &event, &event_id));
+    if (header->counter_count) {
+      iree_hal_local_profile_counter_sample_info_t sample =
+          iree_hal_local_profile_counter_sample_info_default();
+      sample.scope = scope;
+      sample.dispatch_event_id = event_id;
+      sample.submission_id = submission_id;
+      sample.command_buffer_id = dispatch->command_buffer_id;
+      sample.executable_id = dispatch->executable_id;
+      sample.command_index = dispatch->command_index;
+      sample.function_ordinal = dispatch->function_ordinal;
+      sample.values =
+          counter_rows + dispatch->command_index * header->counter_count;
+      IREE_RETURN_IF_ERROR(
+          iree_hal_local_profile_recorder_append_counter_sample(recorder,
+                                                                &sample));
+    }
+  }
+  if (kernel_count != dispatch_count) {
+    return iree_make_status(IREE_STATUS_DATA_LOSS,
+                            "the DSP timed %u kernels for %u dispatches",
+                            kernel_count, dispatch_count);
+  }
+  return iree_ok_status();
+}
+
+#if !defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
 
 iree_status_t iree_hal_hexagon_export_profiler_data(
     iree_allocator_t host_allocator, uint8_t *profiler_data,
@@ -35,17 +247,7 @@ iree_status_t iree_hal_hexagon_export_profiler_data(
 
 #else // IREE_HAL_HEXAGON_ENABLE_PROFILER
 
-#include <limits.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "hexagon/arm_dsp/profiler.h"
-#include "hexagon/serialize/command_buffer_types.h"
 #include "iree/base/tracing.h"
-
-#include "rpcmem.h"
 
 // This is done to avoid weird dependencies between the files declaring these
 _Static_assert(IREE_HAL_HEXAGON_PMU_COUNTERS == HEXAGON_PMU_COUNTERS,
@@ -357,44 +559,6 @@ iree_hal_hexagon_rebase_prof_timestamps(hexagon_rt_prof_header_t *header,
     fprintf(stderr, "WARNING: Ignoring %u incomplete profiler records.\n",
             (unsigned int)incomplete);
   }
-
-  return iree_ok_status();
-}
-
-iree_status_t iree_hal_hexagon_alloc_and_init_profiler_data(
-    iree_hal_command_buffer_t *command_buffer,
-    const iree_hal_hexagon_device_options_t *device_options,
-    uint8_t **profiler_data, iree_host_size_t *profiler_data_size) {
-  iree_hal_hexagon_command_buffer_t *hexagon_command_buffer =
-      (iree_hal_hexagon_command_buffer_t *)command_buffer;
-
-  *profiler_data_size = sizeof(hexagon_rt_prof_header_t) +
-                        hexagon_command_buffer->profiler_record_capacity *
-                            sizeof(hexagon_rt_prof_record_t);
-  if (*profiler_data_size >
-      INT_MAX /* max size supported by rpcmem_alloc() */) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "profiler data structure too big");
-  }
-
-  *profiler_data = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS,
-                                *profiler_data_size);
-  if (!*profiler_data) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "out of RPC memory");
-  }
-
-  // Initialize shared buffer.
-  memset(*profiler_data, 0, *profiler_data_size);
-  hexagon_rt_prof_header_t *header = (hexagon_rt_prof_header_t *)*profiler_data;
-
-  header->num_records = hexagon_command_buffer->profiler_record_capacity;
-  uint32_t count = device_options ? device_options->pmu_event_ids_count : 0;
-  for (uint32_t i = 0; i < HEXAGON_PMU_COUNTERS; ++i) {
-    header->pmu_event_ids.ids[i] =
-        i < count ? device_options->pmu_event_ids[i] : default_ids.ids[i];
-  }
-  header->start_cmd_buffer_exec_cpu_time = iree_tracing_time();
 
   return iree_ok_status();
 }

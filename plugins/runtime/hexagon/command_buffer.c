@@ -23,6 +23,7 @@
 #include "iree/base/config.h"
 #include "iree/base/status.h"
 #include "iree/hal/api.h"
+#include "iree/hal/local/profile.h"
 #include "iree/hal/utils/resource_set.h"
 #include "rpcmem.h"
 
@@ -88,7 +89,7 @@ iree_status_t iree_hal_hexagon_command_buffer_create(
     iree_hal_queue_affinity_t queue_affinity, iree_host_size_t binding_capacity,
     iree_allocator_t host_allocator, rpc_session_handle_t rpc_session_handle,
     iree_arena_block_pool_t *block_pool,
-    uint32_t profiler_extra_records_per_dispatch,
+    uint32_t profiler_extra_records_per_dispatch, bool keep_profile_records,
     iree_hal_command_buffer_t **out_command_buffer) {
   IREE_ASSERT_ARGUMENT(out_command_buffer);
   IREE_TRACE_ZONE_BEGIN(z0);
@@ -114,6 +115,7 @@ iree_status_t iree_hal_hexagon_command_buffer_create(
   command_buffer->profiler_record_capacity = 3;
   command_buffer->profiler_extra_records_per_dispatch =
       profiler_extra_records_per_dispatch;
+  command_buffer->profile.keep = keep_profile_records;
 
   // TODO(hexagon): allocate any additional resources for managing command
   // buffer state. Some implementations may have their own command
@@ -153,6 +155,12 @@ static void iree_hal_hexagon_command_buffer_destroy(
     iree_hal_resource_set_free(command_buffer->resource_set);
     command_buffer->resource_set = NULL;
   }
+  for (iree_host_size_t i = 0; i < command_buffer->profile.executable_count;
+       ++i) {
+    iree_hal_executable_release(command_buffer->profile.executables[i]);
+  }
+  iree_allocator_free(host_allocator, command_buffer->profile.executables);
+  iree_allocator_free(host_allocator, command_buffer->profile.operations);
 
   iree_allocator_free(host_allocator, command_buffer);
 
@@ -292,6 +300,111 @@ static void iree_hal_hexagon_command_buffer_append(
   command_buffer->last_entry = entry;
 }
 
+// Makes room for the profile record of one more command. Called before a
+// command has side effects, so that adding its record can't fail.
+static iree_status_t iree_hal_hexagon_command_buffer_profile_reserve(
+    iree_hal_hexagon_command_buffer_t *command_buffer) {
+  if (!command_buffer->profile.keep ||
+      command_buffer->profile.operation_count <
+          command_buffer->profile.operation_capacity) {
+    return iree_ok_status();
+  }
+  return iree_allocator_grow_array(
+      command_buffer->host_allocator, 16,
+      sizeof(*command_buffer->profile.operations),
+      &command_buffer->profile.operation_capacity,
+      (void **)&command_buffer->profile.operations);
+}
+
+// Adds the profile record of the next command, in reserved room; NULL when
+// the command buffer keeps none.
+static iree_hal_profile_command_operation_record_t *
+iree_hal_hexagon_command_buffer_profile_append(
+    iree_hal_hexagon_command_buffer_t *command_buffer,
+    iree_hal_profile_command_operation_type_t type) {
+  if (!command_buffer->profile.keep) {
+    return NULL;
+  }
+  iree_hal_profile_command_operation_record_t *record =
+      &command_buffer->profile
+           .operations[command_buffer->profile.operation_count];
+  *record = iree_hal_profile_command_operation_record_default();
+  record->type = type;
+  record->command_index = (uint32_t)command_buffer->profile.operation_count++;
+  record->command_buffer_id =
+      iree_hal_command_buffer_profile_id(&command_buffer->base);
+  return record;
+}
+
+// Retains |executable| for profiles, once.
+static iree_status_t iree_hal_hexagon_command_buffer_profile_executable(
+    iree_hal_hexagon_command_buffer_t *command_buffer,
+    iree_hal_executable_t *executable) {
+  if (!command_buffer->profile.keep) {
+    return iree_ok_status();
+  }
+  for (iree_host_size_t i = 0; i < command_buffer->profile.executable_count;
+       ++i) {
+    if (command_buffer->profile.executables[i] == executable) {
+      return iree_ok_status();
+    }
+  }
+  if (command_buffer->profile.executable_count ==
+      command_buffer->profile.executable_capacity) {
+    IREE_RETURN_IF_ERROR(iree_allocator_grow_array(
+        command_buffer->host_allocator, 4,
+        sizeof(*command_buffer->profile.executables),
+        &command_buffer->profile.executable_capacity,
+        (void **)&command_buffer->profile.executables));
+  }
+  iree_hal_executable_retain(executable);
+  command_buffer->profile
+      .executables[command_buffer->profile.executable_count++] = executable;
+  return iree_ok_status();
+}
+
+iree_status_t iree_hal_hexagon_command_buffer_record_profile_metadata(
+    iree_hal_command_buffer_t *base_command_buffer,
+    iree_hal_local_profile_recorder_t *recorder,
+    uint32_t physical_device_ordinal) {
+  iree_hal_hexagon_command_buffer_t *command_buffer =
+      iree_hal_hexagon_command_buffer_cast(base_command_buffer);
+  if (!command_buffer->profile.keep) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "a one-shot command buffer recorded before the "
+                            "profiling session can't be profiled");
+  }
+  for (iree_host_size_t i = 0; i < command_buffer->profile.executable_count;
+       ++i) {
+    iree_hal_executable_t *executable = command_buffer->profile.executables[i];
+    IREE_RETURN_IF_ERROR(
+        iree_hal_local_profile_recorder_record_executable_with_id(
+            recorder, executable,
+            iree_hal_hexagon_executable_profile_id(executable)));
+  }
+  iree_hal_profile_command_buffer_record_t record =
+      iree_hal_profile_command_buffer_record_default();
+  record.command_buffer_id =
+      iree_hal_command_buffer_profile_id(base_command_buffer);
+  record.mode = base_command_buffer->mode;
+  record.command_categories = base_command_buffer->allowed_categories;
+  record.queue_affinity = base_command_buffer->queue_affinity;
+  record.physical_device_ordinal = physical_device_ordinal;
+  return iree_hal_local_profile_recorder_record_command_buffer(
+      recorder, &record, command_buffer->profile.operation_count,
+      command_buffer->profile.operations);
+}
+
+void iree_hal_hexagon_command_buffer_profile_operations(
+    iree_hal_command_buffer_t *base_command_buffer,
+    const iree_hal_profile_command_operation_record_t **out_operations,
+    iree_host_size_t *out_count) {
+  iree_hal_hexagon_command_buffer_t *command_buffer =
+      iree_hal_hexagon_command_buffer_cast(base_command_buffer);
+  *out_operations = command_buffer->profile.operations;
+  *out_count = command_buffer->profile.operation_count;
+}
+
 static iree_status_t iree_hal_hexagon_command_buffer_execution_barrier(
     iree_hal_command_buffer_t *base_command_buffer,
     iree_hal_execution_stage_t source_stage_mask,
@@ -314,6 +427,9 @@ static iree_status_t iree_hal_hexagon_command_buffer_execution_barrier(
                             "Hexagon execution barriers do not support "
                             "barriers on specific buffers");
   }
+
+  IREE_RETURN_IF_ERROR(
+      iree_hal_hexagon_command_buffer_profile_reserve(command_buffer));
 
   // get size of serialized barrier command
   iree_host_size_t cmd_size = 0;
@@ -340,6 +456,12 @@ static iree_status_t iree_hal_hexagon_command_buffer_execution_barrier(
   // append barrier command to command buffer
   iree_hal_hexagon_command_buffer_append(command_buffer, cmd_barrier_entry);
   command_buffer->profiler_record_capacity++;
+  iree_hal_profile_command_operation_record_t *record =
+      iree_hal_hexagon_command_buffer_profile_append(
+          command_buffer, IREE_HAL_PROFILE_COMMAND_OPERATION_TYPE_BARRIER);
+  if (record) {
+    record->flags |= IREE_HAL_PROFILE_COMMAND_OPERATION_FLAG_EXECUTION_BARRIER;
+  }
 
   return iree_ok_status();
 }
@@ -450,6 +572,9 @@ static iree_status_t iree_hal_hexagon_command_buffer_fill_buffer(
   // allocated Hexagon buffer ref)
   IREE_RETURN_IF_ERROR(iree_hal_buffer_ref_normalize(&target_ref));
 
+  IREE_RETURN_IF_ERROR(
+      iree_hal_hexagon_command_buffer_profile_reserve(command_buffer));
+
   // get size of serialized fill command
   iree_host_size_t cmd_size = 0;
   IREE_RETURN_IF_ERROR(iree_hal_hexagon_cmd_fill_serialize_prep(&cmd_size));
@@ -484,6 +609,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_fill_buffer(
   // append fill command to command buffer
   iree_hal_hexagon_command_buffer_append(command_buffer, cmd_fill_entry);
   command_buffer->profiler_record_capacity++;
+  iree_hal_hexagon_command_buffer_profile_append(
+      command_buffer, IREE_HAL_PROFILE_COMMAND_OPERATION_TYPE_FILL);
 
   return iree_ok_status();
 }
@@ -524,6 +651,9 @@ static iree_status_t iree_hal_hexagon_command_buffer_copy_buffer(
   IREE_RETURN_IF_ERROR(iree_hal_buffer_ref_normalize(&source_ref));
   IREE_RETURN_IF_ERROR(iree_hal_buffer_ref_normalize(&target_ref));
 
+  IREE_RETURN_IF_ERROR(
+      iree_hal_hexagon_command_buffer_profile_reserve(command_buffer));
+
   // get size of serialized copy command
   iree_host_size_t cmd_size = 0;
   IREE_RETURN_IF_ERROR(iree_hal_hexagon_cmd_copy_serialize_prep(&cmd_size));
@@ -560,6 +690,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_copy_buffer(
   // append copy command to command buffer
   iree_hal_hexagon_command_buffer_append(command_buffer, cmd_copy_entry);
   command_buffer->profiler_record_capacity++;
+  iree_hal_hexagon_command_buffer_profile_append(
+      command_buffer, IREE_HAL_PROFILE_COMMAND_OPERATION_TYPE_COPY);
 
   return iree_ok_status();
 }
@@ -629,6 +761,11 @@ static iree_status_t iree_hal_hexagon_command_buffer_dispatch(
   // the references passed to us here are const. So we have to normalize on the
   // fly where we use each reference.
 
+  IREE_RETURN_IF_ERROR(
+      iree_hal_hexagon_command_buffer_profile_reserve(command_buffer));
+  IREE_RETURN_IF_ERROR(iree_hal_hexagon_command_buffer_profile_executable(
+      command_buffer, executable));
+
   // get size of serialized dispatch command
   iree_host_size_t cmd_size = 0;
   IREE_RETURN_IF_ERROR(iree_hal_hexagon_cmd_dispatch_serialize_prep(
@@ -648,6 +785,9 @@ static iree_status_t iree_hal_hexagon_command_buffer_dispatch(
   // Immutable buffers need no cache maintenance on the DSP where the dispatch
   // only reads them; the commands that write them (initializers, copies) keep
   // it.
+  // shortcut: a host write through a mapping would need a DSP invalidate;
+  // constants and parameters arrive by queue copies (import_buffer is
+  // unimplemented), so revisit when import_buffer or host writes land.
   uint64_t immutable_bindings = 0;
   for (iree_host_size_t idx = 0; idx < bindings.count && idx < 64; ++idx) {
     iree_hal_buffer_t *buffer = bindings.values[idx].buffer;
@@ -657,13 +797,15 @@ static iree_status_t iree_hal_hexagon_command_buffer_dispatch(
     }
   }
 
-  // serialize dispatch command
-  // The function token is the DSP function handle returned by the executable's
-  // lookup_function_by_name.
-  iree_status_t status_serialize = iree_hal_hexagon_cmd_dispatch_serialize_exec(
-      (rpc_function_handle_t)function.value, &config, &constants, &bindings,
-      immutable_bindings, iree_hal_hexagon_buffer_get_fd_for_dsp, cmd_data,
-      cmd_size);
+  // serialize dispatch command, which calls the function by its DSP handle
+  rpc_function_handle_t function_handle = 0;
+  iree_status_t status_serialize = iree_hal_hexagon_executable_function_handle(
+      executable, function, &function_handle);
+  if (iree_status_is_ok(status_serialize)) {
+    status_serialize = iree_hal_hexagon_cmd_dispatch_serialize_exec(
+        function_handle, &config, &constants, &bindings, immutable_bindings,
+        iree_hal_hexagon_buffer_get_fd_for_dsp, cmd_data, cmd_size);
+  }
   if (!iree_status_is_ok(status_serialize)) {
     iree_allocator_free(command_buffer->host_allocator, cmd_dispatch_entry);
     return status_serialize;
@@ -680,9 +822,22 @@ static iree_status_t iree_hal_hexagon_command_buffer_dispatch(
 
   // append dispatch command to command buffer
   iree_hal_hexagon_command_buffer_append(command_buffer, cmd_dispatch_entry);
-  // One for the dispatch, one for the kernel, one for mapping its buffers
+  // One for the dispatch, one for the kernel
   command_buffer->profiler_record_capacity +=
-      3 + command_buffer->profiler_extra_records_per_dispatch;
+      2 + command_buffer->profiler_extra_records_per_dispatch;
+  iree_hal_profile_command_operation_record_t *record =
+      iree_hal_hexagon_command_buffer_profile_append(
+          command_buffer, IREE_HAL_PROFILE_COMMAND_OPERATION_TYPE_DISPATCH);
+  if (record) {
+    record->executable_id = iree_hal_hexagon_executable_profile_id(executable);
+    record->function_ordinal = iree_hal_executable_function_index(function);
+    record->binding_count = (uint32_t)bindings.count;
+    for (int i = 0; i < 3; ++i) {
+      record->workgroup_count[i] = config.workgroup_count[i];
+      record->workgroup_size[i] =
+          config.workgroup_size[i] ? config.workgroup_size[i] : 1;
+    }
+  }
 
   return iree_ok_status();
 }

@@ -561,6 +561,8 @@ typedef struct hexa_cmd_buf_task_s {
   const hexagon_executable_environment_t *environment;
   /// dispatch name for profiling and diagnostics, may be NULL
   const char *func_name;
+  /// index of the dispatch's command in the command buffer, for profiling
+  uint32_t command_index;
   /// allocation holding the arrays the dispatch state points to (constants,
   /// binding pointers and lengths): the slot's dispatches share it, grown to
   /// the largest, and it is freed with the slots. An allocation per dispatch
@@ -764,6 +766,12 @@ hexa_cmd_buf_run_dispatch(hexa_cmd_buf_task_t *task) {
 
   hexagon_rt_prof_record_t *prof_dispatch_record = profiler_measurement_start(
       task->dispatch_state.prof_context, KERNEL, task->func_name);
+  if (prof_dispatch_record) {
+    prof_dispatch_record->command_index = task->command_index;
+  }
+  hexagon_rt_prof_zones_t zones;
+  profiler_zones_begin(task->dispatch_state.prof_context, task->command_index,
+                       &zones);
 
   // for now, run all workgroups sequentially
   for (uint16_t wg_id_z = 0; wg_id_z < dispatch_state->workgroup_count_z;
@@ -797,6 +805,7 @@ hexa_cmd_buf_run_dispatch(hexa_cmd_buf_task_t *task) {
                "workgroup (%u, %u, %u)",
                task->func_name ? task->func_name : "(unnamed)", ret,
                (unsigned)wg_id_x, (unsigned)wg_id_y, (unsigned)wg_id_z);
+          profiler_zones_end();
           profiler_measurement_finish_and_record(prof_dispatch_record);
           return HEXA_CMD_BUF_TASK_FAILED;
         }
@@ -804,6 +813,7 @@ hexa_cmd_buf_run_dispatch(hexa_cmd_buf_task_t *task) {
     }
   }
 
+  profiler_zones_end();
   profiler_measurement_finish_and_record(prof_dispatch_record);
   return HEXA_CMD_BUF_TASK_SUCCEEDED;
 }
@@ -887,6 +897,8 @@ static void hexa_cmd_buf_sched_drain(hexa_cmd_buf_sched_t *sched) {
  * @param[in,out] cmd_buf_size pointer to size of serialized command buffer
  *                data, updated by amount of processed data
  * @param[in] bufs the execution's binding table and mappings
+ * @param[in] command_index index of the dispatch's command in the command
+ *                          buffer
  * @param[in] prof_context profiler context, NULL when tracing is
  * disabled
  * @retval AEE_SUCCESS for success
@@ -895,6 +907,7 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
                                       const uint8_t **cmd_buf_data,
                                       int *cmd_buf_size,
                                       const hexa_cmd_buf_bufs_t *bufs,
+                                      uint32_t command_index,
                                       hexagon_rt_prof_context_t *prof_context) {
   // measures preparation and waiting for resources, until the dispatch runs on
   // the master or is submitted to a worker; the execution itself is measured
@@ -927,6 +940,7 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
     profiler_measurement_finish_and_record(prof_record);
     return err;
   }
+  task->command_index = command_index;
   const char *name = task->func_name ? task->func_name : "(unnamed)";
 
   // A dispatch that does not even fit into the empty pool can never run.
@@ -1114,7 +1128,7 @@ static int hexa_cmd_buf_walk_cmds(hexa_cmd_buf_sched_t *sched,
     case HEXAGON_RT_ARM_DSP_CMD_DISPATCH: {
       // profiled by a SCHEDULE zone inside
       int err = hexa_cmd_buf_exec_dispatch(sched, &cmd_buf_data, &cmd_buf_size,
-                                           bufs, prof_context);
+                                           bufs, idx_entry, prof_context);
       if (err != AEE_SUCCESS) {
         return err;
       }
@@ -1259,8 +1273,9 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
  * @retval AEE_SUCCESS for success
  *
  * Cache maintenance is done once for the whole command buffer: all buffers
- * (binding table entries and direct buffer references) are invalidated before
- * the first command and flushed after the last one. The commands in between
+ * (binding table entries and direct buffer references) but read-only
+ * constants are invalidated before the first command and flushed after the
+ * last one. The commands in between
  * all run on the DSP and thus share the same view of the caches.
  *
  * Each file descriptor is acquired from the session's residency cache once for
@@ -1407,21 +1422,36 @@ int hexagon_dsp_command_buffer_execute_profiler(remote_handle64 rpc_handle,
     return AEE_EBADPARM;
   }
 
+  const uint64_t log_size = (uint64_t)performance_log_size;
   READ_SERIALIZED_MUT(performance_log_data, performance_log_size,
                       hexagon_rt_prof_header_t, profiler_header)
 
-  if (performance_log_size <
-      profiler_header->num_records * sizeof(hexagon_rt_prof_record_t)) {
+  const uint64_t records_end =
+      sizeof(hexagon_rt_prof_header_t) +
+      (uint64_t)profiler_header->num_records * sizeof(hexagon_rt_prof_record_t);
+  if (log_size < records_end) {
+    return AEE_EINCOMPLETEITEM;
+  }
+  // The zone rows: 8-aligned uint64_t after the records.
+  if (profiler_header->counter_count &&
+      (profiler_header->counter_count > HEXAGON_PROFILER_MAX_COUNTERS ||
+       profiler_header->counter_rows_offset < records_end ||
+       profiler_header->counter_rows_offset % sizeof(uint64_t) ||
+       log_size < profiler_header->counter_rows_offset +
+                      (uint64_t)profiler_header->counter_row_count *
+                          profiler_header->counter_count * sizeof(uint64_t))) {
     return AEE_EINCOMPLETEITEM;
   }
   hexagon_rt_prof_record_t *profiler_records =
       (hexagon_rt_prof_record_t *)performance_log_data;
 
+#if defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
   // Setting the PMU unit, note that this assumes only one command buffer is
   // being executed at once!
   qurt_pmu_enable(0); // Reset PMU registers
   hexagon_pmu_configure(&profiler_header->pmu_event_ids);
   qurt_pmu_enable(1);
+#endif
 
   hexagon_rt_prof_context_t prof_context;
   profiler_context_init(profiler_header, profiler_records, &prof_context);

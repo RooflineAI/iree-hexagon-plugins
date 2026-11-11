@@ -15,11 +15,18 @@
 #include "hexagon/utils.h"
 #include "hexagon_dsp.h"
 #include "iree/base/api.h"
+#include "iree/base/internal/atomics.h"
 #include "iree/hal/api.h"
 
 //===----------------------------------------------------------------------===//
 // iree_hal_hexagon_executable_t
 //===----------------------------------------------------------------------===//
+
+// An exported function of a loaded executable.
+typedef struct iree_hal_hexagon_function_t {
+  char *name;
+  rpc_function_handle_t handle;
+} iree_hal_hexagon_function_t;
 
 typedef struct iree_hal_hexagon_executable_t {
   iree_hal_resource_t resource;
@@ -27,7 +34,17 @@ typedef struct iree_hal_hexagon_executable_t {
   rpc_session_handle_t rpc_session_handle; // not owned, owner: device
   char *so_file_path;
   rpc_executable_handle_t rpc_executable_handle;
+  // The functions the DSP exports, in export order: a function's token is its
+  // index here.
+  iree_hal_hexagon_function_t *functions;
+  iree_host_size_t function_count;
+  iree_host_size_t function_capacity;
+  // Process-local nonzero id naming this executable in profiles.
+  uint64_t profile_id;
 } iree_hal_hexagon_executable_t;
+
+static iree_atomic_int64_t iree_hal_hexagon_executable_next_profile_id =
+    IREE_ATOMIC_VAR_INIT(1);
 
 static const iree_hal_executable_vtable_t iree_hal_hexagon_executable_vtable;
 
@@ -91,6 +108,37 @@ static iree_status_t iree_hal_hexagon_executable_set_up(
         dsp_err, "could not load .so file on DSP");
   }
 
+  // List the exported functions once, so lookups and reflection don't call
+  // the DSP.
+  char name[1024];
+  for (int index = 0;; ++index) {
+    rpc_function_handle_t handle = 0;
+    dsp_err = hexagon_dsp_executable_get_function(
+        executable->rpc_session_handle, executable->rpc_executable_handle,
+        index, name, sizeof(name), &handle);
+    if (dsp_err != AEE_SUCCESS) {
+      return IREE_HAL_HEXAGON_MAKE_STATUS_FROM_DSP_ERR(
+          dsp_err, "could not list the functions of the DSP executable");
+    }
+    // No handle: past the last export.
+    if (!handle) {
+      break;
+    }
+    if (executable->function_count == executable->function_capacity) {
+      IREE_RETURN_IF_ERROR(iree_allocator_grow_array(
+          executable->host_allocator, 16, sizeof(*executable->functions),
+          &executable->function_capacity, (void **)&executable->functions));
+    }
+    iree_hal_hexagon_function_t *function =
+        &executable->functions[executable->function_count];
+    iree_host_size_t length = strlen(name);
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+        executable->host_allocator, length + 1, (void **)&function->name));
+    memcpy(function->name, name, length + 1);
+    function->handle = handle;
+    ++executable->function_count;
+  }
+
   return iree_ok_status();
 }
 
@@ -112,6 +160,9 @@ iree_status_t iree_hal_hexagon_executable_create(
                                &executable->resource);
   executable->host_allocator = host_allocator;
   executable->rpc_session_handle = rpc_session_handle;
+  executable->profile_id = (uint64_t)iree_atomic_fetch_add(
+      &iree_hal_hexagon_executable_next_profile_id, 1,
+      iree_memory_order_relaxed);
 
   // TODO(hexagon): load executable module(s). Note that the input data should
   // be treated as untrusted and should be verified to the best ability the
@@ -156,6 +207,11 @@ rpc_executable_handle_t iree_hal_hexagon_executable_get_rpc_executable(
   return executable->rpc_executable_handle;
 }
 
+uint64_t
+iree_hal_hexagon_executable_profile_id(iree_hal_executable_t *base_executable) {
+  return iree_hal_hexagon_executable_cast(base_executable)->profile_id;
+}
+
 static void
 iree_hal_hexagon_executable_destroy(iree_hal_executable_t *base_executable) {
   iree_hal_hexagon_executable_t *executable =
@@ -169,24 +225,24 @@ iree_hal_hexagon_executable_destroy(iree_hal_executable_t *base_executable) {
     iree_allocator_free(host_allocator, executable->so_file_path);
   }
 
+  for (iree_host_size_t i = 0; i < executable->function_count; ++i) {
+    iree_allocator_free(host_allocator, executable->functions[i].name);
+  }
+  iree_allocator_free(host_allocator, executable->functions);
+
   iree_allocator_free(host_allocator, executable);
 
   IREE_TRACE_ZONE_END(z0);
 }
 
 // The IREE HAL VM module resolves executable functions by name at module init
-// (iree_hal_module_executable_lookup_function -> lookup_function_by_name). The
-// names are only known to the executable library loaded on the DSP, so the
-// lookup is forwarded to the DSP, which returns a DSP function handle. That
-// handle is the opaque function token and is passed back to the DSP in
-// dispatch commands.
-//
-// There is no host-side export table, so like the null driver template the
-// index-based reflection queries report no functions.
+// (iree_hal_module_executable_lookup_function -> lookup_function_by_name).
+// The executable lists the DSP's exports when it is loaded, so a function's
+// token is its index in that list, as profiles and replay number functions;
+// dispatch commands carry its DSP function handle.
 static iree_host_size_t
 iree_hal_hexagon_executable_function_count(iree_hal_executable_t *base) {
-  (void)base;
-  return 0;
+  return iree_hal_hexagon_executable_cast(base)->function_count;
 }
 
 static iree_status_t iree_hal_hexagon_executable_lookup_function_by_name(
@@ -194,43 +250,53 @@ static iree_status_t iree_hal_hexagon_executable_lookup_function_by_name(
     iree_hal_executable_function_t *out_function) {
   iree_hal_hexagon_executable_t *executable =
       iree_hal_hexagon_executable_cast(base);
+  for (iree_host_size_t i = 0; i < executable->function_count; ++i) {
+    if (iree_string_view_equal(
+            name, iree_make_cstring_view(executable->functions[i].name))) {
+      *out_function = iree_hal_executable_function_from_index((uint32_t)i);
+      return iree_ok_status();
+    }
+  }
   *out_function = iree_hal_executable_function_invalid();
-
-  // The RPC interface needs a NUL-terminated name.
-  char *name_cstr = NULL;
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(
-      executable->host_allocator, name.size + 1, (void **)&name_cstr));
-  memcpy(name_cstr, name.data, name.size);
-  name_cstr[name.size] = '\0';
-
-  rpc_function_handle_t function_handle = 0;
-  int dsp_err = hexagon_dsp_executable_lookup_function(
-      executable->rpc_session_handle, executable->rpc_executable_handle,
-      name_cstr, &function_handle);
-  iree_allocator_free(executable->host_allocator, name_cstr);
-  if (dsp_err == AEE_ERESOURCENOTFOUND) {
-    return iree_make_status(IREE_STATUS_NOT_FOUND,
-                            "no hexagon export named '%.*s'", (int)name.size,
-                            name.data);
-  }
-  if (dsp_err != AEE_SUCCESS) {
-    return IREE_HAL_HEXAGON_MAKE_STATUS_FROM_DSP_ERR(
-        dsp_err, "could not look up function on DSP");
-  }
-
-  *out_function =
-      iree_hal_executable_function_from_value((uint64_t)function_handle);
-  return iree_ok_status();
+  return iree_make_status(IREE_STATUS_NOT_FOUND,
+                          "no hexagon export named '%.*s'", (int)name.size,
+                          name.data);
 }
 
+// Only the name is known on the host; the other fields stay zero.
 static iree_status_t iree_hal_hexagon_executable_function_info(
     iree_hal_executable_t *base, iree_hal_executable_function_t function,
     iree_hal_executable_function_info_t *out_info) {
-  (void)base;
-  (void)function;
-  (void)out_info;
-  return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                          "hexagon executable reflection not implemented");
+  iree_hal_hexagon_executable_t *executable =
+      iree_hal_hexagon_executable_cast(base);
+  if (!iree_hal_executable_function_is_index_in_range(
+          function, executable->function_count)) {
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "hexagon executable function %" PRIu64 " out of range", function.value);
+  }
+  memset(out_info, 0, sizeof(*out_info));
+  out_info->name = iree_make_cstring_view(
+      executable->functions[iree_hal_executable_function_index(function)].name);
+  return iree_ok_status();
+}
+
+iree_status_t iree_hal_hexagon_executable_function_handle(
+    iree_hal_executable_t *base_executable,
+    iree_hal_executable_function_t function,
+    rpc_function_handle_t *out_handle) {
+  iree_hal_hexagon_executable_t *executable =
+      iree_hal_hexagon_executable_cast(base_executable);
+  if (!iree_hal_executable_function_is_index_in_range(
+          function, executable->function_count)) {
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "hexagon executable function %" PRIu64 " out of range", function.value);
+  }
+  *out_handle =
+      executable->functions[iree_hal_executable_function_index(function)]
+          .handle;
+  return iree_ok_status();
 }
 
 static iree_status_t iree_hal_hexagon_executable_function_parameters(

@@ -38,19 +38,22 @@ int hexagon_dsp_executable_close(remote_handle64 rpc_handle,
                                  int64 executable_handle);
 
 /**
- * @brief Look up an exported function by name.
+ * @brief Get an exported function by its index in the export table.
  * @param[in] rpc_handle handle of DSP RPC session
  * @param[in] executable_handle handle of the executable
- * @param[in] name name of the exported function
+ * @param[in] index index of the export
+ * @param[out] name buffer receiving the export's NUL-terminated name
+ * @param[in] name_len size of name in bytes
  * @param[out] function_handle handle of the function, a pointer to a
- *             hexagon_dsp_function_t owned by the executable
- * @retval AEE_SUCCESS for success, AEE_ERESOURCENOTFOUND if there is no export
- *         with that name
+ *             hexagon_dsp_function_t owned by the executable, or 0 with an
+ *             empty name if index is past the last export
+ * @retval AEE_SUCCESS for success, AEE_EBUFFERTOOSMALL if the name does not
+ *         fit
  */
-int hexagon_dsp_executable_lookup_function(remote_handle64 rpc_handle,
-                                           int64 executable_handle,
-                                           const char *name,
-                                           int64 *function_handle);
+int hexagon_dsp_executable_get_function(remote_handle64 rpc_handle,
+                                        int64 executable_handle, int index,
+                                        char *name, int name_len,
+                                        int64 *function_handle);
 
 /***** DSP internal functions *****/
 

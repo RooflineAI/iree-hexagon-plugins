@@ -7,6 +7,7 @@
 #ifndef IREE_HAL_DRIVERS_HEXAGON_SERIALIZE_COMMAND_BUFFER_TYPES_H_
 #define IREE_HAL_DRIVERS_HEXAGON_SERIALIZE_COMMAND_BUFFER_TYPES_H_
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "iree/base/api.h"
@@ -57,6 +58,18 @@ typedef struct iree_hal_hexagon_command_buffer_t {
   // Extra profiler records reserved for generated dispatch-internal markers
   // for each recorded dispatch.
   uint32_t profiler_extra_records_per_dispatch;
+  // What profiles say about the recorded commands, kept past end().
+  struct {
+    bool keep;
+    // One record per command, in recording order.
+    iree_hal_profile_command_operation_record_t *operations;
+    iree_host_size_t operation_count;
+    iree_host_size_t operation_capacity;
+    // The executables the dispatches use, each once and retained.
+    iree_hal_executable_t **executables;
+    iree_host_size_t executable_count;
+    iree_host_size_t executable_capacity;
+  } profile;
 } iree_hal_hexagon_command_buffer_t;
 
 #endif // IREE_HAL_DRIVERS_HEXAGON_SERIALIZE_COMMAND_BUFFER_TYPES_H_

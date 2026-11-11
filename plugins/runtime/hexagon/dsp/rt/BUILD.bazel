@@ -33,12 +33,14 @@ cc_library(
     name = "hexagon_rt_library",
     srcs = [
         "async_runtime.cpp",
+        "dma.c",
         "memref_copy.c",
         "profiler.c",
         "vtcm_partition.cpp",
     ],
     hdrs = [
         "async_runtime.h",
+        "dma.h",
         "memref_copy.h",
         "profiler.h",
         "vtcm_partition.h",
@@ -58,6 +60,7 @@ cc_library(
         ":executable_library",
         ":vtcm_allocation",
         "//plugins/runtime/hexagon/arm_dsp:hexagon_arm_dsp",
+        "//plugins/runtime/hexagon/dsp:slow_paths",
         "//plugins/runtime/hexagon/dsp/pmu:hexagon_pmu_helpers",
         "@hexagon-mlir//qcom_hexagon_backend/bin/runtime:runtime_lib",
     ],

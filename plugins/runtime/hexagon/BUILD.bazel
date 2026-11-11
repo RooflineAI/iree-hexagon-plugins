@@ -27,6 +27,7 @@ IREE_RUNTIME_LIBS = [
     "@iree//runtime/src/iree/base",
     "@iree//runtime/src/iree/base/internal",
     "@iree//runtime/src/iree/hal",
+    "@iree//runtime/src/iree/hal/local:profile",
     "@iree//runtime/src/iree/hal/utils:file_transfer",
     "@iree//runtime/src/iree/hal/utils:files",
     "@iree//runtime/src/iree/hal/utils:queue_emulation",
@@ -109,7 +110,9 @@ pkg_files(
     name = "hexagon_runtime_bin_files",
     srcs = [
         "@iree//tools:iree-benchmark-module",
+        "@iree//tools:iree-benchmark-replay",
         "@iree//tools:iree-run-module",
+        "@iree//tools:iree-run-replay",
     ] + select({
         # The Tracy package also carries tracy-capture and tracy-csvexport, to
         # record and export the trace on the device itself: the Tracy port is

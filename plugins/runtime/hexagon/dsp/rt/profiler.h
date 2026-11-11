@@ -37,12 +37,6 @@
  *     Both of this happens in non-threaded environment.
  */
 typedef struct hexagon_rt_prof_context_s {
-// Nothing of this structure gets used if tracing is disabled, so an empty
-// structure would be fine, just standard C does not permit it, so make it
-// small.
-#if !defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)
-  char dummy;
-#else
   hexagon_rt_prof_header_t *header;  /**< profiler headers passed by ARM host */
   hexagon_rt_prof_record_t *records; /**< records storage passed by ARM host */
   /** index of next record to use, out of records if equal to num_records,
@@ -50,7 +44,8 @@ typedef struct hexagon_rt_prof_context_s {
   unsigned int next_record_idx;
   /** number of dropped records due to insufficient number of records */
   unsigned int dropped_records;
-#endif
+  /** the dispatches' zone rows, NULL when no zone is timed */
+  uint64_t *counter_rows;
 } hexagon_rt_prof_context_t;
 
 /**
@@ -105,6 +100,37 @@ profiler_measurement_start(hexagon_rt_prof_context_t *prof_context,
  */
 void profiler_measurement_finish_and_record(hexagon_rt_prof_record_t *record);
 
+/// The zones of a running dispatch: its row, and the name pointers generated
+/// code passed, cached per dispatch since another executable may reuse an
+/// address.
+typedef struct hexagon_rt_prof_zones_s {
+  const hexagon_rt_prof_header_t *header;
+  uint64_t *row;
+  const char *names[HEXAGON_PROFILER_MAX_COUNTERS];
+} hexagon_rt_prof_zones_t;
+
+/**
+ * @brief Makes the zone row of the dispatch at |command_index|, zeroed, the
+ *        one hexagon_runtime_zone_end adds to on this thread until
+ *        profiler_zones_end.
+ * A dispatch's workgroups run one at a time on one thread, so one row is
+ * active per thread; zones timed by the dispatch's own worker tasks are not
+ * counted.
+ * @param prof_context The profiler context, NULL when not profiling: then no
+ *                     row is active.
+ * @param command_index The dispatch's command index.
+ * @param zones Storage for the dispatch's zones until profiler_zones_end.
+ */
+void profiler_zones_begin(hexagon_rt_prof_context_t *prof_context,
+                          uint32_t command_index,
+                          hexagon_rt_prof_zones_t *zones);
+
+/**
+ * @brief Ends the running dispatch's zones: no row is active on this thread
+ *        after it.
+ */
+void profiler_zones_end(void);
+
 /**
  * @brief API called from inside dispatches.
  * @{
@@ -141,6 +167,27 @@ hexagon_rt_prof_record_t *hexagon_runtime_profiler_zone_begin(
  * @param record Profiler record being filled. May be NULL.
  */
 void hexagon_runtime_profiler_zone_end(hexagon_rt_prof_record_t *record);
+
+/**
+ * @brief Reads the DSP timer at the start of a zone.
+ *
+ * This is intended for generated code, which passes the value to
+ * hexagon_runtime_zone_end.
+ *
+ * @return the DSP timer, in ticks
+ */
+uint64_t hexagon_runtime_zone_begin(void);
+
+/**
+ * @brief Adds the ticks since |start| to the running dispatch's zone |name|.
+ *
+ * This is intended for generated code. It is a no-op when no row is active or
+ * the profile times no zone of that name.
+ *
+ * @param name The zone's name, NUL-terminated.
+ * @param start What hexagon_runtime_zone_begin returned.
+ */
+void hexagon_runtime_zone_end(const char *name, uint64_t start);
 
 /**
  * @}

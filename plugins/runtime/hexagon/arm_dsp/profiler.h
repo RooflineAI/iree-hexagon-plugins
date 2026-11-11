@@ -16,7 +16,7 @@
 static const double tick_timer_freq_MHz = 19.2;
 
 // Most zones one profile times, and the size of a zone's name with its NUL.
-#define HEXAGON_PROFILER_MAX_COUNTERS 16
+#define HEXAGON_PROFILER_MAX_COUNTERS 32
 #define HEXAGON_PROFILER_COUNTER_NAME_SIZE 32
 
 typedef struct hexagon_pmu_counters_s {

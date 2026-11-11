@@ -84,6 +84,79 @@ static int run_clear_case(const _Float16 *packed_activation,
                                 HMX_TEST_TILE_BYTES + HMX_TEST_CANARY_BYTES);
 }
 
+// A sum of two products on a 2x2 grid of output tiles, two tiles deep: each
+// output tile must hold both pairs' products over all of K, read out once.
+// The pairs differ, so a kernel that repeats one pair fails.
+static int run_pairs_grid(hmx_test_resource_t *resource) {
+  enum { kPairs = 2, kM = 2, kN = 2, kK = 2 };
+  const uint32_t rows = kM * HMX_TEST_TILE, cols = kN * HMX_TEST_TILE,
+                 depth = kK * HMX_TEST_TILE;
+  _Float16 *lhs_logical =
+      hmx_test_alloc(resource, (size_t)rows * depth * sizeof(_Float16), 2048u);
+  _Float16 *rhs_logical =
+      hmx_test_alloc(resource, (size_t)depth * cols * sizeof(_Float16), 2048u);
+  _Float16 *sum =
+      hmx_test_alloc(resource, (size_t)rows * cols * sizeof(_Float16), 2048u);
+  size_t checked_size = kM * kN * HMX_TEST_TILE_BYTES + HMX_TEST_CANARY_BYTES;
+  _Float16 *output = hmx_test_alloc(resource, checked_size, 2048u);
+  _Float16 *expected = hmx_test_alloc(resource, checked_size, 2048u);
+  float *reference =
+      hmx_test_alloc(resource, (size_t)rows * cols * sizeof(float), 2048u);
+  const _Float16 *lhs[kPairs], *rhs[kPairs];
+  for (uint32_t p = 0; p < kPairs; ++p) {
+    _Float16 *lhs_packed =
+        hmx_test_alloc(resource, kM * kK * HMX_TEST_TILE_BYTES, 2048u);
+    _Float16 *rhs_packed =
+        hmx_test_alloc(resource, kK * kN * HMX_TEST_TILE_BYTES, 2048u);
+    if (!lhs_logical || !rhs_logical || !sum || !output || !expected ||
+        !reference || !lhs_packed || !rhs_packed) {
+      hmx_test_report_message("pairs_grid: VTCM exhausted\n");
+      return 1;
+    }
+    for (uint32_t row = 0; row < rows; ++row) {
+      for (uint32_t k = 0; k < depth; ++k) {
+        lhs_logical[row * depth + k] = activation_value(row + p, k);
+      }
+    }
+    for (uint32_t k = 0; k < depth; ++k) {
+      for (uint32_t col = 0; col < cols; ++col) {
+        rhs_logical[k * cols + col] =
+            col == (k + p) % cols
+                ? (_Float16)1.0f
+                : (col == (k * 3u + 1u) % cols ? (_Float16)0.5f
+                                               : (_Float16)0.0f);
+      }
+    }
+    for (uint32_t row = 0; row < rows; ++row) {
+      for (uint32_t col = 0; col < cols; ++col) {
+        float term = p == 0u ? 0.0f : reference[row * cols + col];
+        for (uint32_t k = 0; k < depth; ++k) {
+          term += (float)lhs_logical[row * depth + k] *
+                  (float)rhs_logical[k * cols + col];
+        }
+        reference[row * cols + col] = term;
+      }
+    }
+    hmx_test_pack_reference(lhs_packed, lhs_logical, depth, rows, depth, kM,
+                            kK);
+    hmx_test_pack_reference(rhs_packed, rhs_logical, cols, depth, cols, kK, kN);
+    lhs[p] = lhs_packed;
+    rhs[p] = rhs_packed;
+  }
+  // Each sum is of at most four multiples of a quarter: exact in f16.
+  for (uint32_t i = 0; i < rows * cols; ++i) {
+    sum[i] = (_Float16)reference[i];
+  }
+  memset(output, 0xa5, checked_size);
+  memset(expected, 0xa5, checked_size);
+  hmx_test_pack_reference(expected, sum, cols, rows, cols, kM, kN);
+  iree_hexagon_hmx_matmul_pairs_grid_f16(
+      output, lhs, rhs, kPairs, kM, kN, kK, kK * HMX_TEST_TILE_ELEMENTS,
+      kN * HMX_TEST_TILE_ELEMENTS, kN * HMX_TEST_TILE_ELEMENTS);
+  return hmx_test_compare_bytes("matmul_pairs_grid", output, expected,
+                                checked_size);
+}
+
 int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -152,6 +225,8 @@ int main(int argc, char **argv) {
                             HMX_TEST_TILE, HMX_TEST_TILE, 1u, 1u);
     failures +=
         run_clear_case(packed_activation, packed_weight, output, expected);
+
+    failures += run_pairs_grid(&resource);
   }
 
   rc = hmx_test_resource_release(&resource);

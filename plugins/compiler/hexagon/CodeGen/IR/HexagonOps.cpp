@@ -70,12 +70,12 @@ LogicalResult TensorHmxMatmulOp::verify() {
 
 LogicalResult HmxUnpackOp::verify() {
   return verifyHmxUnpackContract(getOperation(), getSource().getType(),
-                                 getDest().getType(), getDim());
+                                 getDest().getType(), getDim(), getStore());
 }
 
 LogicalResult TensorHmxUnpackOp::verify() {
   return verifyHmxUnpackContract(getOperation(), getSource().getType(),
-                                 getDest().getType(), getDim());
+                                 getDest().getType(), getDim(), getStore());
 }
 
 LogicalResult HmxAccSetupReadOp::verify() {
@@ -145,7 +145,9 @@ void HmxUnpackOp::getEffects(
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
         &effects) {
   addReadEffect(&getSourceMutable(), effects);
-  addReadEffect(&getDestMutable(), effects);
+  if (!getStore()) {
+    addReadEffect(&getDestMutable(), effects);
+  }
   addWriteEffect(&getDestMutable(), effects);
 }
 

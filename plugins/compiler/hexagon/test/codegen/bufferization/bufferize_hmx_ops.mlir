@@ -109,3 +109,23 @@ func.func @bufferize_read_write_unpack_dest(
       <dim = 0> -> tensor<32x32xf32>
   return %unpacked, %dest : tensor<32x32xf32>, tensor<32x32xf32>
 }
+
+// -----
+
+// A storing unpack doesn't read its destination: an out-of-place result needs
+// no copy of the old initializer.
+// CHECK-LABEL: func.func @bufferize_store_unpack_dest(
+// CHECK:       %[[ALLOC:.+]] = memref.alloc
+// CHECK-NOT:   memref.copy
+// CHECK:       iree_hexagon.hmx.unpack
+// CHECK-SAME:  outs(%[[ALLOC]]
+// CHECK-SAME:  store
+func.func @bufferize_store_unpack_dest(
+    %source: tensor<1x1x16x32x2xf16>, %dest: tensor<32x32xf32>)
+    -> (tensor<32x32xf32>, tensor<32x32xf32>) {
+  %unpacked = iree_hexagon.hmx.tensor_unpack
+      ins(%source : tensor<1x1x16x32x2xf16>)
+      outs(%dest : tensor<32x32xf32>)
+      <dim = 0, store> -> tensor<32x32xf32>
+  return %unpacked, %dest : tensor<32x32xf32>, tensor<32x32xf32>
+}

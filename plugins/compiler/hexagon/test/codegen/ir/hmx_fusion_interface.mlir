@@ -278,14 +278,17 @@ func.func @reject_partial_logical_unpack_tile(
 
 // -----
 
-#oversized_logical_tile_config = #iree_hexagon.lowering_config<
+#panel_logical_tile_config = #iree_hexagon.lowering_config<
   distribution = [0, 0], vector_common_parallel = [64, 32]>
 
-// CHECK-LABEL: func.func @reject_oversized_logical_unpack_tile(
-// CHECK:       %[[UNPACKED:.+]] = iree_hexagon.hmx.tensor_unpack
+// Complete rectangular panels fuse as one producer tile.
+// CHECK-LABEL: func.func @fuse_logical_unpack_panel(
 // CHECK:       scf.forall
-// CHECK:         tensor.extract_slice %[[UNPACKED]]
-func.func @reject_oversized_logical_unpack_tile(
+// CHECK:         %[[SOURCE:.+]] = tensor.extract_slice %{{.+}}[0, %{{.+}}, 0, 0, 0] [2, 1, 16, 32, 2]
+// CHECK:         %[[DEST:.+]] = tensor.extract_slice %{{.+}}[0, %{{.+}}] [64, 32] [1, 1]
+// CHECK:         %[[UNPACKED:.+]] = iree_hexagon.hmx.tensor_unpack ins(%[[SOURCE]] : tensor<2x1x16x32x2xf16>) outs(%[[DEST]] : tensor<64x32xf32>)
+// CHECK:         tensor.parallel_insert_slice %[[UNPACKED]]
+func.func @fuse_logical_unpack_panel(
     %source: tensor<2x2x16x32x2xf16>,
     %unpack_init: tensor<64x64xf32>,
     %consumer_init: tensor<64x64xf32>) -> tensor<64x64xf32> {
@@ -297,7 +300,7 @@ func.func @reject_oversized_logical_unpack_tile(
       indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
                        affine_map<(d0, d1) -> (d0, d1)>],
       iterator_types = ["parallel", "parallel"],
-      lowering_config = #oversized_logical_tile_config}
+      lowering_config = #panel_logical_tile_config}
       ins(%unpacked : tensor<64x64xf32>)
       outs(%consumer_init : tensor<64x64xf32>) {
     ^bb0(%in: f32, %out: f32):

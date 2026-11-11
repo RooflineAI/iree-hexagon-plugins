@@ -26,6 +26,7 @@ cc_library(
     hdrs = ["test_support.h"],
     copts = ["-std=gnu99"],
     target_compatible_with = _HEXAGON_COMPAT,
+    deps = ["//plugins/runtime/hexagon/dsp:slow_paths"],
 )
 
 hmx_test_module(

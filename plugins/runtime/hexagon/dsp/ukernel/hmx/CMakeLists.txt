@@ -22,6 +22,8 @@ iree_cc_library(
     "api.h"
   SRCS
     "hmx.c"
+  DEPS
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::slow_paths
   ALWAYSLINK
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../../..>"

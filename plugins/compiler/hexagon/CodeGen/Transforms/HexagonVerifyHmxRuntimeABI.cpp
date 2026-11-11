@@ -141,16 +141,22 @@ LogicalResult verifyDynamicGridCoverage(Operation *op, Value grid, Value matrix,
 
 LogicalResult verifyPackRuntimePreconditions(IREE::Hexagon::HmxPackOp op,
                                              DataFlowSolver &solver) {
+  auto sourceType = cast<MemRefType>(op.getSource().getType());
+  auto destType = cast<MemRefType>(op.getDest().getType());
+  // A strided source whose rows aren't contiguous is gathered an element at a
+  // time.
+  bool gathered = sourceType.isStrided() && !hasUnitInnerStride(sourceType);
   if (failed(verifyRuntimeBufferPlacementAndAlignment(
-          op, op.getSource(), "source", kHalfVectorAlignment, solver)) ||
+          op, op.getSource(), "source",
+          gathered ? sourceType.getElementTypeBitWidth() / 8
+                   : kHalfVectorAlignment,
+          solver)) ||
       failed(verifyRuntimeBufferPlacementAndAlignment(
           op, op.getDest(), "destination", IREE::Hexagon::kHmxAlignment,
           solver))) {
     return failure();
   }
-  auto sourceType = cast<MemRefType>(op.getSource().getType());
-  auto destType = cast<MemRefType>(op.getDest().getType());
-  if (!hasRowMajorLayout(sourceType)) {
+  if (!gathered && !hasRowMajorLayout(sourceType)) {
     return op.emitOpError(
                "source must have a non-overlapping row-major layout"),
            failure();

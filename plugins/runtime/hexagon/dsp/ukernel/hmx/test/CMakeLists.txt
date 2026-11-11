@@ -20,6 +20,8 @@ iree_cc_library(
     "test_support.h"
   SRCS
     "test_support.c"
+  DEPS
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::slow_paths
   TESTONLY
   PUBLIC
 )

@@ -219,7 +219,8 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
 }
 
 LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
-                                      ShapedType destType, int64_t dim) {
+                                      ShapedType destType, int64_t dim,
+                                      bool store) {
   // `verifyHmxF16Tile` checks the rank against the form selected here, so a
   // source that is neither a rank-3 tile nor a rank-5 grid is reported as a
   // rank-3 tile mismatch rather than through a separate pre-check.
@@ -230,6 +231,9 @@ LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
   if (destType.getRank() != 2 || (!destType.getElementType().isF16() &&
                                   !destType.getElementType().isF32())) {
     return op->emitOpError("destination must be a rank-2 f16 or f32 value");
+  }
+  if (store && !destType.getElementType().isF32()) {
+    return op->emitOpError("a storing unpack's destination must be f32");
   }
   if (dim != 0) {
     return op->emitOpError("dim must be 0");

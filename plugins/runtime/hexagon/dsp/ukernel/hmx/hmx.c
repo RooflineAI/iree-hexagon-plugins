@@ -331,11 +331,9 @@ iree_hexagon_hmx_pack_transposed_tile(uint8_t *dest, const _Float16 *source,
 // which is exactly the standard operand tile layout, then shuffles it. Kept out
 // of line, as iree_hexagon_hmx_gather_tile, so that only its callers carry the
 // scratch's frame.
-static __attribute__((noinline)) void
-iree_hexagon_hmx_gather_transposed_tile(uint8_t *dest, const _Float16 *source,
-                                        uint32_t source_stride, uint32_t base_i,
-                                        uint32_t base_o, uint32_t valid_i,
-                                        uint32_t valid_o) {
+static __attribute__((noinline)) void iree_hexagon_hmx_gather_transposed_tile(
+    uint8_t *dest, const _Float16 *source, uint32_t source_stride,
+    uint32_t base_i, uint32_t base_o, uint32_t valid_i, uint32_t valid_o) {
   _Float16 scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
   memset(scratch, 0, sizeof(scratch));
   for (uint32_t o = 0; o < valid_o; ++o) {
@@ -769,4 +767,78 @@ void iree_hexagon_hmx_matmul_grid_f16(_Float16 *out, const _Float16 *lhs,
   iree_hexagon_hmx_matmul_pairs_grid_f16(
       out, &lhs, &rhs, 1u, m_tiles, n_tiles, k_tiles, lhs_row_stride,
       rhs_row_stride, out_row_stride, rhs_column_stride);
+}
+
+// A 16-bit activation block is 2 KB; a load's Rt names the bytes it may read,
+// and a window that crosses a 4 MB page of VTCM faults though only the block
+// is read.
+#define HMX_FIXED_ACT_RT 2047u
+
+void iree_hexagon_hmx_matmul_grid_a16(uint16_t *out, const uint16_t *lhs,
+                                      const uint8_t *rhs, const uint8_t *states,
+                                      uint32_t m_tiles, uint32_t n_tiles,
+                                      uint32_t k_tiles, uint32_t lhs_row_stride,
+                                      uint32_t out_row_stride,
+                                      uint32_t rhs_column_stride,
+                                      uint32_t rhs_depth_stride,
+                                      uint32_t nibbles, uint8_t *saved) {
+  // A pair is about five cycles: its loads stay in a loop of their own, the
+  // weights' type chosen once, and an activation load and its weight load in
+  // one basic block (the SDK compiler's scheduler asserts otherwise).
+  const uint32_t tile = HMX_TILE_BYTES / sizeof(uint16_t);
+  const uint32_t bytes = nibbles ? 512u : 1024u;
+  // Two columns' tiles of a depth side by side: one deep load of both. The
+  // first read-out clears the primary accumulator and swaps the secondary
+  // in, which the second reads out with its column's state.
+  const uint32_t paired = rhs_column_stride == bytes ? n_tiles & ~1u : 0u;
+  Q6_mxmem2_bias_A(saved);
+  for (uint32_t m = 0; m < m_tiles; ++m) {
+    const uint16_t *activation = lhs + m * lhs_row_stride;
+    uint16_t *row = out + m * out_row_stride;
+    for (uint32_t n = 0; n < paired; n += 2u) {
+      const uint8_t *column = rhs + n * bytes;
+      Q6_bias_mxmem2_A((void *)(states + n * 256u));
+      Q6_mxclracc();
+      if (nibbles) {
+        for (uint32_t k = 0; k < k_tiles; ++k) {
+          Q6_activation_ub_mxmem_RR(
+              (uint32_t)(uintptr_t)(activation + k * tile), HMX_FIXED_ACT_RT);
+          Q6_weight_n_mxmem_RR_deep(
+              (uint32_t)(uintptr_t)(column + k * rhs_depth_stride), 1023);
+        }
+      } else {
+        for (uint32_t k = 0; k < k_tiles; ++k) {
+          Q6_activation_ub_mxmem_RR(
+              (uint32_t)(uintptr_t)(activation + k * tile), HMX_FIXED_ACT_RT);
+          Q6_weight_b_mxmem_RR_deep(
+              (uint32_t)(uintptr_t)(column + k * rhs_depth_stride), 2047);
+        }
+      }
+      Q6_mxmem_AR_after_sat_uh_2x1(row + n * tile, 0);
+      Q6_bias_mxmem2_A((void *)(states + (n + 1u) * 256u));
+      Q6_mxmem_AR_after_sat_uh_2x1(row + (n + 1u) * tile, 0);
+    }
+    for (uint32_t n = paired; n < n_tiles; ++n) {
+      const uint8_t *column = rhs + n * rhs_column_stride;
+      Q6_bias_mxmem2_A((void *)(states + n * 256u));
+      Q6_mxclracc();
+      if (nibbles) {
+        for (uint32_t k = 0; k < k_tiles; ++k) {
+          Q6_activation_ub_mxmem_RR(
+              (uint32_t)(uintptr_t)(activation + k * tile), HMX_FIXED_ACT_RT);
+          Q6_weight_n_mxmem_RR(
+              (uint32_t)(uintptr_t)(column + k * rhs_depth_stride), 511);
+        }
+      } else {
+        for (uint32_t k = 0; k < k_tiles; ++k) {
+          Q6_activation_ub_mxmem_RR(
+              (uint32_t)(uintptr_t)(activation + k * tile), HMX_FIXED_ACT_RT);
+          Q6_weight_b_mxmem_RR(
+              (uint32_t)(uintptr_t)(column + k * rhs_depth_stride), 1023);
+        }
+      }
+      Q6_mxmem_AR_after_sat_uh_2x1(row + n * tile, 0);
+    }
+  }
+  Q6_bias_mxmem2_A(saved);
 }

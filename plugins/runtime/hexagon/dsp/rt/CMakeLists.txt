@@ -32,6 +32,17 @@ iree_cc_library(
   PUBLIC
 )
 
+iree_cc_library(
+  NAME
+    team_abi
+  HDRS
+    "team_abi.h"
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/../../..>"
+  PUBLIC
+)
+
 if(IREE_HEXAGON_MLIR_DSP_BUILD AND IREE_HEXAGON_MLIR_DSP_BUILD)
 iree_cc_library(
   NAME
@@ -49,6 +60,7 @@ iree_cc_library(
     "-mno-hvx"
   DEPS
     ::executable_library
+    ::team_abi
     ::vtcm_allocation
     hexagon_mlir::bin::runtime::runtime_lib
     iree_hexagon_plugins::plugins::runtime::hexagon::arm_dsp::hexagon_arm_dsp

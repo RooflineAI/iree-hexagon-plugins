@@ -7,14 +7,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "hexagon/dsp/rt/team_abi.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define HEXAGON_RT_TEAM_WORKERS 6
 #define HEXAGON_RT_TEAM_CAPACITY 8
 #define HEXAGON_RT_HMX_ARGUMENT_BYTES 64
-#define HEXAGON_RT_CHANNEL_TRANSFERS 4
 #define HEXAGON_RT_COMPLETION_WINDOW 32
 
 typedef struct hexagon_rt_team_s hexagon_rt_team_t;

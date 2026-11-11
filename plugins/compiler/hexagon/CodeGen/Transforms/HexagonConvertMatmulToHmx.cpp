@@ -18,6 +18,8 @@
 // two-dimensional lowering config and becomes the root that tiles and fuses the
 // HMX matmul producer.
 
+#include "hexagon/CodeGen/Transforms/HexagonConvertMatmulToHmx.h"
+
 #include "hexagon/CodeGen/IR/HexagonOps.h"
 #include "hexagon/CodeGen/IR/HmxContracts.h"
 #include "hexagon/CodeGen/Passes.h"
@@ -76,10 +78,9 @@ static FailureOr<int64_t> alignedUpperBound(Value value, int64_t dim) {
   return alignToHmxTile(*ub);
 }
 
-// Matches the element types and contraction structure that the HMX path can
-// handle, independent of how many batch dimensions are present: two f16 inputs,
-// an f16 or f32 output, and exactly one M, N, and K iterator.
-static FailureOr<linalg::ContractionDimensions>
+} // namespace
+
+FailureOr<linalg::ContractionDimensions>
 matchHmxContractionShape(linalg::LinalgOp linalgOp) {
   if (!linalgOp.hasPureTensorSemantics() || linalgOp.getNumDpsInputs() != 2 ||
       linalgOp.getNumDpsInits() != 1 ||
@@ -96,10 +97,8 @@ matchHmxContractionShape(linalg::LinalgOp linalgOp) {
   return contractionDims;
 }
 
-// Return the operand tensor dimension that carries iterator `iterDim`, or -1 if
-// the iterator does not appear (as a plain dim) in the operand's indexing map.
-static int64_t operandDimForIterator(linalg::LinalgOp linalgOp,
-                                     OpOperand *operand, unsigned iterDim) {
+int64_t operandDimForIterator(linalg::LinalgOp linalgOp, OpOperand *operand,
+                              unsigned iterDim) {
   AffineMap map = linalgOp.getMatchingIndexingMap(operand);
   for (unsigned i = 0, e = map.getNumResults(); i < e; ++i) {
     if (auto dim = dyn_cast<AffineDimExpr>(map.getResult(i))) {
@@ -110,6 +109,8 @@ static int64_t operandDimForIterator(linalg::LinalgOp linalgOp,
   }
   return -1;
 }
+
+namespace {
 
 enum class VtcmProvenance { StagedValue, EmptyDestination };
 
@@ -565,17 +566,6 @@ struct RankReduceUnitBatchMatmul final
   }
 };
 
-// `rows` and `cols` are already whole multiples of the logical tile size, so
-// the tile counts divide exactly.
-static RankedTensorType getHmxTileGridType(int64_t rows, int64_t cols,
-                                           Type elementType) {
-  return RankedTensorType::get(
-      {IREE::Hexagon::getHmxTileCount(rows),
-       IREE::Hexagon::getHmxTileCount(cols), IREE::Hexagon::kHmxTileRows,
-       IREE::Hexagon::kHmxTileColumns, IREE::Hexagon::kHmxTileInterleave},
-      elementType);
-}
-
 static void rewriteMatmulToHmx(IRRewriter &rewriter,
                                const HmxMatmulInfo &info) {
   linalg::MatmulOp matmulOp = info.op;
@@ -590,8 +580,8 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   auto packTiles = [&](Value source, int64_t rows, int64_t cols,
                        int64_t interleaveDim) -> Value {
     auto sourceType = cast<RankedTensorType>(source.getType());
-    Value destination = createVtcmEmpty(
-        getHmxTileGridType(rows, cols, sourceType.getElementType()));
+    Value destination = createVtcmEmpty(IREE::Hexagon::getHmxTileGridType(
+        rows, cols, sourceType.getElementType()));
     return IREE::Hexagon::TensorHmxPackOp::create(
                rewriter, loc, TypeRange{destination.getType()}, source,
                destination, rewriter.getI64IntegerAttr(interleaveDim))
@@ -613,7 +603,7 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   // The v79 target intrinsics and HexKL currently expose only an f16
   // accumulator conversion/read sequence.
   // TODO: Preserve full accumulator precision for f32 outputs.
-  Value accumulatorRead = createVtcmEmpty(getHmxTileGridType(
+  Value accumulatorRead = createVtcmEmpty(IREE::Hexagon::getHmxTileGridType(
       info.mUpperBound, info.nUpperBound, rewriter.getF16Type()));
   auto hmxMatmul = IREE::Hexagon::TensorHmxMatmulOp::create(
       rewriter, loc, accumulatorRead.getType(), packedLhs, packedRhs,

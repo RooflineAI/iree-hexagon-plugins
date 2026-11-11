@@ -33,6 +33,20 @@ using IREE::Codegen::TileSwizzle;
 // (iree-v2's hexagon/scripts/library/hmx_f16.mlir leaves one to HVX), and K
 // and N in whole tiles, of any depth: those schedules take K in blocks. Every
 // other operand keeps its layout.
+MaterializeEncodingInfo getHmxWeightInfo(unsigned kPos, unsigned nPos) {
+  MaterializeEncodingInfo info;
+  info.outerDimsPerm = {nPos, kPos};
+  info.innerDimsPos = {kPos, nPos};
+  info.innerTileSizes = {kHmxLogicalTileSize, kHmxLogicalTileSize};
+  TileSwizzle swizzle;
+  swizzle.expandShape() = {{TileSwizzle::Dim::internal(kHmxTileRows),
+                            TileSwizzle::Dim::internal(kHmxTileInterleave)},
+                           {TileSwizzle::Dim::internal(kHmxTileColumns)}};
+  swizzle.permutation() = {0, 2, 1};
+  info.swizzle = swizzle;
+  return info;
+}
+
 MaterializeEncodingInfo getHmxEncodingInfo(RankedTensorType type) {
   auto encoding = IREE::Encoding::getEncodingAttr(type);
   if (!encoding ||
@@ -67,22 +81,43 @@ MaterializeEncodingInfo getHmxEncodingInfo(RankedTensorType type) {
   if (!kPos || !nPos) {
     return {};
   }
-  MaterializeEncodingInfo info;
-  info.outerDimsPerm = {*nPos, *kPos};
-  info.innerDimsPos = {*kPos, *nPos};
-  info.innerTileSizes = {kHmxLogicalTileSize, kHmxLogicalTileSize};
-  TileSwizzle swizzle;
-  swizzle.expandShape() = {{TileSwizzle::Dim::internal(kHmxTileRows),
-                            TileSwizzle::Dim::internal(kHmxTileInterleave)},
-                           {TileSwizzle::Dim::internal(kHmxTileColumns)}};
-  swizzle.permutation() = {0, 2, 1};
-  info.swizzle = swizzle;
-  return info;
+  return getHmxWeightInfo(*kPos, *nPos);
 }
 
-// The matmul as a generic that reads B through its packed layout: the outer
+// An operand's indices, `results`, into its packed layout: the outer
 // dimensions divided by their tiles, then each tile's expanded and permuted
 // dimensions.
+SmallVector<AffineExpr> getPackedExprs(ArrayRef<AffineExpr> results,
+                                       const MaterializeEncodingInfo &info) {
+  SmallVector<AffineExpr> packed;
+  for (int64_t dim : info.outerDimsPerm) {
+    AffineExpr expr = results[dim];
+    auto *inner = llvm::find(info.innerDimsPos, dim);
+    packed.push_back(inner == info.innerDimsPos.end()
+                         ? expr
+                         : expr.floorDiv(info.innerTileSizes[std::distance(
+                               info.innerDimsPos.begin(), inner)]));
+  }
+  SmallVector<AffineExpr> tile;
+  for (auto [dim, size, group] :
+       llvm::zip_equal(info.innerDimsPos, info.innerTileSizes,
+                       info.swizzle->expandShape())) {
+    AffineExpr expr = results[dim];
+    int64_t stride = size;
+    for (auto [i, part] : llvm::enumerate(group)) {
+      stride /= part.size();
+      // The first part is below its size within the tile; a later one wraps
+      // within the parts after it, which divide the tile.
+      tile.push_back(i == 0 ? (expr % size).floorDiv(stride)
+                            : expr.floorDiv(stride) % part.size());
+    }
+  }
+  applyPermutationToVector(tile, info.swizzle->permutation());
+  packed.append(tile);
+  return packed;
+}
+
+// The matmul as a generic that reads B through its packed layout.
 Operation *lowerContraction(OpBuilder &builder, linalg::LinalgOp op,
                             TypeRange resultTypes, ValueRange operands,
                             IREE::Encoding::LayoutMaterializerAttr layout) {
@@ -98,31 +133,7 @@ Operation *lowerContraction(OpBuilder &builder, linalg::LinalgOp op,
     return nullptr;
   }
   AffineMap map = op.getMatchingIndexingMap(rhs);
-  SmallVector<AffineExpr> packed;
-  for (int64_t dim : info.outerDimsPerm) {
-    AffineExpr expr = map.getResult(dim);
-    auto *inner = llvm::find(info.innerDimsPos, dim);
-    packed.push_back(inner == info.innerDimsPos.end()
-                         ? expr
-                         : expr.floorDiv(info.innerTileSizes[std::distance(
-                               info.innerDimsPos.begin(), inner)]));
-  }
-  SmallVector<AffineExpr> tile;
-  for (auto [dim, size, group] :
-       llvm::zip_equal(info.innerDimsPos, info.innerTileSizes,
-                       info.swizzle->expandShape())) {
-    AffineExpr expr = map.getResult(dim);
-    int64_t stride = size;
-    for (auto [i, part] : llvm::enumerate(group)) {
-      stride /= part.size();
-      // The first part is below its size within the tile; a later one wraps
-      // within the parts after it, which divide the tile.
-      tile.push_back(i == 0 ? (expr % size).floorDiv(stride)
-                            : expr.floorDiv(stride) % part.size());
-    }
-  }
-  applyPermutationToVector(tile, info.swizzle->permutation());
-  packed.append(tile);
+  SmallVector<AffineExpr> packed = getPackedExprs(map.getResults(), info);
   SmallVector<AffineMap> maps = op.getIndexingMapsArray();
   maps[rhs->getOperandNumber()] =
       AffineMap::get(map.getNumDims(), 0, packed, builder.getContext());
@@ -202,6 +213,10 @@ struct HexagonLayoutResolver final
 };
 
 } // namespace
+
+SmallVector<AffineExpr> getHmxWeightGridExprs(AffineExpr k, AffineExpr n) {
+  return getPackedExprs({k, n}, getHmxWeightInfo(/*kPos=*/0, /*nPos=*/1));
+}
 
 void registerEncodingExternalModels(DialectRegistry &registry) {
   registry.addExtension(+[](MLIRContext *context, IREEHexagonDialect *) {

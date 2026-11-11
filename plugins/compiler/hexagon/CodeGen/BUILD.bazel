@@ -248,6 +248,7 @@ hexagon_plugin_library(
         "Pipelines/LoweringPipelines.h",
         "Pipelines/TranslationPipeline.h",
         "Strategy/KernelDispatch.h",
+        "Transforms/HexagonConvertMatmulToHmx.h",
     ],
     hdr_deps = [
         "@iree//compiler/src/iree/compiler/Codegen/Common",

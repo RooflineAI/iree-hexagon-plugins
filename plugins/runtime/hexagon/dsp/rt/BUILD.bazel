@@ -28,6 +28,14 @@ cc_library(
     strip_include_prefix = "/plugins/runtime",
 )
 
+# The team's numbers compiled code is sized by. Header-only and not restricted
+# to the DSP: the compiler sizes payloads by them.
+cc_library(
+    name = "team_abi",
+    hdrs = ["team_abi.h"],
+    strip_include_prefix = "/plugins/runtime",
+)
+
 # The master's and the team's own code. The team's workers hold the HVX
 # contexts while the master runs this, so it is built without HVX.
 cc_library(
@@ -57,6 +65,7 @@ cc_library(
     ],
     deps = [
         ":executable_library",
+        ":team_abi",
         ":vtcm_allocation",
         "//plugins/runtime/hexagon/arm_dsp:hexagon_arm_dsp",
         "//plugins/runtime/hexagon/dsp:slow_paths",

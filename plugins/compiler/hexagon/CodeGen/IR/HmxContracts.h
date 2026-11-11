@@ -43,6 +43,11 @@ inline constexpr int64_t kHmxTileGridRank = 5;
 /// rejects the ones it cannot prove, so the two must agree on a single value.
 inline constexpr int64_t kHmxAlignment = 2048;
 
+/// Bytes of the VTCM buffer the accumulator read-out's config (its bias table)
+/// is loaded from: hexKL programs it from a 256-byte block at config+12288,
+/// and a whole alignment granule keeps the buffer aligned to kHmxAlignment.
+inline constexpr int64_t kHmxReadOutConfigBytes = 2048;
+
 /// Innermost three strides, in elements, of a contiguous physical [16, 32, 2]
 /// HMX tile. The runtime kernels address tiles through these implicit strides
 /// rather than reading them from a descriptor.
@@ -58,6 +63,11 @@ constexpr int64_t getHmxTileCount(int64_t elements) {
 constexpr int64_t getHmxElementCapacity(int64_t tiles) {
   return tiles * kHmxLogicalTileSize;
 }
+
+/// The tile grid of `rows` x `cols` elements: whole 32x32 tiles, each its row
+/// pairs interleaved, [row tiles, column tiles, 16, 32, 2].
+RankedTensorType getHmxTileGridType(int64_t rows, int64_t cols,
+                                    Type elementType);
 
 /// Returns whether `type` has the statically shaped physical HMX tile suffix
 /// [16, 32, 2]. This does not validate memory layout or alignment.

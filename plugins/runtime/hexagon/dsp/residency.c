@@ -50,14 +50,22 @@ hexa_residency_find(hexagon_dsp_residency_t *residency, int fd) {
   return NULL;
 }
 
-/// Perform a cache operation on a whole mapped allocation.
-/// need to hold the mutex, so another cant unmap while this is in progress
-static int hexa_residency_cache_op(const hexa_residency_entry_t *entry,
-                                   qurt_mem_cache_op_t op) {
-  int err = qurt_mem_cache_clean((qurt_addr_t)entry->vaddr, entry->size, op,
-                                 QURT_MEM_DCACHE);
+int hexagon_dsp_cache_clean(const void *addr, uint64_t size, bool flush,
+                            bool invalidate) {
+  qurt_mem_cache_op_t op;
+  if (size >= HEXAGON_DSP_WHOLE_CACHE_BYTES) {
+    op = invalidate ? QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL
+                    : QURT_MEM_CACHE_FLUSH_ALL;
+  } else if (flush) {
+    op = invalidate ? QURT_MEM_CACHE_FLUSH_INVALIDATE : QURT_MEM_CACHE_FLUSH;
+  } else {
+    op = QURT_MEM_CACHE_INVALIDATE;
+  }
   // according to doc, the only error is QURT_EVAL - invalid cache type
-  return err == QURT_EOK ? AEE_SUCCESS : AEE_EFAILED;
+  return qurt_mem_cache_clean((qurt_addr_t)addr, size, op, QURT_MEM_DCACHE) ==
+                 QURT_EOK
+             ? AEE_SUCCESS
+             : AEE_EFAILED;
 }
 
 /// Unmap an entry (ref_count must be 0) and remove it from the cache.
@@ -66,7 +74,7 @@ static void hexa_residency_unmap_entry(hexagon_dsp_residency_t *residency,
                                        hexa_residency_entry_t *entry) {
   // Publish what was written, and leave no cache line at the addresses another
   // allocation may be mapped at next.
-  hexa_residency_cache_op(entry, QURT_MEM_CACHE_FLUSH_INVALIDATE);
+  hexagon_dsp_cache_clean(entry->vaddr, entry->size, true, true);
   int err = HAP_munmap2(entry->vaddr, entry->size);
   if (err != AEE_SUCCESS) {
     FARF(ERROR, "HEXAGON-RUNTIME-ERROR: HAP_munmap2 of fd %d failed: 0x%x",
@@ -77,24 +85,50 @@ static void hexa_residency_unmap_entry(hexagon_dsp_residency_t *residency,
   *entry = residency->entries[--residency->num_entries];
 }
 
-/// Unmap the least recently used entry not in use.
+/// Acquires in future until fd's next one, UINT32_MAX if it has none, and 0
+/// for every fd without a future.
+static uint32_t
+hexa_residency_next_use(const hexagon_dsp_residency_future_t *future, int fd) {
+  if (!future) {
+    return 0;
+  }
+  for (uint32_t step = 0; step < future->count; ++step) {
+    uint32_t idx = future->next + step;
+    if (future->fds[idx < future->count ? idx : idx - future->count] == fd) {
+      return step;
+    }
+  }
+  return UINT32_MAX;
+}
+
+/// Unmap the entry not in use that future acquires again last, of those the
+/// least recently used.
 /// @return false if there is none
 /// need to hold the mutex
-static bool hexa_residency_evict_one(hexagon_dsp_residency_t *residency) {
-  hexa_residency_entry_t *lru = NULL;
+static bool
+hexa_residency_evict_one(hexagon_dsp_residency_t *residency,
+                         const hexagon_dsp_residency_future_t *future) {
+  hexa_residency_entry_t *victim = NULL;
+  uint32_t victim_next_use = 0;
   for (uint32_t idx = 0; idx < residency->num_entries; ++idx) {
     hexa_residency_entry_t *entry = &residency->entries[idx];
+    if (entry->ref_count != 0) {
+      continue;
+    }
+    uint32_t next_use = hexa_residency_next_use(future, entry->fd);
     // no overflow check necessary, even at 1 increment per nanosecond, we would
     // have 580 years before overflow
-    if (entry->ref_count == 0 && (!lru || entry->last_use < lru->last_use)) {
-      lru = entry;
+    if (!victim || next_use > victim_next_use ||
+        (next_use == victim_next_use && entry->last_use < victim->last_use)) {
+      victim = entry;
+      victim_next_use = next_use;
     }
   }
   // nothing to evict
-  if (!lru) {
+  if (!victim) {
     return false;
   }
-  hexa_residency_unmap_entry(residency, lru);
+  hexa_residency_unmap_entry(residency, victim);
   return true;
 }
 
@@ -114,7 +148,7 @@ void hexagon_dsp_residency_destroy(hexagon_dsp_residency_t *residency) {
     return;
   }
   qurt_mutex_lock(&residency->mutex);
-  while (hexa_residency_evict_one(residency)) {
+  while (hexa_residency_evict_one(residency, NULL)) {
   }
   // Only entries in use are left: an acquire was never released. Leave them
   // mapped, unmapping could crash a command still using them.
@@ -143,9 +177,11 @@ int hexagon_dsp_residency_set_budget(hexagon_dsp_residency_t *residency,
 }
 
 /// hexagon_dsp_residency_acquire with the mutex held
-static int hexa_residency_acquire_locked(hexagon_dsp_residency_t *residency,
-                                         int fd, uint64_t alloc_size,
-                                         uint8_t **out_vaddr) {
+static int
+hexa_residency_acquire_locked(hexagon_dsp_residency_t *residency, int fd,
+                              uint64_t alloc_size,
+                              const hexagon_dsp_residency_future_t *future,
+                              uint8_t **out_vaddr) {
   hexa_residency_entry_t *entry = hexa_residency_find(residency, fd);
   if (entry) {
     if (entry->ref_count++ == 0) {
@@ -162,7 +198,7 @@ static int hexa_residency_acquire_locked(hexagon_dsp_residency_t *residency,
 
   // Make room within the budget.
   while (residency->mapped_bytes + alloc_size > residency->budget) {
-    if (!hexa_residency_evict_one(residency)) {
+    if (!hexa_residency_evict_one(residency, future)) {
       // cant evict more: everything is in use
       if (residency->in_use_bytes > 0) {
         // might fit the budget if we could release more
@@ -197,7 +233,7 @@ static int hexa_residency_acquire_locked(hexagon_dsp_residency_t *residency,
       break;
     }
     // try evicting more due to fragmentation
-    if (!hexa_residency_evict_one(residency)) {
+    if (!hexa_residency_evict_one(residency, future)) {
       FARF(ERROR,
            "HEXAGON-RUNTIME-ERROR: HAP_mmap2 of fd %d (%llu bytes) failed "
            "with %llu bytes mapped, %llu bytes in use",
@@ -223,9 +259,12 @@ static int hexa_residency_acquire_locked(hexagon_dsp_residency_t *residency,
 }
 
 int hexagon_dsp_residency_acquire(hexagon_dsp_residency_t *residency, int fd,
-                                  uint64_t alloc_size, uint8_t **out_vaddr) {
+                                  uint64_t alloc_size,
+                                  const hexagon_dsp_residency_future_t *future,
+                                  uint8_t **out_vaddr) {
   qurt_mutex_lock(&residency->mutex);
-  int err = hexa_residency_acquire_locked(residency, fd, alloc_size, out_vaddr);
+  int err = hexa_residency_acquire_locked(residency, fd, alloc_size, future,
+                                          out_vaddr);
   qurt_mutex_unlock(&residency->mutex);
   return err;
 }
@@ -249,13 +288,7 @@ int hexagon_dsp_residency_invalidate_if_mapped(
   qurt_mutex_lock(&residency->mutex);
   hexa_residency_entry_t *entry = hexa_residency_find(residency, fd);
   if (entry && length > 0) {
-    // according to doc, the only error is QURT_EVAL - invalid cache type
-    err = qurt_mem_cache_clean((qurt_addr_t)(entry->vaddr + offset), length,
-                               flush ? QURT_MEM_CACHE_FLUSH_INVALIDATE
-                                     : QURT_MEM_CACHE_INVALIDATE,
-                               QURT_MEM_DCACHE) == QURT_EOK
-              ? AEE_SUCCESS
-              : AEE_EFAILED;
+    err = hexagon_dsp_cache_clean(entry->vaddr + offset, length, flush, true);
   }
   qurt_mutex_unlock(&residency->mutex);
   return err;

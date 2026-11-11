@@ -47,18 +47,32 @@ void hexagon_dsp_residency_destroy(hexagon_dsp_residency_t *residency);
 int hexagon_dsp_residency_set_budget(hexagon_dsp_residency_t *residency,
                                      uint64_t budget_bytes);
 
+/// The allocations the caller will acquire, in order and repeating, as an
+/// execution's paged constants: what to unmap is the allocation acquired again
+/// last, which for a loop over more than fits maps the fewest.
+typedef struct hexagon_dsp_residency_future_s {
+  const int *fds;
+  uint32_t count;
+  /// position in fds of the next acquire after this one
+  uint32_t next;
+} hexagon_dsp_residency_future_t;
+
 /**
  * @brief Map an allocation if not mapped yet and hold it mapped until
  *        hexagon_dsp_residency_release.
  * @param[in] fd file descriptor of the registered allocation
  * @param[in] alloc_size size of the whole allocation
+ * @param[in] future what the caller acquires next, which picks the allocations
+ *            to unmap for room; NULL unmaps the least recently used
  * @param[out] out_vaddr DSP address of the start of the allocation
  * @retval AEE_SUCCESS for success
  * @retval AEE_EWOULDBLOCK if it does not fit, even after unmapping all unused
  *         allocations; releasing allocations in use may make it fit
  */
 int hexagon_dsp_residency_acquire(hexagon_dsp_residency_t *residency, int fd,
-                                  uint64_t alloc_size, uint8_t **out_vaddr);
+                                  uint64_t alloc_size,
+                                  const hexagon_dsp_residency_future_t *future,
+                                  uint8_t **out_vaddr);
 
 /// Stop holding an allocation acquired with hexagon_dsp_residency_acquire. It
 /// stays mapped until its address space is needed.
@@ -86,5 +100,23 @@ int hexagon_dsp_residency_invalidate_if_mapped(
  */
 void hexagon_dsp_residency_forget(hexagon_dsp_residency_t *residency, int fd,
                                   bool *out_in_use);
+
+/// Ranges from this size on are cleaned by cleaning the whole data cache,
+/// whose cost doesn't grow with the range: a range costs about 17 us a MB
+/// (SmolLM2-135M's weights, OnePlus 13). At 4 MiB the whole cache still lost
+/// (an attention's 4 MiB of inputs and output: 8 us before its dispatch,
+/// 11 us after, 14 us in it, which starts from an empty cache); at 10 MiB it
+/// saved 0.4 ms a call.
+#define HEXAGON_DSP_WHOLE_CACHE_BYTES (8ull << 20)
+
+/**
+ * @brief Flush and/or invalidate [addr, addr + size) in the data cache, or the
+ *        whole data cache from HEXAGON_DSP_WHOLE_CACHE_BYTES on. The whole
+ *        cache is invalidated by flushing it too, which only writes back dirty
+ *        lines early.
+ * @retval AEE_SUCCESS for success
+ */
+int hexagon_dsp_cache_clean(const void *addr, uint64_t size, bool flush,
+                            bool invalidate);
 
 #endif // #ifndef HEXAGON_DSP_RESIDENCY_H

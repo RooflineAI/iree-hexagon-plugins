@@ -38,7 +38,7 @@ from integration_tests.stages.running import (
 
 # numpy/torch dtype names accepted in `inputs[].dtype`. Closed
 # set: a typo here would otherwise produce a silently different reference.
-_DTYPES = ("float32", "float16", "bfloat16", "int64", "int32", "bool")
+_DTYPES = ("float32", "float16", "bfloat16", "int64", "int32", "int16", "int8", "bool")
 
 _GENERATORS = ("normal", "uniform", "ones", "zeros", "image")
 

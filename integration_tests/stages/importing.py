@@ -28,8 +28,6 @@ from typing import Any
 
 import numpy as np
 import torch
-from iree.turbine import aot
-from iree.turbine.aot import current_aot_decompositions
 from torch._decomp import get_decompositions
 from torch._export.utils import (
     _collect_all_valid_cia_ops_for_aten_namespace,
@@ -47,6 +45,8 @@ _TORCH_DTYPES: dict[str, torch.dtype] = {
     "bfloat16": torch.bfloat16,
     "int64": torch.int64,
     "int32": torch.int32,
+    "int16": torch.int16,
+    "int8": torch.int8,
     "bool": torch.bool,
 }
 
@@ -138,6 +138,10 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
         no registry entry but do have an implementation the exporter can be told
         to inline (`aten.conv2d.default`, `aten.__and__.Tensor`).
     """
+    # iree-turbine is imported where the export needs it, so that loading a
+    # model and building its inputs work without it.
+    from iree.turbine.aot import current_aot_decompositions
+
     table = dict(current_aot_decompositions())
     table.update(get_decompositions(ops))
     cia_ops = _collect_all_valid_cia_ops_for_aten_namespace()
@@ -218,7 +222,7 @@ def generate_inputs(
     tensors = []
     for input_spec in spec.inputs:
         dtype = _TORCH_DTYPES[input_spec.dtype]
-        INTEGRAL = ("int64", "int32", "bool")
+        INTEGRAL = ("int64", "int32", "int16", "int8", "bool")
         generator = torch.Generator().manual_seed(input_spec.seed)
         if input_spec.generator == "image":
             tensor = _load_image(spec, input_spec)
@@ -301,14 +305,24 @@ def import_model(
         input_files.append(input_file)
 
     ops = decompositions if decompositions is not None else DEFAULT_DECOMPOSITIONS
-    exported_program = torch.export.export(model, args=inputs, strict=True)
+    # Sizes a model names in its `dynamic_shapes`, in torch.export's form, stay
+    # dynamic.
+    exported_program = torch.export.export(
+        model,
+        args=inputs,
+        dynamic_shapes=getattr(model, "dynamic_shapes", None),
+        strict=True,
+    )
     exported_program = exported_program.run_decompositions(
         build_decomposition_table(ops)
     )
     # aot.export takes the decomposed program from here; iree-turbine still
     # applies its own default table on top, which is where the batch-norm and
     # _to_copy decompositions a conv net needs come from.
-    exported = aot.export(exported_program)
+    # The symbols' ranges become IREE's bounds on the dynamic sizes.
+    from iree.turbine import aot
+
+    exported = aot.export(exported_program, import_symbolic_shape_expressions=True)
 
     model_mlir = output_dir / "model.mlir"
     exported.save_mlir(model_mlir)

@@ -18,9 +18,11 @@
 #include "hexagon/dsp/rt/executable_library.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Threading.h"
 #include "mlir/Target/LLVMIR/Export.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/DiagnosticHandler.h"
 #include "llvm/IR/DiagnosticInfo.h"
@@ -40,7 +42,9 @@
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Utils/SplitModule.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -112,6 +116,18 @@ static llvm::cl::opt<unsigned> clHexagonFailOnStackFramesLargerThan(
         "exceeds the specified byte count. This is a per-frame check; it does "
         "not sum frames across a call chain. Set to 0 to disable."),
     llvm::cl::init(12 * 1024));
+
+// One thread runs LLVM's backend over a module, and linking puts every
+// dispatch of a model into one: a large module is split into partitions,
+// each compiled to an object on its own thread, all linked into the one
+// library.
+static llvm::cl::opt<unsigned> clHexagonCodegenPartitions(
+    "iree-hexagon-codegen-partitions",
+    llvm::cl::desc(
+        "Compiles a Hexagon executable's LLVM module as this many partitions, "
+        "in parallel, linked into one library; 1 compiles it whole. 0 (the "
+        "default) takes up to 16, one for each 64 functions."),
+    llvm::cl::init(0));
 
 // Records the per-function stack-size diagnostics LLVM emits during codegen.
 // Non stack diagnostics fall through (return false) to LLVM's default printing.
@@ -421,6 +437,101 @@ generateObjectFile(llvm::Module &llvmModule, llvm::TargetMachine &targetMachine,
   return success();
 }
 
+// The partitions of a module of `functions` defined functions.
+static unsigned codegenPartitions(unsigned functions) {
+  if (clHexagonCodegenPartitions > 0)
+    return std::min(unsigned(clHexagonCodegenPartitions), functions);
+  return std::clamp(functions / 64, 1u, 16u);
+}
+
+// generateObjectFile for each partition of `llvmModule`, in parallel. A
+// partition reaches its thread as bitcode, since an LLVMContext is one
+// thread's, and its context records stack frame diagnostics as the module's
+// does when `checkFrames`.
+static LogicalResult generateObjectFiles(
+    llvm::Module &llvmModule, llvm::TargetMachine &targetMachine,
+    mlir::DictionaryAttr configAttr, bool checkFrames,
+    std::vector<StackSizeDiagnosticHandler::Violation> &stackViolations,
+    HAL::ExecutableVariantOp &variantOp,
+    const TargetBackend::SerializationOptions &options,
+    llvm::StringRef libraryName, TemporaryFiles &tempFiles,
+    llvm::SmallVectorImpl<std::string> &objectPaths) {
+  unsigned partitions = codegenPartitions(llvm::count_if(
+      llvmModule, [](llvm::Function &f) { return !f.isDeclaration(); }));
+  if (partitions <= 1) {
+    return generateObjectFile(llvmModule, targetMachine, variantOp, options,
+                              libraryName, tempFiles, objectPaths);
+  }
+
+  // Locals become hidden globals, so a partition reaches another's.
+  llvm::SmallVector<llvm::SmallString<0>> bitcodes;
+  llvm::SplitModule(
+      llvmModule, partitions,
+      [&](std::unique_ptr<llvm::Module> part) {
+        llvm::raw_svector_ostream os(bitcodes.emplace_back());
+        llvm::WriteBitcodeToFile(*part, os);
+      },
+      /*PreserveLocals=*/false);
+
+  struct Partition {
+    llvm::SmallVector<char, 0> object;
+    std::vector<StackSizeDiagnosticHandler::Violation> violations;
+    std::string error;
+  };
+  llvm::SmallVector<Partition> results(bitcodes.size());
+  mlir::parallelFor(variantOp.getContext(), 0, bitcodes.size(), [&](size_t i) {
+    Partition &result = results[i];
+    llvm::LLVMContext context;
+    context.getLibraryOptions().assign(*commandLineOptions);
+    if (checkFrames) {
+      context.setDiagnosticHandler(
+          std::make_unique<StackSizeDiagnosticHandler>(result.violations),
+          /*RespectFilters=*/false);
+    }
+    auto part = llvm::parseBitcodeFile(
+        llvm::MemoryBufferRef(bitcodes[i], libraryName), context);
+    if (!part) {
+      result.error = llvm::toString(part.takeError());
+      return;
+    }
+    auto partMachine =
+        createHexagonTargetMachine(configAttr, context.getLibraryOptions());
+    if (!partMachine) {
+      result.error = "cannot create the Hexagon target machine";
+      return;
+    }
+    llvm::raw_svector_ostream objectStream(result.object);
+    llvm::legacy::PassManager passManager;
+    if (partMachine->addPassesToEmitFile(passManager, objectStream, nullptr,
+                                         llvm::CodeGenFileType::ObjectFile)) {
+      result.error = "Hexagon target machine cannot emit object files";
+      return;
+    }
+    passManager.run(**part);
+  });
+
+  for (auto [i, result] : llvm::enumerate(results)) {
+    if (!result.error.empty()) {
+      return variantOp.emitOpError()
+             << "codegen of partition " << i << " failed: " << result.error;
+    }
+    llvm::append_range(stackViolations, result.violations);
+    llvm::StringRef objectRef(result.object.data(), result.object.size());
+    std::string name = libraryName.str() + "_" + std::to_string(i);
+    if (!options.dumpBinariesPath.empty()) {
+      dumpDataToPath(options.dumpBinariesPath, options.dumpBaseName,
+                     (variantOp.getName() + "_" + std::to_string(i)).str(),
+                     ".o", objectRef);
+    }
+    FailureOr<std::string> objectPath =
+        writeTemporaryFile(name, "o", objectRef, tempFiles);
+    if (failed(objectPath))
+      return failure();
+    objectPaths.push_back(*objectPath);
+  }
+  return success();
+}
+
 static mlir::LogicalResult
 appendLinkerObjects(HAL::ExecutableVariantOp &variantOp,
                     llvm::StringRef libraryName, TemporaryFiles &tempFiles,
@@ -605,9 +716,10 @@ mlir::LogicalResult serializeHexagonExecutable(
 
   TemporaryFiles tempFiles;
   llvm::SmallVector<std::string> objectPaths;
-  if (failed(generateObjectFile(*llvmModule, *targetMachine, variantOp,
-                                serializationOptions, libraryName, tempFiles,
-                                objectPaths))) {
+  if (failed(generateObjectFiles(*llvmModule, *targetMachine, configAttr,
+                                 stackFrameLimit > 0, stackViolations,
+                                 variantOp, serializationOptions, libraryName,
+                                 tempFiles, objectPaths))) {
     return failure();
   }
 

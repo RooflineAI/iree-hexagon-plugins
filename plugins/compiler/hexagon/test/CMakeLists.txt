@@ -126,6 +126,23 @@ iree_lit_test_suite(
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 iree_lit_test(
   NAME
+    target/codegen_partitions.mlir.test
+  TEST_FILE
+    "target/codegen_partitions.mlir"
+  TOOLS
+    ${IREE_LLD_TARGET}
+    FileCheck
+    iree-compile
+    iree-opt
+    not
+  TIMEOUT
+    60
+)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+iree_lit_test(
+  NAME
     target/native_runtime_linking_keeps_undefined_symbols.mlir.test
   TEST_FILE
     "target/native_runtime_linking_keeps_undefined_symbols.mlir"

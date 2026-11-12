@@ -6,6 +6,13 @@
 // RUN:   --iree-hal-serialize-all-executables \
 // RUN:   %s 2>&1 | FileCheck %s --check-prefix=FRAME
 
+// A frame is checked in a partition compiled on its own thread too.
+// RUN: not iree-opt \
+// RUN:   --iree-hexagon-fail-on-stack-frames-larger-than=4096 \
+// RUN:   --iree-hexagon-codegen-partitions=2 \
+// RUN:   --iree-hal-serialize-all-executables \
+// RUN:   %s 2>&1 | FileCheck %s --check-prefix=FRAME
+
 // RUN: iree-opt \
 // RUN:   --iree-hexagon-fail-on-stack-frames-larger-than=0 \
 // RUN:   --iree-hal-serialize-all-executables \

@@ -102,6 +102,7 @@ hexagon_plugin_library(
         "@iree//compiler/src/iree/compiler/Dialect/HAL/Target",
         "@iree//compiler/src/iree/compiler/Utils",
         "//plugins/runtime/hexagon/dsp/rt:executable_library",
+        "@llvm-project//llvm:BitReader",
         "@llvm-project//llvm:BitWriter",
         "@llvm-project//llvm:Core",
         "@llvm-project//llvm:MC",

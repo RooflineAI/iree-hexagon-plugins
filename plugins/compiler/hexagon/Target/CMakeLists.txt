@@ -99,6 +99,7 @@ iree_cc_library(
     ::HexagonLLVMTarget
     ::HexagonOptions
     ::LibraryBuilder
+    LLVMBitReader
     LLVMBitWriter
     LLVMCore
     LLVMMC

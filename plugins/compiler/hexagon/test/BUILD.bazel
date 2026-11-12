@@ -140,6 +140,7 @@ iree_lit_test_suite(
         exclude = [
             # Tested separately with target_compatible_with restriction because
             # they invoke `readelf`, which is only available on Linux.
+            "target/codegen_partitions.mlir",
             "target/native_runtime_linking_keeps_undefined_symbols.mlir",
             "target/query_function_generation_and_visibility.mlir",
             "target/shared_objects_have_correct_type.mlir",
@@ -150,6 +151,15 @@ iree_lit_test_suite(
 )
 
 # These tests use `readelf`, which is only available on Linux in our CI
+iree_lit_test(
+    name = "target/codegen_partitions.mlir.test",
+    timeout = "short",
+    cfg = "//:lit.cfg.py",
+    target_compatible_with = ["@platforms//os:linux"],
+    test_file = "target/codegen_partitions.mlir",
+    tools = _COMMON_TOOLS,
+)
+
 iree_lit_test(
     name = "target/native_runtime_linking_keeps_undefined_symbols.mlir.test",
     timeout = "short",

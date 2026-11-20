@@ -51,8 +51,9 @@ void profiler_context_init(hexagon_rt_prof_header_t *header,
            header->counter_row_count * header->counter_count *
                sizeof(uint64_t));
   }
-  // The key of the thread's active zones, created before any worker runs.
-  if (!zones_key_created && header->counter_count) {
+  // The key of the thread's active zones and merged calls, created before
+  // any worker runs.
+  if (!zones_key_created) {
     zones_key_created = qurt_tls_create_key(&zones_key, NULL) == QURT_EOK;
   }
 }
@@ -235,4 +236,58 @@ void hexagon_runtime_counter_add(const char *name, uint64_t value) {
 
 void hexagon_runtime_zone_end(const char *name, uint64_t start) {
   hexagon_runtime_counter_add(name, read_timer() - start);
+}
+
+void profiler_call_begin(hexagon_rt_prof_call_t *call,
+                         hexagon_rt_prof_context_t *prof_context,
+                         uint32_t command_index) {
+  if (!call) {
+    return;
+  }
+  call->prof_context = prof_context;
+  call->command_index = command_index;
+  call->call = UINT32_MAX;
+}
+
+void profiler_call_flush(hexagon_rt_prof_call_t *call) {
+  if (!call || call->call == UINT32_MAX) {
+    return;
+  }
+  hexagon_rt_prof_record_t *record =
+      profiler_context_get_fresh_record(call->prof_context);
+  if (record) {
+    record->zone_type = MERGED_CALL;
+    record->thread_id = (uint32_t)qurt_thread_get_id();
+    record->start_timer_ticks_timestamp = call->first;
+    record->stop_timer_ticks_timestamp = call->last;
+    record->extra_info[0] = '\0';
+    record->command_index = call->command_index;
+    record->call_ordinal = call->call;
+    record->call_workgroups = call->workgroups;
+    record->call_busy_ticks = call->busy;
+    record->record_completed = 1;
+  }
+  call->call = UINT32_MAX;
+}
+
+void hexagon_runtime_call_end(uint32_t call, uint64_t start) {
+  hexagon_rt_prof_zones_t *zones =
+      zones_key_created
+          ? (hexagon_rt_prof_zones_t *)qurt_tls_get_specific(zones_key)
+          : NULL;
+  hexagon_rt_prof_call_t *timed = zones ? zones->call : NULL;
+  if (!timed) {
+    return;
+  }
+  uint64_t now = read_timer();
+  if (timed->call != call) {
+    profiler_call_flush(timed);
+    timed->call = call;
+    timed->workgroups = 0;
+    timed->first = start;
+    timed->busy = 0;
+  }
+  ++timed->workgroups;
+  timed->last = now;
+  timed->busy += now - start;
 }

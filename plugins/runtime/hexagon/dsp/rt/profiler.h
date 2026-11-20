@@ -100,13 +100,29 @@ profiler_measurement_start(hexagon_rt_prof_context_t *prof_context,
  */
 void profiler_measurement_finish_and_record(hexagon_rt_prof_record_t *record);
 
+/// A worker's call of a merged dispatch being timed: the workgroups of it the
+/// worker ran in a row, one MERGED_CALL record once the worker moves to
+/// another call or the dispatch ends (profiler_call_flush). A worker's own,
+/// so timing a call takes no atomics.
+typedef struct hexagon_rt_prof_call_s {
+  hexagon_rt_prof_context_t *prof_context;
+  uint32_t command_index;
+  /// The call, UINT32_MAX while none is timed.
+  uint32_t call;
+  uint32_t workgroups;
+  uint64_t first;
+  uint64_t last;
+  uint64_t busy;
+} hexagon_rt_prof_call_t;
+
 /// The zones of a running dispatch: its row, and the name pointers generated
 /// code passed, cached per dispatch since another executable may reuse an
-/// address.
+/// address; and the worker's call when it is a merged dispatch's worker.
 typedef struct hexagon_rt_prof_zones_s {
   const hexagon_rt_prof_header_t *header;
   uint64_t *row;
   const char *names[HEXAGON_PROFILER_MAX_COUNTERS];
+  hexagon_rt_prof_call_t *call;
 } hexagon_rt_prof_zones_t;
 
 /**
@@ -130,6 +146,20 @@ void profiler_zones_begin(hexagon_rt_prof_context_t *prof_context,
  *        after it.
  */
 void profiler_zones_end(void);
+
+/**
+ * @brief Starts timing a merged dispatch's calls on one worker: none yet.
+ * @param call The worker's call, NULL when not profiling.
+ */
+void profiler_call_begin(hexagon_rt_prof_call_t *call,
+                         hexagon_rt_prof_context_t *prof_context,
+                         uint32_t command_index);
+
+/**
+ * @brief Records the worker's timed call, if any, as a MERGED_CALL record.
+ * @param call The worker's call, NULL when not profiling.
+ */
+void profiler_call_flush(hexagon_rt_prof_call_t *call);
 
 /**
  * @brief API called from inside dispatches.
@@ -188,6 +218,18 @@ uint64_t hexagon_runtime_zone_begin(void);
  * @param start What hexagon_runtime_zone_begin returned.
  */
 void hexagon_runtime_zone_end(const char *name, uint64_t start);
+
+/**
+ * @brief Adds a workgroup of call |call| of the running merged dispatch, run
+ *        from |start| until now, to the worker's timed call.
+ *
+ * This is intended for a merged dispatch's generated code. It is a no-op when
+ * the dispatch is not profiled.
+ *
+ * @param call The call's position in the merged dispatch.
+ * @param start What hexagon_runtime_zone_begin returned.
+ */
+void hexagon_runtime_call_end(uint32_t call, uint64_t start);
 
 /**
  * @}

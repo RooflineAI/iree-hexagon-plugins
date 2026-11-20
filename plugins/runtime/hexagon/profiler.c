@@ -124,6 +124,62 @@ static iree_status_t iree_hal_hexagon_record_clock_samples(
       recorder, IREE_ARRAYSIZE(samples), samples);
 }
 
+static int iree_hal_hexagon_compare_merged_calls(const void *lhs_ptr,
+                                                 const void *rhs_ptr) {
+  const hexagon_rt_prof_record_t *lhs =
+      *(const hexagon_rt_prof_record_t *const *)lhs_ptr;
+  const hexagon_rt_prof_record_t *rhs =
+      *(const hexagon_rt_prof_record_t *const *)rhs_ptr;
+  if (lhs->command_index != rhs->command_index)
+    return lhs->command_index < rhs->command_index ? -1 : 1;
+  if (lhs->call_ordinal != rhs->call_ordinal)
+    return lhs->call_ordinal < rhs->call_ordinal ? -1 : 1;
+  return 0;
+}
+
+// Appends a merged dispatch's calls, from |*next| of the MERGED_CALL records
+// sorted by command and call, as MERGED_CALL dispatch events: per call, from
+// its first workgroup's start to its last one's end on any worker, the
+// workgroups and the busy ticks of all of them.
+static iree_status_t iree_hal_hexagon_record_merged_calls(
+    iree_hal_local_profile_recorder_t *recorder,
+    const iree_hal_local_profile_dispatch_event_info_t *dispatch,
+    const hexagon_rt_prof_record_t *const *calls, uint32_t call_count,
+    uint32_t *next) {
+  while (*next < call_count &&
+         calls[*next]->command_index < dispatch->command_index) {
+    ++*next;
+  }
+  while (*next < call_count &&
+         calls[*next]->command_index == dispatch->command_index) {
+    iree_hal_local_profile_dispatch_event_info_t event = *dispatch;
+    event.flags |= IREE_HAL_PROFILE_DISPATCH_EVENT_FLAG_MERGED_CALL;
+    event.call_ordinal = calls[*next]->call_ordinal;
+    event.start_tick = UINT64_MAX;
+    event.end_tick = 0;
+    event.busy_ticks = 0;
+    uint64_t workgroups = 0;
+    for (; *next < call_count &&
+           calls[*next]->command_index == dispatch->command_index &&
+           calls[*next]->call_ordinal == event.call_ordinal;
+         ++*next) {
+      const hexagon_rt_prof_record_t *record = calls[*next];
+      event.start_tick =
+          iree_min(event.start_tick, record->start_timer_ticks_timestamp);
+      event.end_tick =
+          iree_max(event.end_tick, record->stop_timer_ticks_timestamp);
+      event.busy_ticks += record->call_busy_ticks;
+      workgroups += record->call_workgroups;
+    }
+    event.workgroup_count[0] = (uint32_t)workgroups;
+    event.workgroup_count[1] = 1;
+    event.workgroup_count[2] = 1;
+    IREE_RETURN_IF_ERROR(iree_hal_local_profile_recorder_append_dispatch_event(
+        recorder, &event, /*out_event_id=*/NULL));
+  }
+  return iree_ok_status();
+}
+
 iree_status_t iree_hal_hexagon_record_profiler_data(
     iree_hal_local_profile_recorder_t *recorder,
     iree_hal_local_profile_queue_scope_t scope, uint64_t submission_id,
@@ -132,11 +188,27 @@ iree_status_t iree_hal_hexagon_record_profiler_data(
   const hexagon_rt_prof_header_t *header =
       (const hexagon_rt_prof_header_t *)profiler_data;
   if (header->dropped_records > 0) {
+    // What filled the records, by zone type.
+    const hexagon_rt_prof_record_t *kept =
+        (const hexagon_rt_prof_record_t *)(profiler_data + sizeof(*header));
+    uint32_t types[ZONES_COUNT] = {0};
+    for (uint32_t i = 0; i < header->num_records; ++i) {
+      if (kept[i].zone_type < ZONES_COUNT)
+        ++types[kept[i].zone_type];
+    }
+    char by_type[256] = "";
+    for (int t = 0, at = 0; t < ZONES_COUNT && at < (int)sizeof(by_type);
+         ++t) {
+      if (types[t])
+        at += snprintf(by_type + at, sizeof(by_type) - at, "%s%s %u",
+                       at ? ", " : "", zone_to_string(t), types[t]);
+    }
     return iree_make_status(
         IREE_STATUS_RESOURCE_EXHAUSTED,
-        "the DSP dropped %u profiler records; raise the device's "
-        "profiler_extra_records_per_dispatch",
-        (unsigned int)header->dropped_records);
+        "the DSP dropped %u profiler records past its %u (%s); raise the "
+        "device's profiler_extra_records_per_dispatch",
+        (unsigned int)header->dropped_records,
+        (unsigned int)header->num_records, by_type);
   }
   const hexagon_rt_prof_record_t *records =
       (const hexagon_rt_prof_record_t *)(profiler_data + sizeof(*header));
@@ -161,14 +233,36 @@ iree_status_t iree_hal_hexagon_record_profiler_data(
   const uint64_t *counter_rows =
       (const uint64_t *)(profiler_data + header->counter_rows_offset);
   uint32_t kernel_count = 0;
+  uint32_t call_count = 0;
   for (uint32_t i = 0; i < count; ++i) {
     if (records[i].zone_type == KERNEL) {
       ++kernel_count;
+    } else if (records[i].zone_type == MERGED_CALL) {
+      ++call_count;
     }
   }
+  // A merged dispatch's calls: each worker's records of them, by command and
+  // call, the events following their dispatch's.
+  const hexagon_rt_prof_record_t **calls = NULL;
+  if (call_count) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+        iree_allocator_system(), call_count, sizeof(*calls), (void **)&calls));
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+      if (records[i].zone_type == MERGED_CALL && records[i].record_completed) {
+        calls[n++] = &records[i];
+      }
+    }
+    call_count = n;
+    qsort(calls, call_count, sizeof(*calls),
+          iree_hal_hexagon_compare_merged_calls);
+  }
+  uint32_t next_call = 0;
+  iree_status_t status = iree_ok_status();
   uint32_t dispatch_count = 0;
   uint32_t hint = 0;
-  for (iree_host_size_t op = 0; op < operation_count; ++op) {
+  for (iree_host_size_t op = 0; iree_status_is_ok(status) && op < operation_count;
+       ++op) {
     const iree_hal_profile_command_operation_record_t *dispatch =
         &operations[op];
     if (dispatch->type != IREE_HAL_PROFILE_COMMAND_OPERATION_TYPE_DISPATCH) {
@@ -185,10 +279,11 @@ iree_status_t iree_hal_hexagon_record_profiler_data(
       }
     }
     if (!record || !record->record_completed) {
-      return iree_make_status(IREE_STATUS_DATA_LOSS,
-                              "the DSP has no complete kernel record of "
-                              "command %u",
-                              dispatch->command_index);
+      status = iree_make_status(IREE_STATUS_DATA_LOSS,
+                                "the DSP has no complete kernel record of "
+                                "command %u",
+                                dispatch->command_index);
+      break;
     }
     iree_hal_local_profile_dispatch_event_info_t event =
         iree_hal_local_profile_dispatch_event_info_default();
@@ -205,9 +300,9 @@ iree_status_t iree_hal_hexagon_record_profiler_data(
     event.start_tick = record->start_timer_ticks_timestamp;
     event.end_tick = record->stop_timer_ticks_timestamp;
     uint64_t event_id = 0;
-    IREE_RETURN_IF_ERROR(iree_hal_local_profile_recorder_append_dispatch_event(
-        recorder, &event, &event_id));
-    if (header->counter_count) {
+    status = iree_hal_local_profile_recorder_append_dispatch_event(
+        recorder, &event, &event_id);
+    if (iree_status_is_ok(status) && header->counter_count) {
       iree_hal_local_profile_counter_sample_info_t sample =
           iree_hal_local_profile_counter_sample_info_default();
       sample.scope = scope;
@@ -219,17 +314,21 @@ iree_status_t iree_hal_hexagon_record_profiler_data(
       sample.function_ordinal = dispatch->function_ordinal;
       sample.values =
           counter_rows + dispatch->command_index * header->counter_count;
-      IREE_RETURN_IF_ERROR(
-          iree_hal_local_profile_recorder_append_counter_sample(recorder,
-                                                                &sample));
+      status = iree_hal_local_profile_recorder_append_counter_sample(recorder,
+                                                                     &sample);
+    }
+    if (iree_status_is_ok(status)) {
+      status = iree_hal_hexagon_record_merged_calls(recorder, &event, calls,
+                                                    call_count, &next_call);
     }
   }
-  if (kernel_count != dispatch_count) {
-    return iree_make_status(IREE_STATUS_DATA_LOSS,
-                            "the DSP timed %u kernels for %u dispatches",
-                            kernel_count, dispatch_count);
+  iree_allocator_free(iree_allocator_system(), calls);
+  if (iree_status_is_ok(status) && kernel_count != dispatch_count) {
+    status = iree_make_status(IREE_STATUS_DATA_LOSS,
+                              "the DSP timed %u kernels for %u dispatches",
+                              kernel_count, dispatch_count);
   }
-  return iree_ok_status();
+  return status;
 }
 
 #if !defined(IREE_HAL_HEXAGON_ENABLE_PROFILER)

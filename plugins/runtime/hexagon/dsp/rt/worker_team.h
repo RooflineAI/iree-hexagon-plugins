@@ -18,6 +18,7 @@ extern "C" {
 #define HEXAGON_RT_COMPLETION_WINDOW 32
 
 typedef struct hexagon_rt_team_s hexagon_rt_team_t;
+struct hexagon_executable_workgroup_state_t;
 
 // The caller owns a task until complete. Workers claim workgroups in order;
 // a workgroup may wait for an earlier one, never for a later one. A worker
@@ -42,6 +43,8 @@ typedef struct hexagon_rt_team_task_s {
   uint32_t remaining;
   int error;
   uint32_t workgroups_retired;
+  // A merged dispatch's workgroups that returned (hexagon_runtime_returned_*).
+  uint32_t workgroups_returned;
   uint32_t completed[HEXAGON_RT_COMPLETION_WINDOW];
 } hexagon_rt_team_task_t;
 
@@ -75,6 +78,30 @@ void hexagon_runtime_workgroup_wait(uint32_t predecessor);
 // At most once per workgroup; returning publishes implicitly if not done here.
 // Later stores are not ordered by a consumer's workgroup_wait.
 void hexagon_runtime_workgroup_publish(void);
+// For a merged dispatch's call: until this workgroup returns, its waits count
+// workgroups from base, the call's first workgroup in the merged dispatch.
+void hexagon_runtime_workgroup_rebase(uint32_t base);
+// A merged dispatch's count of returned workgroups: add publishes this
+// workgroup's stores, vector stores included, then counts it, once its pending
+// output DMA completed; wait spins until value workgroups returned.
+void hexagon_runtime_returned_add(void);
+void hexagon_runtime_returned_wait(uint32_t value);
+// A merged dispatch's pipelined call `key` (its index in the dispatch), in
+// prepare: 1 if this workgroup prepares now, 0 if it prepares in its execute.
+// Not before `value` workgroups returned (its level's start, 0 for a prepare
+// that reads only constants), nor while the worker's other workgroup, which
+// runs first, has yet to prepare. Preparing first awaits another call's pending
+// output from the same slot; the merged dispatch keeps the two slots' storage
+// apart (hexagon_runtime_vtcm_view).
+uint32_t hexagon_runtime_workgroup_prepare_now(uint32_t key, uint32_t value);
+// In execute, past the level's wait: 1 if this workgroup was left to prepare
+// here. Another call's pending output from the slot is then awaited and the
+// stage reads prepare until workgroup_prepared, which empties the workgroup's
+// VTCM partition again for its execute, as between a prepare and its execute.
+// The worker's next workgroup, if put off, then asks to prepare again.
+uint32_t hexagon_runtime_workgroup_prepare_late(void);
+void hexagon_runtime_workgroup_prepared(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state);
 
 // For a task with prepare: bit 0 is 0 in prepare and 1 in execute; bit 1
 // selects one of two persistent buffer slots. The same item has the same slot

@@ -185,6 +185,17 @@ void *hexagon_runtime_vtcm_persistent(
     const hexagon_executable_workgroup_state_t *workgroup_state, size_t offset,
     size_t nbytes);
 
+// A merged dispatch's view of its partition for one call: the partition, its
+// dispatch-shared storage the call's nbytes from offset on, its persistent
+// storage from persistent_offset on (2 KiB aligned). The merged dispatch
+// passes the call the view in its workgroup state; view holds
+// HEXAGON_RT_VTCM_VIEW_BYTES.
+#define HEXAGON_RT_VTCM_VIEW_BYTES 64
+void hexagon_runtime_vtcm_view(
+    const hexagon_executable_workgroup_state_t *workgroup_state,
+    hexagon_rt_vtcm_partition_t *view, size_t offset, size_t nbytes,
+    size_t persistent_offset);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif // __cplusplus

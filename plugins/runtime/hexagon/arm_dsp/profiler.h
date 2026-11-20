@@ -46,6 +46,7 @@ static const hexagon_pmu_counters_ids_t default_ids = {
   HEXAGON_PROFILER_ZONE(FILL, "Fill")                                          \
   HEXAGON_PROFILER_ZONE(MEMORY_MANAGEMENT, "Mem Management")                   \
   HEXAGON_PROFILER_ZONE(MARKER, "Marker")                                      \
+  HEXAGON_PROFILER_ZONE(MERGED_CALL, "Merged call")                            \
   HEXAGON_PROFILER_ZONE(UNKNOWN, "Unknown")
 
 typedef enum iree_hal_hexagon_profiler_zone_types_s {
@@ -116,6 +117,13 @@ typedef struct hexagon_rt_prof_record_s {
   // buffer: dispatches may run concurrently, so records are not in command
   // order.
   uint32_t command_index;
+
+  // For MERGED_CALL records: which call of the merged dispatch at
+  // command_index, the workgroups of it this thread ran from start to stop,
+  // and the ticks they ran.
+  uint32_t call_ordinal;
+  uint32_t call_workgroups;
+  uint64_t call_busy_ticks;
 } __attribute__((packed)) hexagon_rt_prof_record_t;
 
 _Static_assert(sizeof(hexagon_rt_prof_record_t) % 4 == 0,

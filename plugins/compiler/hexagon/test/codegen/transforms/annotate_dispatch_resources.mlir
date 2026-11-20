@@ -517,3 +517,33 @@ hal.executable private @persistent_views {
     }
   }
 }
+
+// -----
+
+// A pipelined payload's slots and its prepare, as its codegen recorded them
+// on the function, reach the export through the call.
+// CHECK-LABEL: hal.executable private @slots
+// CHECK: iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 6144, persistent_vtcm_bytes = 6144, pipelined_workgroups = true, persistent_slot_bytes = 4096, constant_prepare = true>
+hal.executable private @slots {
+  hal.executable.variant public @hexagon target(#hal.executable.target<"hexagon", "embedded-elf-hexagon", {}>) {
+    hal.executable.export public @entry ordinal(0) layout(#hal.pipeline.layout<bindings = []>) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    builtin.module {
+      llvm.func @hexagon_runtime_vtcm_persistent(!llvm.ptr, i32, i32) -> !llvm.ptr
+      llvm.func @hexagon_runtime_workgroup_stage() -> i32
+      llvm.func @payload(%state: !llvm.ptr) attributes {hexagon.constant_prepare, hexagon.persistent_slot_bytes = 4096 : i64} {
+        %offset = llvm.mlir.constant(0 : i32) : i32
+        %size = llvm.mlir.constant(6144 : i32) : i32
+        %stage = llvm.call @hexagon_runtime_workgroup_stage() : () -> i32
+        %pool = llvm.call @hexagon_runtime_vtcm_persistent(%state, %offset, %size) : (!llvm.ptr, i32, i32) -> !llvm.ptr
+        llvm.return
+      }
+      func.func @entry(%state: !llvm.ptr) {
+        llvm.call @payload(%state) : (!llvm.ptr) -> ()
+        return
+      }
+    }
+  }
+}

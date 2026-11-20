@@ -24,6 +24,11 @@ std::optional<RuntimeExecution> getRuntimeExecution(llvm::StringRef name) {
              RuntimeExecution::Scalar)
       .Cases({kVtcmSharedFnName, kWorkgroupWaitFnName, kWorkgroupPublishFnName},
              RuntimeExecution::Scalar)
+      .Cases({kWorkgroupRebaseFnName, kReturnedAddFnName, kReturnedWaitFnName,
+              kVtcmViewFnName, kWorkgroupPrepareNowFnName,
+              kWorkgroupPrepareLateFnName, kWorkgroupPreparedFnName,
+              kCallEndFnName},
+             RuntimeExecution::Scalar)
       .Cases({"hexagon_runtime_dma_start", "hexagon_runtime_dma_wait",
               "hexagon_runtime_dma2d_start",
               "hexagon_runtime_dma2d_start_counted"},
@@ -81,6 +86,14 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert(kWorkgroupDmaAwaitFnName);
     set.insert(kWorkgroupWaitFnName);
     set.insert(kWorkgroupPublishFnName);
+    set.insert(kWorkgroupRebaseFnName);
+    set.insert(kReturnedAddFnName);
+    set.insert(kCallEndFnName);
+    set.insert(kReturnedWaitFnName);
+    set.insert(kVtcmViewFnName);
+    set.insert(kWorkgroupPrepareNowFnName);
+    set.insert(kWorkgroupPrepareLateFnName);
+    set.insert(kWorkgroupPreparedFnName);
     // Threads inside a VTCM tile. The skel links hexagon-mlir's MLIR async
     // runtime, whose token, reference counting and error functions the
     // generated code calls directly. Group creation, thread launch and the

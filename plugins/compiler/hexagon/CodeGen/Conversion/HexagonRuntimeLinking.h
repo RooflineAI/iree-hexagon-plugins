@@ -41,6 +41,27 @@ inline constexpr llvm::StringLiteral kWorkgroupWaitFnName =
     "hexagon_runtime_workgroup_wait";
 inline constexpr llvm::StringLiteral kWorkgroupPublishFnName =
     "hexagon_runtime_workgroup_publish";
+// A merged dispatch's: its calls' wait base, counters and VTCM views.
+inline constexpr llvm::StringLiteral kWorkgroupRebaseFnName =
+    "hexagon_runtime_workgroup_rebase";
+inline constexpr llvm::StringLiteral kReturnedAddFnName =
+    "hexagon_runtime_returned_add";
+inline constexpr llvm::StringLiteral kReturnedWaitFnName =
+    "hexagon_runtime_returned_wait";
+inline constexpr llvm::StringLiteral kVtcmViewFnName =
+    "hexagon_runtime_vtcm_view";
+// A merged dispatch's calls, timed when profiled: void (i32 call, i64 start).
+inline constexpr llvm::StringLiteral kZoneBeginFnName =
+    "hexagon_runtime_zone_begin";
+inline constexpr llvm::StringLiteral kCallEndFnName =
+    "hexagon_runtime_call_end";
+// A merged dispatch's pipelined calls: prepare now or in the execute.
+inline constexpr llvm::StringLiteral kWorkgroupPrepareNowFnName =
+    "hexagon_runtime_workgroup_prepare_now";
+inline constexpr llvm::StringLiteral kWorkgroupPrepareLateFnName =
+    "hexagon_runtime_workgroup_prepare_late";
+inline constexpr llvm::StringLiteral kWorkgroupPreparedFnName =
+    "hexagon_runtime_workgroup_prepared";
 // Allocator of the coroutine frames of the async threads, in DDR:
 //   void *(int64_t alignment, int64_t size) and void (void *)
 inline constexpr llvm::StringLiteral kCoroAllocFnName =

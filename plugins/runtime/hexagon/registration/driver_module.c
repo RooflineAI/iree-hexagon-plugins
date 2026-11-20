@@ -22,6 +22,11 @@ IREE_FLAG(int32_t, hexagon_max_concurrent_dispatches, 0,
           "time. 0 selects the number of HVX contexts, 1 executes\n"
           "sequentially. Must not exceed the number of HVX contexts.");
 
+IREE_FLAG(int32_t, hexagon_profiler_extra_records_per_dispatch, -1,
+          "Profiler records the Hexagon DSP may add per dispatch past its\n"
+          "own: a merged dispatch's, one per worker and call. -1 keeps the\n"
+          "device's default.");
+
 IREE_FLAG(int32_t, hexagon_dsp_residency_budget_mib,
           IREE_HAL_HEXAGON_DEFAULT_DSP_RESIDENCY_BUDGET_MIB,
           "Max. MiB of buffers the Hexagon DSP keeps mapped. Unused ones are\n"
@@ -102,6 +107,10 @@ static iree_status_t iree_hal_hexagon_driver_factory_try_create(
   }
   options.default_device_options.dsp_residency_budget_mib =
       (uint32_t)FLAG_hexagon_dsp_residency_budget_mib;
+  if (FLAG_hexagon_profiler_extra_records_per_dispatch >= 0) {
+    options.default_device_options.profiler_extra_records_per_dispatch =
+        (uint32_t)FLAG_hexagon_profiler_extra_records_per_dispatch;
+  }
 
   status = iree_hal_hexagon_driver_create(driver_name, &options, host_allocator,
                                           out_driver);

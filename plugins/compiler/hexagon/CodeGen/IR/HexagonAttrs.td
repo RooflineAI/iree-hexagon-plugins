@@ -120,6 +120,10 @@ def IREEHexagon_DispatchResourcesAttr :
     `vtcm_bytes` that survives entry calls. `pipelined_workgroups` invokes the
     entry once to prepare and once to execute, with one item of lookahead;
     it requires threads=1 and no HMX instructions on the worker.
+    `persistent_slot_bytes` is the part of the persistent bytes each of the
+    two slots takes, the first or the last, 0 if unknown; with
+    `constant_prepare`, the prepare reads only what no dispatch writes, so a
+    merged dispatch may run it before the calls ahead of it are done.
 
     `vtcm_bytes` bounds the peak private VTCM each workgroup allocates, 0 if it does not
     use VTCM, and `kUnboundedVTCMBytes` (INT64_MAX) if it cannot be bounded,
@@ -136,7 +140,9 @@ def IREEHexagon_DispatchResourcesAttr :
     DefaultValuedParameter<"int64_t", "0">:$shared_vtcm_bytes,
     DefaultValuedParameter<"bool", "false">:$ordered_workgroups,
     DefaultValuedParameter<"int64_t", "0">:$persistent_vtcm_bytes,
-    DefaultValuedParameter<"bool", "false">:$pipelined_workgroups
+    DefaultValuedParameter<"bool", "false">:$pipelined_workgroups,
+    DefaultValuedParameter<"int64_t", "0">:$persistent_slot_bytes,
+    DefaultValuedParameter<"bool", "false">:$constant_prepare
   );
   let assemblyFormat = [{
     `<` `hvx` `=` $hvx `,` `hmx` `=` $hmx `,`
@@ -144,7 +150,9 @@ def IREEHexagon_DispatchResourcesAttr :
     (`,` `shared_vtcm_bytes` `=` $shared_vtcm_bytes^)?
     (`,` `ordered_workgroups` `=` $ordered_workgroups^)?
     (`,` `persistent_vtcm_bytes` `=` $persistent_vtcm_bytes^)?
-    (`,` `pipelined_workgroups` `=` $pipelined_workgroups^)? `>`
+    (`,` `pipelined_workgroups` `=` $pipelined_workgroups^)?
+    (`,` `persistent_slot_bytes` `=` $persistent_slot_bytes^)?
+    (`,` `constant_prepare` `=` $constant_prepare^)? `>`
   }];
   let genVerifyDecl = 1;
   let extraClassDeclaration = [{

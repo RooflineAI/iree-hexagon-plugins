@@ -17,6 +17,15 @@ namespace mlir::iree_compiler::hexagon::target {
 // a merged dispatch, empty if it can.
 std::string refuseMergedCall(IREE::HAL::ExecutableExportOp exportOp);
 
+// TargetBackend::refuseMergedLevels: why one merged dispatch can't hold the
+// calls of |levels|, empty if it can.
+std::string refuseMergedLevels(
+    ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels);
+// The VTCM a merged dispatch of |levels| leaves free while it holds as many
+// workers as each of its calls would alone.
+std::optional<int64_t> mergedResidentBytes(
+    ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels);
+
 // TargetBackend::emitMergedDispatch: the merged dispatch's function and its
 // resources.
 LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,

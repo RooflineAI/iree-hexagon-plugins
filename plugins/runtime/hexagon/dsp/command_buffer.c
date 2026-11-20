@@ -710,6 +710,8 @@ typedef struct hexa_cmd_buf_task_s {
   size_t persistent_bytes;
   bool pipelined_workgroups;
   hexagon_rt_prof_zones_t worker_zones[HEXAGON_RT_TEAM_WORKERS];
+  /// each worker's timed call of a merged dispatch, when profiled
+  hexagon_rt_prof_call_t worker_calls[HEXAGON_RT_TEAM_WORKERS];
   bool ordered_workgroups;
   uint32_t workgroups_left;
   uint32_t profile_started;
@@ -975,6 +977,12 @@ hexa_cmd_buf_run_dispatch(hexa_cmd_buf_task_t *task) {
   hexagon_rt_prof_zones_t zones;
   profiler_zones_begin(task->dispatch_state.prof_context, task->command_index,
                        &zones);
+  hexagon_rt_prof_call_t call;
+  if (task->dispatch_state.prof_context) {
+    profiler_call_begin(&call, task->dispatch_state.prof_context,
+                        task->command_index);
+    zones.call = &call;
+  }
 
   // for now, run all workgroups sequentially
   for (uint16_t wg_id_z = 0; wg_id_z < dispatch_state->workgroup_count_z;
@@ -1009,6 +1017,7 @@ hexa_cmd_buf_run_dispatch(hexa_cmd_buf_task_t *task) {
                "workgroup (%u, %u, %u)",
                task->func_name ? task->func_name : "(unnamed)", ret,
                (unsigned)wg_id_x, (unsigned)wg_id_y, (unsigned)wg_id_z);
+          profiler_call_flush(zones.call);
           profiler_zones_end();
           profiler_measurement_finish_and_record(prof_dispatch_record);
           return HEXA_CMD_BUF_TASK_FAILED;
@@ -1017,6 +1026,7 @@ hexa_cmd_buf_run_dispatch(hexa_cmd_buf_task_t *task) {
     }
   }
 
+  profiler_call_flush(zones.call);
   profiler_zones_end();
   profiler_measurement_finish_and_record(prof_dispatch_record);
   return HEXA_CMD_BUF_TASK_SUCCEEDED;
@@ -1047,6 +1057,14 @@ static void hexa_cmd_buf_finish_dispatch(hexa_cmd_buf_sched_t *sched,
   hexagon_rt_release_vtcm_partition(&sched->vtcm_spare, &task->vtcm_partition);
   hexa_cmd_buf_release_paged(task);
   task->in_flight = false;
+}
+
+// Ends a team dispatch's KERNEL record, on the thread that finished it last:
+// every worker is done, so it records each worker's timed call too.
+static void hexa_cmd_buf_finish_kernel_record(hexa_cmd_buf_task_t *task) {
+  for (uint32_t w = 0; w < HEXAGON_RT_TEAM_WORKERS; ++w)
+    profiler_call_flush(&task->worker_calls[w]);
+  profiler_measurement_finish_and_record(task->kernel_record);
 }
 
 // One workgroup on a team worker. Its VTCM allocator state is private even
@@ -1093,9 +1111,11 @@ static int hexa_cmd_buf_run_workgroup(void *argument, uint32_t index,
     }
   }
   hexagon_rt_prof_zones_t zones;
-  profiler_zones_begin(dispatch.prof_context, task->command_index,
-                       task->pipelined_workgroups ? &task->worker_zones[worker]
-                                                  : &zones);
+  hexagon_rt_prof_zones_t *installed =
+      task->pipelined_workgroups ? &task->worker_zones[worker] : &zones;
+  profiler_zones_begin(dispatch.prof_context, task->command_index, installed);
+  if (dispatch.prof_context)
+    installed->call = &task->worker_calls[worker];
   bool counters = dispatch.prof_context && dispatch.prof_context->counter_rows;
   uint64_t entered = counters ? hexagon_runtime_zone_begin() : 0;
   int error = task->dispatch_func(task->environment, &dispatch, &workgroup);
@@ -1111,7 +1131,7 @@ static int hexa_cmd_buf_run_workgroup(void *argument, uint32_t index,
     profiler_zones_end();
   if (!task->pipelined_workgroups && dispatch.prof_context &&
       __atomic_fetch_sub(&task->workgroups_left, 1, __ATOMIC_ACQ_REL) == 1)
-    profiler_measurement_finish_and_record(task->kernel_record);
+    hexa_cmd_buf_finish_kernel_record(task);
   return error;
 }
 
@@ -1125,7 +1145,7 @@ static void hexa_cmd_buf_finish_worker(void *argument, uint32_t worker) {
   profiler_zones_end();
   if (task->dispatch_state.prof_context &&
       __atomic_fetch_sub(&task->workgroups_left, 1, __ATOMIC_ACQ_REL) == 1)
-    profiler_measurement_finish_and_record(task->kernel_record);
+    hexa_cmd_buf_finish_kernel_record(task);
 }
 
 // A master that waits this long for any dispatch reports the ones in flight,
@@ -1392,6 +1412,12 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
       task->pipelined_workgroups ? workers : (uint32_t)workgroups;
   task->profile_started = 0;
   task->kernel_record = NULL;
+  if (task->dispatch_state.prof_context) {
+    for (uint32_t w = 0; w < HEXAGON_RT_TEAM_WORKERS; ++w)
+      profiler_call_begin(&task->worker_calls[w],
+                          task->dispatch_state.prof_context,
+                          task->command_index);
+  }
   // Do not zero the completion window here: a large aggregate assignment can
   // take an HVX context on the master. Submit initializes it with scalar
   // stores.

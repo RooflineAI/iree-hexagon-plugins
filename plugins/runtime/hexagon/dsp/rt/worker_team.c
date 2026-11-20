@@ -3,6 +3,7 @@
 
 #include "hexagon/dsp/rt/worker_team.h"
 #include "hexagon/dsp/rt/profiler.h"
+#include "hexagon/dsp/rt/vtcm_partition.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -38,17 +39,28 @@ typedef struct hexagon_rt_worker_s {
   hexagon_rt_hmx_request_t hmx;
   hexagon_rt_team_task_t *task;
   uint32_t workgroup;
+  uint32_t base; // workgroup_rebase's, until the workgroup returns
   bool published;
   uint32_t stage;
   int prepare_error[2];
+  // A merged dispatch's: each slot's call (workgroup_prepare_now), NO_KEY
+  // once executed, and whether its prepare waits for its execute.
+  uint32_t key[2];
+  bool late[2];
+  uint32_t held[2]; // each slot's workgroup
+  uint32_t slice;
   struct {
     uint32_t tokens[HEXAGON_RT_CHANNEL_TRANSFERS];
     uint32_t count;
     uint32_t owner;
+    uint32_t key; // the slot's call when saved
     bool busy;
     bool publish;
+    bool returned; // count the owner returned once complete
   } dma[2][2]; // [buffer slot][input/output]
 } hexagon_rt_worker_t;
+
+#define NO_KEY UINT32_MAX
 
 struct hexagon_rt_team_s {
   hexagon_rt_worker_t workers[HEXAGON_RT_TEAM_WORKERS];
@@ -157,6 +169,9 @@ static void prepare_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
   worker->workgroup = index;
   // The slot's last inputs were awaited by its last execute: none are saved.
   worker->dma[slot][0].owner = UINT32_MAX;
+  worker->key[slot] = NO_KEY;
+  worker->late[slot] = false;
+  worker->held[slot] = index;
   worker->prepare_error[slot] =
       worker->task->prepare(worker->task->context, index, slice);
   record_error(worker->task, worker->prepare_error[slot]);
@@ -171,6 +186,7 @@ static void execute_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
   hexagon_rt_team_task_t *task = worker->task;
   worker->stage = (slot << 1) | 1;
   worker->workgroup = index;
+  worker->base = 0;
   worker->published = false;
   if (task->prepare && worker->prepare_error[slot]) {
     await_dma(worker, slot, 0);
@@ -179,6 +195,7 @@ static void execute_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
   }
   CHECK(!worker->hmx.leased);
   CHECK(!worker->dma[slot][0].busy);
+  worker->key[slot] = NO_KEY;
   if (task->ordered && !worker->published) {
     if (worker->dma[slot][1].busy && worker->dma[slot][1].owner == index)
       worker->dma[slot][1].publish = true;
@@ -232,6 +249,8 @@ static void worker_main(void *argument) {
       if (task->prepare) {
         uint32_t index;
         unsigned slot = 0;
+        worker->key[0] = worker->key[1] = NO_KEY;
+        worker->slice = slice;
         while (!claim_workgroup(task, &index)) {
           if (index >= task->workgroups)
             break;
@@ -415,6 +434,7 @@ void hexagon_rt_team_submit(hexagon_rt_team_t *team,
     relax();
   }
   task->next = 0;
+  task->workgroups_returned = 0;
   if (task->ordered) {
     task->workgroups_retired = 0;
     // Atomic scalar stores prevent memset/vectorization from taking an HVX
@@ -482,6 +502,7 @@ void hexagon_runtime_workgroup_wait(uint32_t predecessor) {
     return;
   CHECK(worker->task && worker->task->ordered);
   CHECK(worker->stage & 1);
+  predecessor += worker->base;
   CHECK(predecessor < worker->workgroup);
   // A previous output of this worker may itself be in the waited prefix.
   // Retire it before waiting for another worker to advance the prefix.
@@ -492,6 +513,102 @@ void hexagon_runtime_workgroup_wait(uint32_t predecessor) {
   while (__atomic_load_n(&worker->task->workgroups_retired, __ATOMIC_ACQUIRE) <=
          predecessor)
     relax();
+}
+
+void hexagon_runtime_workgroup_rebase(uint32_t base) {
+  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+  if (worker)
+    worker->base = base;
+}
+
+static void count_returned(hexagon_rt_team_task_t *task) {
+  publish();
+  __atomic_fetch_add(&task->workgroups_returned, 1, __ATOMIC_RELEASE);
+}
+
+void hexagon_runtime_returned_add(void) {
+  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+  if (!worker)
+    return;
+  // A pipelined workgroup's outputs may still be in flight: it returned once
+  // they land (await_dma).
+  unsigned slot = worker->stage >> 1;
+  if (worker->task->prepare && worker->dma[slot][1].busy &&
+      worker->dma[slot][1].owner == worker->workgroup) {
+    worker->dma[slot][1].returned = true;
+    return;
+  }
+  count_returned(worker->task);
+}
+
+void hexagon_runtime_returned_wait(uint32_t value) {
+  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+  if (!worker)
+    return;
+  // This worker's own uncounted workgroups may be among those awaited.
+  for (unsigned slot = 0; slot < 2; ++slot)
+    if (worker->dma[slot][1].busy && worker->dma[slot][1].returned)
+      await_dma(worker, slot, 1);
+  while (__atomic_load_n(&worker->task->workgroups_returned,
+                         __ATOMIC_ACQUIRE) < value)
+    relax();
+}
+
+// Another call's output from the slot `key` takes, whose storage there may
+// overlap `key`'s. The merged dispatch keeps the two slots apart.
+static void await_other_output(hexagon_rt_worker_t *worker, unsigned slot,
+                               uint32_t key) {
+  if (worker->dma[slot][1].busy && worker->dma[slot][1].key != key)
+    await_dma(worker, slot, 1);
+}
+
+uint32_t hexagon_runtime_workgroup_prepare_now(uint32_t key, uint32_t value) {
+  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+  CHECK(worker && worker->task && worker->task->prepare &&
+        !(worker->stage & 1) && key != NO_KEY);
+  unsigned slot = worker->stage >> 1;
+  worker->key[slot] = key;
+  // Preparing must not wait for a workgroup: put off until the execute. Nor
+  // may it queue its DMA ahead of the loads of the workgroup this worker
+  // runs first, put off to its execute: it then asks again past them
+  // (workgroup_prepared).
+  if (worker->late[slot ^ 1] ||
+      __atomic_load_n(&worker->task->workgroups_returned, __ATOMIC_ACQUIRE) <
+          value) {
+    worker->late[slot] = true;
+    return 0;
+  }
+  await_other_output(worker, slot, key);
+  return 1;
+}
+
+uint32_t hexagon_runtime_workgroup_prepare_late(void) {
+  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+  CHECK(worker && worker->task && worker->task->prepare && (worker->stage & 1));
+  unsigned slot = worker->stage >> 1;
+  if (!worker->late[slot])
+    return 0;
+  worker->late[slot] = false;
+  await_other_output(worker, slot, worker->key[slot]);
+  worker->stage = slot << 1;
+  return 1;
+}
+
+void hexagon_runtime_workgroup_prepared(
+    const hexagon_executable_workgroup_state_t *workgroup_state) {
+  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+  CHECK(worker && worker->task && !(worker->stage & 1));
+  hexagon_rt_vtcm_partition_reset(workgroup_state->vtcm_partition);
+  worker->stage |= 1;
+  // The worker's next workgroup, put off because its level could not start
+  // yet, asks again: during this one's execute, past this one's level.
+  unsigned slot = worker->stage >> 1, other = slot ^ 1;
+  if (worker->late[other]) {
+    uint32_t stage = worker->stage, index = worker->workgroup;
+    prepare_workgroup(worker, worker->held[other], worker->slice, other);
+    worker->stage = stage;
+    worker->workgroup = index;
+  }
 }
 
 uint32_t hexagon_runtime_workgroup_stage(void) {
@@ -513,8 +630,10 @@ void hexagon_runtime_workgroup_dma_save(uint32_t token, uint32_t channel) {
     worker->dma[slot][channel].count = 0;
   worker->dma[slot][channel].tokens[worker->dma[slot][channel].count++] = token;
   worker->dma[slot][channel].owner = worker->workgroup;
+  worker->dma[slot][channel].key = worker->key[slot];
   worker->dma[slot][channel].busy = true;
   worker->dma[slot][channel].publish = false;
+  worker->dma[slot][channel].returned = false;
 }
 
 static void await_dma(hexagon_rt_worker_t *worker, unsigned slot,
@@ -530,6 +649,9 @@ static void await_dma(hexagon_rt_worker_t *worker, unsigned slot,
   if (worker->dma[slot][channel].publish)
     publish_workgroup(worker->task, worker->dma[slot][channel].owner);
   worker->dma[slot][channel].publish = false;
+  if (worker->dma[slot][channel].returned)
+    count_returned(worker->task);
+  worker->dma[slot][channel].returned = false;
 }
 
 void hexagon_runtime_workgroup_dma_await(uint32_t channel) {

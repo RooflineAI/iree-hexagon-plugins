@@ -230,3 +230,26 @@ void *hexagon_runtime_vtcm_persistent(
   return partition->persistent_base ? partition->persistent_base + offset
                                     : nullptr;
 }
+
+static_assert(sizeof(hexagon_rt_vtcm_partition_t) <= HEXAGON_RT_VTCM_VIEW_BYTES,
+              "a merged dispatch's view must hold a partition");
+
+void hexagon_runtime_vtcm_view(
+    const hexagon_executable_workgroup_state_t *workgroup_state,
+    hexagon_rt_vtcm_partition_t *view, size_t offset, size_t nbytes,
+    size_t persistent_offset) {
+  const hexagon_rt_vtcm_partition_t *partition =
+      workgroup_state->vtcm_partition;
+  if (offset % 128 || offset > partition->shared_size ||
+      nbytes > partition->shared_size - offset || persistent_offset % 2048 ||
+      persistent_offset > partition->persistent_size)
+    partition_overflow(partition, nbytes);
+  *view = *partition;
+  view->shared_base =
+      partition->shared_base ? partition->shared_base + offset : nullptr;
+  view->shared_size = nbytes;
+  // The front still starts past all of the persistent storage.
+  if (partition->persistent_base)
+    view->persistent_base += persistent_offset;
+  view->persistent_size -= persistent_offset;
+}

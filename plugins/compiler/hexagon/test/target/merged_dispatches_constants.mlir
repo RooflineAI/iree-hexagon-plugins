@@ -4,7 +4,7 @@
 // --iree-hexagon-megakernel-constant-mib of constants: the runtime pages a
 // large model's weights through its residency budget and holds all of a
 // dispatch's at once. Each dispatch reads half a MiB of a constant of its
-// own: the first two fit 1 MiB together, the third cuts.
+// own: the first two fit 1 MiB together, the third cuts and stays as it is.
 
 #layout = #hal.pipeline.layout<bindings = [
   #hal.pipeline.binding<storage_buffer, ReadOnly>,
@@ -28,7 +28,7 @@ hal.executable private @ex0 {
   }
 }
 
-// CHECK: remark: merged 3 dispatches into 2; cut at constant bytes ×1
+// CHECK: remark: merged 2 dispatches into 1; cut at constant bytes ×1
 
 // CHECK-LABEL: util.func public @main
 util.func public @main(%w0: !stream.resource<constant>, %w1: !stream.resource<constant>, %w2: !stream.resource<constant>) -> !stream.timepoint {
@@ -44,9 +44,8 @@ util.func public @main(%w0: !stream.resource<constant>, %w1: !stream.resource<co
     // CHECK-NEXT:   rw %[[B:.+]][{{.+}}] : !stream.resource<transient>
     // CHECK-NEXT:   ro %[[A1:.+]][{{.+}}] : !stream.resource<constant>
     // CHECK-NEXT: {{^ *}}}{{$}}
-    // CHECK-NEXT: stream.cmd.dispatch @tc_megakernel::@embedded_elf_hexagon::@tc_mk1[%{{.+}}] {
+    // CHECK-NEXT: stream.cmd.dispatch @ex0::@embedded_elf_hexagon::@d0 {
     // CHECK-NEXT:   ro %[[A2:.+]][{{.+}}] : !stream.resource<constant>
-    // CHECK-NEXT:   rw %[[B]][{{.+}}] : !stream.resource<transient>
     stream.cmd.dispatch @ex0::@embedded_elf_hexagon::@d0 {
       ro %a0[%c0 for %half] : !stream.resource<constant>{%half},
       wo %b[%c0 for %c64] : !stream.resource<transient>{%c192}

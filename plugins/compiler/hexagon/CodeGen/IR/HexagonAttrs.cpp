@@ -48,7 +48,8 @@ LogicalResult DispatchResourcesAttr::verify(
     function_ref<InFlightDiagnostic()> emitError, bool hvx, bool hmx,
     int64_t threads, int64_t vtcmBytes, int64_t sharedVtcmBytes,
     bool orderedWorkgroups, int64_t persistentVtcmBytes,
-    bool pipelinedWorkgroups) {
+    bool pipelinedWorkgroups, int64_t persistentSlotBytes,
+    bool constantPrepare) {
   if (threads < 1)
     return emitError() << "threads must be at least 1, got " << threads;
   if (sharedVtcmBytes < 0 || sharedVtcmBytes > UINT32_MAX - 2047)
@@ -63,6 +64,11 @@ LogicalResult DispatchResourcesAttr::verify(
   if (pipelinedWorkgroups && (threads != 1 || hmx))
     return emitError()
            << "pipelined_workgroups requires threads = 1 and hmx = false";
+  if (persistentSlotBytes < 0 || persistentSlotBytes > persistentVtcmBytes)
+    return emitError()
+           << "persistent_slot_bytes must fit within persistent_vtcm_bytes";
+  if (constantPrepare && !pipelinedWorkgroups)
+    return emitError() << "constant_prepare requires pipelined_workgroups";
 
   return success();
 }

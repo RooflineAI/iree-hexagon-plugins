@@ -187,6 +187,10 @@ struct DispatchResources {
   bool orderedWorkgroups = false;
   bool pipelinedWorkgroups = false;
   int64_t persistentVtcmBytes = 0;
+  int64_t persistentSlotBytes = 0;
+  /// Whether every pipelined entry's prepare reads only constants; unset
+  /// without one.
+  std::optional<bool> constantPrepare;
   /// Set when the VTCM use cannot be bounded; the dispatch then declares
   /// `DispatchResourcesAttr::kUnboundedVTCMBytes`.
   bool vtcmUnbounded = false;
@@ -204,6 +208,14 @@ LogicalResult collectResources(FunctionOpInterface funcOp, SymbolTable &symbols,
                                DispatchResources &resources) {
   if (!visited.insert(funcOp).second || funcOp.isExternal())
     return success();
+  // A pipelined entry's slots and its prepare, as its codegen recorded them.
+  if (auto slot = funcOp->getAttrOfType<IntegerAttr>(
+          "hexagon.persistent_slot_bytes")) {
+    resources.persistentSlotBytes =
+        std::max(resources.persistentSlotBytes, slot.getInt());
+    resources.constantPrepare = resources.constantPrepare.value_or(true) &&
+                                funcOp->hasAttr("hexagon.constant_prepare");
+  }
   WalkResult walkResult = funcOp.walk([&](Operation *op) {
     if (isHmxOp(op)) {
       resources.hmx = true;
@@ -385,7 +397,10 @@ struct HexagonAnnotateDispatchResourcesPass
           DispatchResourcesAttr::get(
               &getContext(), resources.hvx, resources.hmx, threads, vtcmBytes,
               resources.sharedVtcmBytes, resources.orderedWorkgroups,
-              resources.persistentVtcmBytes, resources.pipelinedWorkgroups));
+              resources.persistentVtcmBytes, resources.pipelinedWorkgroups,
+              resources.persistentSlotBytes,
+              resources.pipelinedWorkgroups &&
+                  resources.constantPrepare.value_or(false)));
     }
   }
 };

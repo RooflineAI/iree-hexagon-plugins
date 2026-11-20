@@ -110,6 +110,25 @@ public:
     return target::refuseMergedCall(exportOp);
   }
 
+  std::string refuseMergedLevels(
+      llvm::ArrayRef<llvm::SmallVector<HAL::ExecutableExportOp>> levels)
+      const override {
+    return target::refuseMergedLevels(levels);
+  }
+
+  std::optional<int64_t> mergedResidentBytes(
+      llvm::ArrayRef<llvm::SmallVector<HAL::ExecutableExportOp>> levels)
+      const override {
+    return target::mergedResidentBytes(levels);
+  }
+
+  int64_t mergedResidentMinBytes() const override {
+    // shortcut: a size between the measured cases (SmolLM2 decode's few-KB
+    // vectors lost 0.2 ms in VTCM, GR00T's 157+ KB activations gained);
+    // replace with a cost model of the DDR bytes saved against the setup.
+    return hexagonOptions.megakernelResidentMinKiB << 10;
+  }
+
   std::optional<int64_t> maxMergedConstantBytes() const override {
     return hexagonOptions.megakernelConstantMiB << 20;
   }

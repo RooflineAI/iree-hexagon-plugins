@@ -1,13 +1,13 @@
 // RUN: iree-opt --pass-pipeline="builtin.module(iree-hal-merge-execution-regions{workers=1})" %s 2>&1 | FileCheck %s
 
 // Tests that Hexagon's dispatches merge as HexagonTargetBackend says: the two
-// dispatches before a pipelined one become one ordered dispatch whose
-// workgroups are theirs end to end (3 + 4, a constant the host's command
-// buffer can be recorded once with), the external resource's length a push
-// constant, its resources the largest VTCM slice of theirs; the pipelined
-// dispatch cuts the region and stays as it is. A
-// workgroup of the second op waits for the first op's (ticket 2), then calls
-// the private copy of the dispatch function.
+// dispatches before a direct HMX one become one dispatch whose workgroups are
+// theirs end to end (3 + 4, a constant the host's command buffer can be
+// recorded once with), the external resource's length a push constant, its
+// resources the largest VTCM slice of theirs; the direct HMX dispatch cuts the
+// region and stays as it is. A workgroup of the second op waits until the
+// runtime counted the first op's 3 returned, then calls the private copy of
+// the dispatch function.
 
 #layout = #hal.pipeline.layout<bindings = [
   #hal.pipeline.binding<storage_buffer, ReadOnly>,
@@ -58,7 +58,7 @@ hal.executable private @ex2 {
     hal.executable.export public @d2 ordinal(0) layout(#layout) count(%device: !hal.device) -> (index, index, index) {
       %c1 = arith.constant 1 : index
       hal.return %c1, %c1, %c1 : index, index, index
-    } <workgroup_size = [1 : index, 1 : index, 1 : index]> attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 1, vtcm_bytes = 2048, shared_vtcm_bytes = 0, ordered_workgroups = false, persistent_vtcm_bytes = 2048, pipelined_workgroups = true>}
+    } <workgroup_size = [1 : index, 1 : index, 1 : index]> attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 1, vtcm_bytes = 2048, shared_vtcm_bytes = 0, ordered_workgroups = false>}
     builtin.module {
       llvm.func @d2(%arg0: !llvm.ptr, %arg1: !llvm.ptr, %arg2: !llvm.ptr) -> i32 {
         %0 = llvm.mlir.constant(0 : i32) : i32
@@ -68,14 +68,16 @@ hal.executable private @ex2 {
   }
 }
 
-// CHECK: remark: merged 2 dispatches into 1; cut at pipelined workgroups ×1
+// CHECK: remark: merged 2 dispatches into 1; cut at direct HMX ×1
+// The calls a profile times, by the dispatches they were.
+// CHECK: remark: calls of tc_mk0: d0,d1
 
 // CHECK-LABEL: hal.executable private @tc_megakernel
 // CHECK:         hal.executable.variant public @embedded_elf_hexagon target(#{{.+}}) attributes {hexagon.native_runtime_linking}
 // CHECK:           hal.executable.export public @tc_mk0 ordinal(0)
-// CHECK:             attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 1, vtcm_bytes = 65536, ordered_workgroups = true>}
+// CHECK:             attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 1, vtcm_bytes = 65536>}
 // CHECK:           builtin.module
-// CHECK:             llvm.func @hexagon_runtime_workgroup_wait(i32) attributes {hal.import.static}
+// CHECK:             llvm.func @hexagon_runtime_returned_wait(i32) attributes {hal.import.static}
 // The two executables' entry_0 are two functions.
 // CHECK:             llvm.func internal @entry_0()
 // CHECK:             llvm.func internal @d0({{.+}}) -> i32 attributes {no_inline, sym_visibility = "private"}
@@ -84,7 +86,7 @@ hal.executable private @ex2 {
 // CHECK-NEXT:          llvm.call @[[ENTRY1]]()
 // CHECK:             llvm.func @tc_mk0(
 // CHECK:               llvm.call @d0(
-// CHECK:               llvm.call @hexagon_runtime_workgroup_wait(
+// CHECK:               llvm.call @hexagon_runtime_returned_wait(
 // CHECK:               llvm.call @d1(
 // CHECK-NOT:   hal.executable private @ex0
 // CHECK-NOT:   hal.executable private @ex1

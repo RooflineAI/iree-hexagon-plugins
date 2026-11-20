@@ -25,6 +25,7 @@ struct HexagonOptions {
   // default, and holds all of a dispatch's at once. Llama 3.2 3B's decode,
   // in 256 MiB allocations, was fastest at 512 (1 GiB pages more).
   int64_t megakernelConstantMiB = 512;
+  int64_t megakernelResidentMinKiB = 64;
 
   void bindOptions(mlir::iree_compiler::OptionsBinder &binder);
 };

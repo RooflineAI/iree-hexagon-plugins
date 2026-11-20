@@ -35,6 +35,12 @@ void HexagonOptions::bindOptions(mlir::iree_compiler::OptionsBinder &binder) {
       llvm::cl::cat(category),
       llvm::cl::desc("The most MiB of constants one merged dispatch binds "
                      "(--iree-hal-megakernel-workers); more cut its group."));
+  binder.opt<int64_t>(
+      "iree-hexagon-megakernel-resident-min-kib", megakernelResidentMinKiB,
+      llvm::cl::cat(category),
+      llvm::cl::desc("The smallest transient value, in KiB, a merged dispatch "
+                     "keeps in VTCM (--iree-hal-megakernel-resident); smaller "
+                     "ones stay in DDR, where L2 holds them."));
 }
 
 } // namespace mlir::iree_compiler::hexagon::target

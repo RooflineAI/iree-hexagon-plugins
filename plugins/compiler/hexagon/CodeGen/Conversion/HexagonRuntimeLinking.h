@@ -55,7 +55,10 @@ inline constexpr llvm::StringLiteral kZoneBeginFnName =
     "hexagon_runtime_zone_begin";
 inline constexpr llvm::StringLiteral kCallEndFnName =
     "hexagon_runtime_call_end";
-// A merged dispatch's pipelined calls: prepare now or in the execute.
+// A merged dispatch's pipelined calls: a workgroup's level, then prepare now
+// or in the execute.
+inline constexpr llvm::StringLiteral kWorkgroupLevelFnName =
+    "hexagon_runtime_workgroup_level";
 inline constexpr llvm::StringLiteral kWorkgroupPrepareNowFnName =
     "hexagon_runtime_workgroup_prepare_now";
 inline constexpr llvm::StringLiteral kWorkgroupPrepareLateFnName =

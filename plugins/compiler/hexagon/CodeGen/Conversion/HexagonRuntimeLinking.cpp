@@ -25,9 +25,9 @@ std::optional<RuntimeExecution> getRuntimeExecution(llvm::StringRef name) {
       .Cases({kVtcmSharedFnName, kWorkgroupWaitFnName, kWorkgroupPublishFnName},
              RuntimeExecution::Scalar)
       .Cases({kWorkgroupRebaseFnName, kReturnedAddFnName, kReturnedWaitFnName,
-              kVtcmViewFnName, kWorkgroupPrepareNowFnName,
-              kWorkgroupPrepareLateFnName, kWorkgroupPreparedFnName,
-              kCallEndFnName},
+              kVtcmViewFnName, kWorkgroupLevelFnName,
+              kWorkgroupPrepareNowFnName, kWorkgroupPrepareLateFnName,
+              kWorkgroupPreparedFnName, kCallEndFnName},
              RuntimeExecution::Scalar)
       .Cases({"hexagon_runtime_dma_start", "hexagon_runtime_dma_wait",
               "hexagon_runtime_dma2d_start",
@@ -91,6 +91,7 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert(kCallEndFnName);
     set.insert(kReturnedWaitFnName);
     set.insert(kVtcmViewFnName);
+    set.insert(kWorkgroupLevelFnName);
     set.insert(kWorkgroupPrepareNowFnName);
     set.insert(kWorkgroupPrepareLateFnName);
     set.insert(kWorkgroupPreparedFnName);

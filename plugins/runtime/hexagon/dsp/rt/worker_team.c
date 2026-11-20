@@ -48,6 +48,12 @@ typedef struct hexagon_rt_worker_s {
   uint32_t key[2];
   bool late[2];
   uint32_t held[2]; // each slot's workgroup
+  // Each slot's level: it starts once level[0] workgroups returned and ends
+  // before level[1].
+  uint32_t level[2][2];
+  // The next workgroup, claimed past the current one's level's wait:
+  // AHEAD_PENDING until then, NO_KEY if none.
+  uint32_t ahead;
   uint32_t slice;
   struct {
     uint32_t tokens[HEXAGON_RT_CHANNEL_TRANSFERS];
@@ -61,6 +67,7 @@ typedef struct hexagon_rt_worker_s {
 } hexagon_rt_worker_t;
 
 #define NO_KEY UINT32_MAX
+#define AHEAD_PENDING (UINT32_MAX - 1)
 
 struct hexagon_rt_team_s {
   hexagon_rt_worker_t workers[HEXAGON_RT_TEAM_WORKERS];
@@ -141,10 +148,11 @@ static void publish_workgroup(hexagon_rt_team_task_t *task, uint32_t index) {
 
 // Nonblocking: a caller with a current item must execute it when the
 // completion window is full, rather than wait while withholding its result.
-static bool claim_workgroup(hexagon_rt_team_task_t *task, uint32_t *index) {
+static bool claim_workgroup_from(hexagon_rt_team_task_t *task, uint32_t *index,
+                                 uint32_t from) {
   *index = __atomic_load_n(&task->next, __ATOMIC_RELAXED);
   for (;;) {
-    if (*index >= task->workgroups ||
+    if (*index < from || *index >= task->workgroups ||
         (task->ordered && *index - __atomic_load_n(&task->workgroups_retired,
                                                    __ATOMIC_ACQUIRE) >=
                               HEXAGON_RT_COMPLETION_WINDOW))
@@ -153,6 +161,10 @@ static bool claim_workgroup(hexagon_rt_team_task_t *task, uint32_t *index) {
                                     __ATOMIC_RELAXED, __ATOMIC_RELAXED))
       return true;
   }
+}
+
+static bool claim_workgroup(hexagon_rt_team_task_t *task, uint32_t *index) {
+  return claim_workgroup_from(task, index, 0);
 }
 
 static void record_error(hexagon_rt_team_task_t *task, int error) {
@@ -172,6 +184,7 @@ static void prepare_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
   worker->key[slot] = NO_KEY;
   worker->late[slot] = false;
   worker->held[slot] = index;
+  worker->level[slot][0] = worker->level[slot][1] = 0;
   worker->prepare_error[slot] =
       worker->task->prepare(worker->task->context, index, slice);
   record_error(worker->task, worker->prepare_error[slot]);
@@ -250,6 +263,7 @@ static void worker_main(void *argument) {
         uint32_t index;
         unsigned slot = 0;
         worker->key[0] = worker->key[1] = NO_KEY;
+        worker->ahead = NO_KEY;
         worker->slice = slice;
         while (!claim_workgroup(task, &index)) {
           if (index >= task->workgroups)
@@ -260,10 +274,25 @@ static void worker_main(void *argument) {
           prepare_workgroup(worker, index, slice, slot);
           for (;;) {
             uint32_t next;
-            bool claimed = claim_workgroup(task, &next);
+            // Waiting for its level with nothing prepared, this workgroup
+            // claims only a later level's before the wait, else its next one
+            // past it (returned_wait).
+            bool prepared = worker->key[slot] != NO_KEY && !worker->late[slot];
+            bool waits = !prepared && __atomic_load_n(&task->workgroups_returned,
+                                                      __ATOMIC_ACQUIRE) <
+                                          worker->level[slot][0];
+            bool claimed = claim_workgroup_from(
+                task, &next, waits ? worker->level[slot][1] : 0);
             if (claimed)
               prepare_workgroup(worker, next, slice, slot ^ 1);
+            else if (waits)
+              worker->ahead = AHEAD_PENDING;
             execute_workgroup(worker, index, slice, slot);
+            if (worker->ahead < task->workgroups) {
+              next = worker->ahead;
+              claimed = true;
+            }
+            worker->ahead = NO_KEY;
             if (!claimed) {
               // Do not wait for claim-window space while holding an item
               // that can retire its prefix. Execute it first, then drain any
@@ -552,6 +581,28 @@ void hexagon_runtime_returned_wait(uint32_t value) {
   while (__atomic_load_n(&worker->task->workgroups_returned,
                          __ATOMIC_ACQUIRE) < value)
     relax();
+  // Past its level's wait: claim the next workgroup the worker put off
+  // (workgroup_level) and prepare it in the other slot, as before an execute.
+  if (worker->ahead == AHEAD_PENDING) {
+    worker->ahead = NO_KEY;
+    uint32_t next;
+    if (claim_workgroup(worker->task, &next)) {
+      uint32_t stage = worker->stage, index = worker->workgroup;
+      prepare_workgroup(worker, next, worker->slice, (stage >> 1) ^ 1);
+      worker->stage = stage;
+      worker->workgroup = index;
+      worker->ahead = next;
+    }
+  }
+}
+
+void hexagon_runtime_workgroup_level(uint32_t first, uint32_t end) {
+  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+  CHECK(worker && worker->task && worker->task->prepare &&
+        !(worker->stage & 1) && first <= worker->workgroup &&
+        worker->workgroup < end);
+  worker->level[worker->stage >> 1][0] = first;
+  worker->level[worker->stage >> 1][1] = end;
 }
 
 // Another call's output from the slot `key` takes, whose storage there may

@@ -86,6 +86,14 @@ void hexagon_runtime_workgroup_rebase(uint32_t base);
 // output DMA completed; wait spins until value workgroups returned.
 void hexagon_runtime_returned_add(void);
 void hexagon_runtime_returned_wait(uint32_t value);
+// A merged dispatch's workgroup above its first level, in prepare: its level
+// holds workgroups `first` to `end` and starts once `first` returned. While it
+// hasn't, a worker whose workgroup prepared nothing ahead claims no other
+// workgroup of the level until past the level's wait
+// (hexagon_runtime_returned_wait): holding a second one while it waits would
+// keep it from a worker that could run it alongside. A later level's it may
+// claim, and prepare, during the wait.
+void hexagon_runtime_workgroup_level(uint32_t first, uint32_t end);
 // A merged dispatch's pipelined call `key` (its index in the dispatch), in
 // prepare: 1 if this workgroup prepares now, 0 if it prepares in its execute.
 // Not before `value` workgroups returned (its level's start, 0 for a prepare

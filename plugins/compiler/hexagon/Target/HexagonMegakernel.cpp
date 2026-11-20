@@ -26,7 +26,12 @@
 // - its pipelined workgroups (prepare, then execute, with the next one's
 //   prepare in between) stay pipelined: with any such call the merged
 //   dispatch is pipelined, and each worker's slice starts with an area of
-//   persistent slots (mergedPersistent). A call's slot 0 takes the area's
+//   persistent slots (mergedPersistent). Its prepare names a workgroup's
+//   level (hexagon_runtime_workgroup_level), so that a worker whose
+//   workgroup waits for its level, with nothing prepared, claims no other
+//   workgroup of that level until the wait is over, and leaves a short
+//   call's other workgroups to the workers that can run them alongside. A
+//   call's slot 0 takes the area's
 //   first bytes; in slot 1 its pool ends where the area ends, through its
 //   view (hexagon_runtime_vtcm_view), so that one call's slot 0 and another's
 //   slot 1 never meet. A workgroup prepares ahead once its level may start,
@@ -369,6 +374,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     steps.push_back({start, end, x, y, z});
     start = end;
   }
+  Value total = start;
 
   // The ticket's call: a binary search over their ends.
   SmallVector<Block *> stepBlocks;
@@ -415,8 +421,9 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
   auto when = [&](Value condition, Block *then, Block *otherwise) {
     LLVM::CondBrOp::create(b, loc, condition, then, otherwise);
   };
-  LLVM::LLVMFuncOp prepareNow, prepareLate, prepared;
+  LLVM::LLVMFuncOp level, prepareNow, prepareLate, prepared;
   if (pipelined) {
+    level = import(codegen::kWorkgroupLevelFnName, {i32, i32});
     prepareNow = import(codegen::kWorkgroupPrepareNowFnName, {i32, i32}, i32);
     prepareLate = import(codegen::kWorkgroupPrepareLateFnName, {}, i32);
     prepared = import(codegen::kWorkgroupPreparedFnName, {ptr});
@@ -513,6 +520,13 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
       Block *prepare = block(), *execute = block();
       when(preparing, prepare, execute);
       b.setInsertionPointToEnd(prepare);
+      if (call.level > 0) {
+        Value end = call.level + 1 < int64_t(levelStart.size())
+                        ? levelStart[call.level + 1]
+                        : total;
+        LLVM::CallOp::create(b, loc, level,
+                             ValueRange{first, trunc(end, i32)});
+      }
       if (!r.getPipelinedWorkgroups()) {
         // Nothing to prepare.
         ret(c(0, i32));

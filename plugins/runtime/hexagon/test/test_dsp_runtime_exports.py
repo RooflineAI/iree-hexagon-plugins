@@ -32,6 +32,7 @@ SYMBOLS = [
     "hexagon_runtime_returned_add",
     "hexagon_runtime_returned_wait",
     "hexagon_runtime_vtcm_view",
+    "hexagon_runtime_workgroup_level",
     "hexagon_runtime_workgroup_prepare_now",
     "hexagon_runtime_workgroup_prepare_late",
     "hexagon_runtime_workgroup_prepared",

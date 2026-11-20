@@ -121,6 +121,7 @@ iree_lit_test_suite(
             "target/executable_generation_and_dumping.mlir",
             "target/merged_dispatches.mlir",
             "target/merged_dispatches_constants.mlir",
+            "target/merged_dispatches_level.mlir",
             "target/merged_dispatches_ordered.mlir",
             "target/merged_dispatches_pipelined.mlir",
             "target/merged_dispatches_resident.mlir",

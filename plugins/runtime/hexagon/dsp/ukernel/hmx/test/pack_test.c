@@ -194,6 +194,21 @@ int main(int argc, char **argv) {
   failures += run_transposed_pack_case(&resource,
                                        "pack_transposed_aligned_ragged_37x51",
                                        37u, 51u, 64u, 2u, 2u, 0u);
+  // GR00T's head-split attention: Q (48 dims of 51 queries) and the image's
+  // V (48 dims of 81 keys), in rows of 64; then an odd count of interleave
+  // tiles, the last one alone, and a third of padding, in rows of 128.
+  failures += run_transposed_pack_case(&resource,
+                                       "pack_transposed_head_rows_48x51",
+                                       48u, 51u, 64u, 2u, 2u, 0u);
+  failures += run_transposed_pack_case(&resource,
+                                       "pack_transposed_head_rows_48x81",
+                                       48u, 81u, 64u, 2u, 3u, 0u);
+  failures += run_transposed_pack_case(&resource,
+                                       "pack_transposed_odd_tiles_80x45",
+                                       80u, 45u, 128u, 3u, 2u, 0u);
+  failures += run_transposed_pack_case(&resource,
+                                       "pack_transposed_padding_40x33",
+                                       40u, 33u, 64u, 3u, 2u, 0u);
   // A 3x3 window's weight [F][C][3][3] at one tap: C's stride is 9.
   failures += run_strided_pack_case(&resource, "pack_strided_full_64x64", 64u,
                                     64u, 9u, 576u, 2u, 2u, 0);

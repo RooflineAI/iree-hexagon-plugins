@@ -31,8 +31,11 @@ std::optional<RuntimeExecution> getRuntimeExecution(llvm::StringRef name) {
              RuntimeExecution::Scalar)
       .Cases({"hexagon_runtime_dma_start", "hexagon_runtime_dma_wait",
               "hexagon_runtime_dma2d_start",
-              "hexagon_runtime_dma2d_start_counted"},
+              "hexagon_runtime_dma2d_start_counted",
+              "hexagon_runtime_dma_finish"},
              RuntimeExecution::Scalar)
+      // A copy in VTCM it makes now, by HVX (rt/dma.h).
+      .Case("hexagon_runtime_dma2d_start_now", RuntimeExecution::HVX)
       .Cases({"hexagon_runtime_profiler_zone_begin",
               "hexagon_runtime_profiler_zone_end", "hexagon_runtime_zone_begin",
               "hexagon_runtime_zone_end"},
@@ -72,6 +75,8 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert(mlir::hexagon::getDMAStartFnName());
     set.insert(mlir::hexagon::getDMA2DStartFnName());
     set.insert("hexagon_runtime_dma2d_start_counted");
+    set.insert("hexagon_runtime_dma2d_start_now");
+    set.insert("hexagon_runtime_dma_finish");
     set.insert(mlir::hexagon::getDMAWaitFnName());
     for (bool isCroutonType : {false, true}) {
       set.insert(mlir::hexagonmem::getAllocFnName(isCroutonType));

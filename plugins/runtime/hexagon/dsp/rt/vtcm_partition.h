@@ -112,6 +112,14 @@ bool hexagon_rt_try_acquire_vtcm_partition(
 size_t hexagon_rt_vtcm_pool_size(void);
 
 /**
+ * @brief Whether `bytes` from `ptr` on lie in the global VTCM pool.
+ *
+ * Any thread may call it once the pool's owner acquired the pool: it reads
+ * only the pool's base and size.
+ */
+bool hexagon_rt_vtcm_contains(const void *ptr, size_t bytes);
+
+/**
  * @brief Return a partition to the global VTCM pool, or keep its block as the
  *        spare if it is larger than the spare, which then goes to the pool.
  *

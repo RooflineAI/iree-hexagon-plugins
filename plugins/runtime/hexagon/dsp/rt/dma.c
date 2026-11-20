@@ -8,7 +8,61 @@
 
 #include <stddef.h>
 
+#include "hexagon/dsp/rt/profiler.h"
+#include "hexagon/dsp/rt/vtcm_partition.h"
 #include "hexagon/dsp/slow_paths.h"
+
+// hexagon-mlir's RuntimeDMA.h declares it in C++.
+extern void hexagon_runtime_dma_wait(uint32_t token);
+
+// 128 bytes, one HVX vector.
+typedef uint8_t hexagon_rt_vector __attribute__((__vector_size__(128)));
+
+uint32_t hexagon_runtime_dma2d_start_now(
+    void *src, int src_space, void *dst, int dst_space, uint32_t width,
+    uint32_t height, uint32_t src_stride, uint32_t dst_stride, bool bypass_src,
+    bool bypass_dst, bool is_ordered, uint32_t cache_allocation_policy,
+    int *status) {
+  *status = 0;
+  if (width == 0 || height == 0)
+    return HEXAGON_RT_DMA_DONE;
+  // Rows of whole aligned vectors, as a pack's blocks of K are, whose both
+  // ends lie in VTCM: copied now.
+  size_t src_span = (size_t)(height - 1) * src_stride + width;
+  size_t dst_span = (size_t)(height - 1) * dst_stride + width;
+  bool vectors = (((uintptr_t)src | (uintptr_t)dst | src_stride | dst_stride |
+                   width) &
+                  (sizeof(hexagon_rt_vector) - 1)) == 0;
+  if (vectors && hexagon_rt_vtcm_contains(src, src_span) &&
+      hexagon_rt_vtcm_contains(dst, dst_span)) {
+    uint64_t began = hexagon_runtime_zone_begin();
+    for (uint32_t row = 0; row < height; ++row) {
+      const hexagon_rt_vector *s =
+          (const hexagon_rt_vector *)((uint8_t *)src + (size_t)row * src_stride);
+      hexagon_rt_vector *d =
+          (hexagon_rt_vector *)((uint8_t *)dst + (size_t)row * dst_stride);
+      for (uint32_t i = 0; i < width / sizeof(hexagon_rt_vector); ++i)
+        d[i] = s[i];
+    }
+    hexagon_runtime_zone_end("dma_now", began);
+    return HEXAGON_RT_DMA_DONE;
+  }
+  // A row of any length is one 1-D transfer, not a split 2-D one.
+  uint32_t token =
+      height == 1
+          ? hexagon_runtime_dma_start(src, src_space, dst, dst_space, width,
+                                      bypass_src, bypass_dst, status)
+          : hexagon_runtime_dma2d_start_counted(
+                src, src_space, dst, dst_space, width, height, src_stride,
+                dst_stride, bypass_src, bypass_dst, is_ordered,
+                cache_allocation_policy, status);
+  return hexagon_rt_dma_token(token);
+}
+
+void hexagon_runtime_dma_finish(uint32_t token) {
+  if (token != HEXAGON_RT_DMA_DONE)
+    hexagon_runtime_dma_wait(token);
+}
 
 uint32_t hexagon_runtime_dma2d_start_counted(
     void *src, int src_space, void *dst, int dst_space, uint32_t width,

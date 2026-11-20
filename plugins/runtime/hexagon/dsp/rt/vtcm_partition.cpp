@@ -99,6 +99,11 @@ bool hexagon_rt_try_acquire_vtcm_partition(
   return out_partition->base != NULL;
 }
 
+bool hexagon_rt_vtcm_contains(const void *ptr, size_t bytes) {
+  return ptr && HexagonAPI::Global()->getVtcmPool()->IsVtcm(
+                    const_cast<void *>(ptr), static_cast<unsigned>(bytes));
+}
+
 size_t hexagon_rt_vtcm_pool_size(void) {
   return partition_bytes(HexagonAPI::Global()->getVtcmPool(),
                          HEXAGON_RT_VTCM_PARTITION_ALL);

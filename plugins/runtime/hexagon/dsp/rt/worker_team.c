@@ -14,7 +14,8 @@
 #include "qurt.h"
 
 // UserDMA runtime import.
-extern void hexagon_runtime_dma_wait(uint32_t token);
+// rt/dma.h: generated code's tokens, HEXAGON_RT_DMA_DONE among them.
+extern void hexagon_runtime_dma_finish(uint32_t token);
 
 #define STACK_BYTES (64 * 1024)
 // An idle worker spins this long for the next task, then sleeps until the
@@ -693,7 +694,7 @@ static void await_dma(hexagon_rt_worker_t *worker, unsigned slot,
     return;
   uint64_t began = hexagon_runtime_zone_begin();
   for (uint32_t i = 0; i < worker->dma[slot][channel].count; ++i)
-    hexagon_runtime_dma_wait(worker->dma[slot][channel].tokens[i]);
+    hexagon_runtime_dma_finish(worker->dma[slot][channel].tokens[i]);
   hexagon_runtime_zone_end("dma_wait", began);
   worker->dma[slot][channel].busy = false;
   worker->dma[slot][channel].count = 0;

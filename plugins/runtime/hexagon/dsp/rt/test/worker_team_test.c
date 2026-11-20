@@ -7,11 +7,10 @@
 #include <string.h>
 
 #include "HAP_farf.h"
+#include "hexagon/dsp/rt/dma.h"
 #include "hexagon/dsp/rt/vtcm_partition.h"
 #include "hexagon/dsp/rt/worker_team.h"
 
-extern uint32_t hexagon_runtime_dma_start(void *, int, void *, int, uint32_t,
-                                          bool, bool, int *);
 #include "hexagon_types.h"
 #include "hvx_hexagon_protos.h"
 #include "qurt.h"
@@ -70,9 +69,29 @@ static int prepare(void *argument, uint32_t index, uint32_t worker) {
   unsigned slot = stage >> 1;
   uint32_t *buffer = out->buffers + (worker * 4 + slot) * WORDS;
   int status = 0;
-  uint32_t token =
-      hexagon_runtime_dma_start(out->source + index * WORDS, 1, buffer, 1,
-                                WORDS * 4, true, true, &status);
+  uint32_t token;
+  if (index % 4 == 1) {
+    // Both ends in the pool's VTCM, a row of whole vectors: copied at once,
+    // the done token through the channel.
+    token = hexagon_runtime_dma2d_start_now(out->source + index * WORDS, 1,
+                                            buffer, 1, WORDS * 4, 1, WORDS * 4,
+                                            WORDS * 4, true, true, false, 0,
+                                            &status);
+    if (token != HEXAGON_RT_DMA_DONE)
+      return 25;
+  } else if (index % 4 == 3) {
+    // Rows of half a vector: a DMA, its token through the channel.
+    token = hexagon_runtime_dma2d_start_now(out->source + index * WORDS, 1,
+                                            buffer, 1, WORDS * 2, 2, WORDS * 2,
+                                            WORDS * 2, true, true, false, 0,
+                                            &status);
+    if (token == HEXAGON_RT_DMA_DONE)
+      return 26;
+  } else {
+    token = hexagon_rt_dma_token(
+        hexagon_runtime_dma_start(out->source + index * WORDS, 1, buffer, 1,
+                                  WORDS * 4, true, true, &status));
+  }
   if (status)
     return 22;
   hexagon_runtime_workgroup_dma_save(token, 0);
@@ -151,7 +170,7 @@ static int run(void *argument, uint32_t index, uint32_t worker) {
                                   WORDS * 4, true, true, &status);
     if (status)
       return 26;
-    hexagon_runtime_workgroup_dma_save(token, 1);
+    hexagon_runtime_workgroup_dma_save(hexagon_rt_dma_token(token), 1);
   }
   if (!out->chain) {
     hexagon_runtime_workgroup_publish();
@@ -165,6 +184,12 @@ static int run(void *argument, uint32_t index, uint32_t worker) {
 int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
+  // A real token equal to the done token waits on its ring slot.
+  if (hexagon_rt_dma_token(HEXAGON_RT_DMA_DONE) != 0x7FFFFFFFu ||
+      hexagon_rt_dma_token(5) != 5) {
+    FARF(ALWAYS, "dma token mapping wrong");
+    return 1;
+  }
   hexagon_rt_team_t *team;
   int error = hexagon_rt_team_create(&team);
   if (error) {

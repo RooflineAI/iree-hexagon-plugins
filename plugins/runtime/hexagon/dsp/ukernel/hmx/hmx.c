@@ -428,6 +428,48 @@ iree_hexagon_hmx_pack_transposed_rows(uint8_t *dest0, uint8_t *dest1,
   }
 }
 
+// Both interleave tiles of rows exactly a vector apart, every tile of
+// other-rows: each pair of rows shuffled into both tiles' row pair, both
+// tiles transposed in registers, then stored. Interleave lanes past
+// `valid_interleave` (of 64) and other-rows past `valid_other` are zero. C's
+// pack_t_fast (gr00t_layers.c): the path after it, with the rows' stride a
+// runtime value, the loop over other-tiles outside and the tiles stored one
+// at a time, spilled twice the vectors and added 20 us a pair to C's
+// attention against pack_t_fast's (tq against tq+tf there); this, 4.
+static void iree_hexagon_hmx_pack_transposed_vector_rows(
+    uint8_t *dest0, uint8_t *dest1, const _Float16 *rows,
+    uint32_t valid_interleave, uint32_t valid_other, uint32_t other_tiles) {
+  const HVX_VectorPred columns =
+      Q6_Q_vsetq2_R(valid_interleave * (uint32_t)sizeof(_Float16));
+  for (uint32_t o_tile = 0; o_tile < other_tiles; ++o_tile) {
+    HVX_Vector low[HMX_TILE_VECTORS], high[HMX_TILE_VECTORS];
+#pragma unroll
+    for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p) {
+      const uint32_t r = o_tile * HMX_TILE + 2u * p;
+      const HVX_Vector *src =
+          (const HVX_Vector *)(rows + (size_t)r * 2u * HMX_TILE);
+      HVX_Vector v0 = r < valid_other
+                          ? Q6_V_vmux_QVV(columns, src[0], Q6_V_vzero())
+                          : Q6_V_vzero();
+      HVX_Vector v1 = r + 1u < valid_other
+                          ? Q6_V_vmux_QVV(columns, src[1], Q6_V_vzero())
+                          : Q6_V_vzero();
+      HVX_VectorPair packed = Q6_W_vshuff_VVR(v1, v0, -2);
+      low[p] = Q6_V_lo_W(packed);
+      high[p] = Q6_V_hi_W(packed);
+    }
+    iree_hexagon_hmx_transpose_tile(low);
+    iree_hexagon_hmx_transpose_tile(high);
+    HVX_Vector *out0 = (HVX_Vector *)(dest0 + o_tile * HMX_TILE_BYTES);
+    HVX_Vector *out1 = (HVX_Vector *)(dest1 + o_tile * HMX_TILE_BYTES);
+#pragma unroll
+    for (uint32_t q = 0; q < HMX_TILE_VECTORS; ++q) {
+      out0[q] = low[q];
+      out1[q] = high[q];
+    }
+  }
+}
+
 // Pack a (possibly ragged) TRANSPOSED row-major matrix into an
 // `interleave_tiles` x `other_tiles` grid of HMX tiles. `source` is stored
 // [actual_other][actual_interleave] (e.g. a weight B^T laid out [n][k]); the
@@ -445,7 +487,20 @@ void iree_hexagon_hmx_pack_transposed_f16(
     uint32_t actual_interleave, uint32_t actual_other,
     uint32_t interleave_tiles, uint32_t other_tiles) {
   uint8_t *packed_tiles = (uint8_t *)dest;
-  // Rows a whole vector of 64 elements apart, the first aligned: two
+  // Rows exactly a vector apart, the first aligned, hold both interleave
+  // tiles: C's pack_t_fast. (No columns would mask none: vsetq2 of 0 sets
+  // every lane.)
+  if (source_stride == 2u * HMX_TILE && interleave_tiles == 2u &&
+      actual_interleave != 0u &&
+      (uintptr_t)source % sizeof(HVX_Vector) == 0u) {
+    uint32_t valid_i =
+        actual_interleave < 2u * HMX_TILE ? actual_interleave : 2u * HMX_TILE;
+    iree_hexagon_hmx_pack_transposed_vector_rows(
+        packed_tiles, packed_tiles + other_tiles * HMX_TILE_BYTES, source,
+        valid_i, actual_other, other_tiles);
+    return;
+  }
+  // Other rows a whole number of vectors apart, the first aligned: two
   // interleave tiles a load, transposed in registers. A row's vector may
   // read past its columns, within the stride.
   if (iree_hexagon_hmx_rows_aligned((uintptr_t)source, source_stride,

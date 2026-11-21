@@ -203,6 +203,15 @@ int main(int argc, char **argv) {
   failures += run_transposed_pack_case(&resource,
                                        "pack_transposed_head_rows_48x81",
                                        48u, 81u, 64u, 2u, 3u, 0u);
+  // Rows exactly a vector apart, both interleave tiles at once: a head
+  // narrower than a tile, its second tile padding, and a third tile of rows
+  // that is padding.
+  failures += run_transposed_pack_case(&resource,
+                                       "pack_transposed_vector_rows_20x40",
+                                       20u, 40u, 64u, 2u, 2u, 0u);
+  failures += run_transposed_pack_case(&resource,
+                                       "pack_transposed_vector_rows_48x33",
+                                       48u, 33u, 64u, 2u, 3u, 0u);
   failures += run_transposed_pack_case(&resource,
                                        "pack_transposed_odd_tiles_80x45",
                                        80u, 45u, 128u, 3u, 2u, 0u);

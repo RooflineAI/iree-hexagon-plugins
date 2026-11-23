@@ -1,0 +1,46 @@
+--- a/cc/private/toolchain/unix_cc_configure.bzl
++++ b/cc/private/toolchain/unix_cc_configure.bzl
+@@ -29,6 +29,15 @@
+     "write_builtin_include_directory_paths",
+ )
+ 
++def _sdk_roots(directories):
++    """The roots of the .sdk directories that `directories` lie in."""
++    roots = []
++    for directory in directories:
++        end = directory.find(".sdk/")
++        if end != -1:
++            roots.append(directory[:end + len(".sdk")])
++    return roots
++
+ def _uniq(iterable):
+     """Remove duplicates from a list."""
+ 
+@@ -620,7 +629,7 @@
+         "-print-resource-dir",
+     )
+     no_canonical_prefixes_opt = _get_no_canonical_prefixes_opt(repository_ctx, cc)
+-    builtin_include_directories = _uniq(
++    compiler_include_directories = (
+         _get_cxx_include_directories(repository_ctx, print_resource_dir_supported, cc, "-xc", conly_opts) +
+         _get_cxx_include_directories(repository_ctx, print_resource_dir_supported, cc, "-xc++", cxx_opts) +
+         _get_cxx_include_directories(
+@@ -650,10 +659,16 @@
+             cc,
+             "-xc++",
+             cxx_opts + no_canonical_prefixes_opt + ["-stdlib=libc++"],
+-        ) +
++        )
++    )
++    builtin_include_directories = _uniq(
++        compiler_include_directories +
+         # Always included in case the user has Xcode + the CLT installed, both
+         # paths can be used interchangeably
+-        (["/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"] if darwin else []),
++        (["/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"] if darwin else []) +
++        # Apple clang lists the SDK's SDKSettings.json, at the root of the SDK
++        # whose headers it reports, among a compile's dependencies.
++        (_sdk_roots(compiler_include_directories) if darwin else []),
+     )
+ 
+     generate_modulemap = is_clang

@@ -7,5 +7,6 @@
 exports_files([
     "hedron_skip_pch.patch",
     "llvm_libstdcxx_no_static_runtime.patch",
+    "rules_cc_xcode_sdk_root.patch",
     "llvm_rules_cc_use_libtool_rename.patch",
 ])

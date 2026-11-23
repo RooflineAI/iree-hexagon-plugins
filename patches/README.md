@@ -22,6 +22,7 @@ Patches directly in this folder are applied by Bazel module overrides in
 | Patch | Category | Reason |
 | --- | --- | --- |
 | [hedron_skip_pch.patch](hedron_skip_pch.patch) | Tooling compatibility | Skip header-only `-xc++-header` actions that otherwise make the compilation-database extractor fail its source-file assertion. |
+| [rules_cc_xcode_sdk_root.patch](rules_cc_xcode_sdk_root.patch) | Host toolchain compatibility | Admit the root of each macOS SDK whose headers the host compiler reports as a builtin include directory. Xcode 27's clang lists the SDK's `SDKSettings.json` among a compile's dependencies, which Bazel otherwise rejects as an absolute path inclusion; rules_cc admits only the Command Line Tools' SDK root. |
 | [llvm_libstdcxx_no_static_runtime.patch](llvm_libstdcxx_no_static_runtime.patch) | Host toolchain / ABI compatibility | Support dynamic libstdc++ without requiring a static archive. Stage linker names and a link-time unwinder stand-in so built libraries use the system `libgcc_s.so.1`, avoiding competing unwinders with PyTorch/ONNX. |
 
 The obsolete `llvm_rules_cc_use_libtool_rename.patch` was removed because the

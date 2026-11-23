@@ -17,6 +17,14 @@ module(
 # plugins/runtime/hexagon/BUILD.bazel).
 bazel_dep(name = "rules_cc", version = "0.2.25")
 
+# Apple clang (Xcode 27) lists the SDK's SDKSettings.json among a compile's
+# dependencies; the host toolchain admits the SDK's root (patches/README.md).
+single_version_override(
+    module_name = "rules_cc",
+    patch_strip = 1,
+    patches = ["//patches:rules_cc_xcode_sdk_root.patch"],
+)
+
 # IREE is referenced via the "@iree" local_repository alias below (not the
 # "iree_core" bzlmod module), so that IREE's own Bazel-level plugin registry
 # override (compiler/plugins/BUILD.bazel's "@//build_tools/bazel:..." load)

@@ -44,7 +44,7 @@ hal.executable private @ex1 {
   }
 }
 // CHECK-LABEL: hal.executable private @tc_megakernel
-// CHECK:             llvm.func @hexagon_runtime_workgroup_level(i32, i32) attributes {hal.import.static}
+// CHECK:             llvm.func @hexagon_runtime_workgroup_level(!llvm.ptr, i32, i32) attributes {hal.import.static}
 // CHECK:             llvm.func @tc_mk0(
 // @p, level 0.
 // CHECK:             ^bb1:
@@ -59,11 +59,11 @@ hal.executable private @ex1 {
 // CHECK:               llvm.call @hexagon_runtime_workgroup_prepare_now(
 // CHECK:             ^[[Q_PREP]]:
 // CHECK-NEXT:          %[[Q_END:.+]] = llvm.trunc
-// CHECK-NEXT:          llvm.call @hexagon_runtime_workgroup_level(%[[Q_FIRST]], %[[Q_END]])
+// CHECK-NEXT:          llvm.call @hexagon_runtime_workgroup_level(%{{.+}}, %[[Q_FIRST]], %[[Q_END]])
 // CHECK-NEXT:          %[[ZERO:.+]] = llvm.mlir.constant(0 : i32) : i32
 // CHECK-NEXT:          llvm.return %[[ZERO]]
 // CHECK-NEXT:        ^[[Q_EXEC]]:
-// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_wait(%[[Q_FIRST]])
+// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_wait(%{{.+}}, %[[Q_FIRST]])
 
 // CHECK-LABEL: util.func public @main
 util.func public @main() -> !stream.timepoint {

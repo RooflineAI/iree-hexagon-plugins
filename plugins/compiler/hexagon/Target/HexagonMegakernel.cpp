@@ -227,9 +227,11 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     f->setAttr("hal.import.static", at.getUnitAttr());
     return f;
   };
-  auto rebase = import(codegen::kWorkgroupRebaseFnName, {i32});
-  auto counted = import(codegen::kReturnedAddFnName, {});
-  auto reached = import(codegen::kReturnedWaitFnName, {i32});
+  // The workgroup runtime calls take the merged workgroup's state, whose
+  // partition names its worker; a call's view of it keeps the worker.
+  auto rebase = import(codegen::kWorkgroupRebaseFnName, {ptr, i32});
+  auto counted = import(codegen::kReturnedAddFnName, {ptr});
+  auto reached = import(codegen::kReturnedWaitFnName, {ptr, i32});
   auto view = import(codegen::kVtcmViewFnName, {ptr, ptr, i32, i32, i32});
   auto clock = import(codegen::kZoneBeginFnName, {}, i64);
   auto timed = import(codegen::kCallEndFnName, {i32, i64});
@@ -288,9 +290,8 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
   // both in one of two slots.
   Value preparing, slot;
   if (pipelined) {
-    auto stage = import(codegen::kWorkgroupStageFnName, {}, i32);
-    Value now =
-        LLVM::CallOp::create(b, loc, stage, ValueRange{}).getResult();
+    auto stage = import(codegen::kWorkgroupStageFnName, {ptr}, i32);
+    Value now = LLVM::CallOp::create(b, loc, stage, ValueRange{ws}).getResult();
     Value phase = LLVM::AndOp::create(b, loc, now, c(1, i32));
     preparing = cmp(LLVM::ICmpPredicate::eq, phase, c(0, i32));
     slot = LLVM::LShrOp::create(b, loc, now, c(1, i32));
@@ -423,9 +424,10 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
   };
   LLVM::LLVMFuncOp level, prepareNow, prepareLate, prepared;
   if (pipelined) {
-    level = import(codegen::kWorkgroupLevelFnName, {i32, i32});
-    prepareNow = import(codegen::kWorkgroupPrepareNowFnName, {i32, i32}, i32);
-    prepareLate = import(codegen::kWorkgroupPrepareLateFnName, {}, i32);
+    level = import(codegen::kWorkgroupLevelFnName, {ptr, i32, i32});
+    prepareNow =
+        import(codegen::kWorkgroupPrepareNowFnName, {ptr, i32, i32}, i32);
+    prepareLate = import(codegen::kWorkgroupPrepareLateFnName, {ptr}, i32);
     prepared = import(codegen::kWorkgroupPreparedFnName, {ptr});
   }
 
@@ -502,7 +504,8 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
       }
       store(callPartition, field(wsType, group, 4));
       if (r.getOrderedWorkgroups()) {
-        LLVM::CallOp::create(b, loc, rebase, ValueRange{trunc(s.start, i32)});
+        LLVM::CallOp::create(b, loc, rebase,
+                             ValueRange{ws, trunc(s.start, i32)});
       }
     };
     // Called from here alone, as compiled on its own; private, since the
@@ -525,7 +528,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
                         ? levelStart[call.level + 1]
                         : total;
         LLVM::CallOp::create(b, loc, level,
-                             ValueRange{first, trunc(end, i32)});
+                             ValueRange{ws, first, trunc(end, i32)});
       }
       if (!r.getPipelinedWorkgroups()) {
         // Nothing to prepare.
@@ -534,7 +537,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
         // A prepare of constants needn't wait for the calls ahead of it.
         Value from = r.getConstantPrepare() ? c(0, i32) : first;
         Value now = LLVM::CallOp::create(b, loc, prepareNow,
-                                         ValueRange{c(k, i32), from})
+                                         ValueRange{ws, c(k, i32), from})
                         .getResult();
         Block *early = block(), *later = block();
         when(cmp(LLVM::ICmpPredicate::ne, now, c(0, i32)), early, later);
@@ -550,7 +553,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     // workgroup returns only past its own level's wait, so the count reaches
     // the level's first workgroup only once every one before it returned.
     if (call.level > 0) {
-      LLVM::CallOp::create(b, loc, reached, ValueRange{first});
+      LLVM::CallOp::create(b, loc, reached, ValueRange{ws, first});
     }
     // The call's time, past its level's wait: a profile's merged call.
     Block *timedFrom = next(), *clocked = next();
@@ -567,7 +570,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     if (r.getPipelinedWorkgroups()) {
       // Left to prepare here: prepare, then execute on an empty partition.
       Value late =
-          LLVM::CallOp::create(b, loc, prepareLate, ValueRange{}).getResult();
+          LLVM::CallOp::create(b, loc, prepareLate, ValueRange{ws}).getResult();
       Block *now = block(), *ready = block(), *failed = block(),
             *executes = block();
       when(cmp(LLVM::ICmpPredicate::ne, late, c(0, i32)), now, executes);
@@ -588,7 +591,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     LLVM::CallOp::create(b, loc, timed, ValueRange{c(k, i32), started});
     LLVM::BrOp::create(b, loc, ValueRange{}, counting);
     b.setInsertionPointToEnd(counting);
-    LLVM::CallOp::create(b, loc, counted, ValueRange{});
+    LLVM::CallOp::create(b, loc, counted, ValueRange{ws});
     ret(result);
   }
 

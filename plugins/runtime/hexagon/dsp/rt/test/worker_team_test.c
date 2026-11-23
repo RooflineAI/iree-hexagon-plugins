@@ -61,9 +61,13 @@ static void copied_product(void *argument) {
   copy->out->value = copy->value + 13;
 }
 
-static int prepare(void *argument, uint32_t index, uint32_t worker) {
+static int prepare(void *argument, uint32_t index, uint32_t worker,
+                   struct hexagon_rt_worker_s *self) {
   struct outputs *out = argument;
-  uint32_t stage = hexagon_runtime_workgroup_stage();
+  // The state a dispatch's workgroup gets: its partition names the worker.
+  hexagon_rt_vtcm_partition_t partition = {.worker = self};
+  hexagon_executable_workgroup_state_t state = {.vtcm_partition = &partition};
+  uint32_t stage = hexagon_runtime_workgroup_stage(&state);
   if ((stage & 1) || worker >= out->workers)
     return 21;
   unsigned slot = stage >> 1;
@@ -94,22 +98,26 @@ static int prepare(void *argument, uint32_t index, uint32_t worker) {
   }
   if (status)
     return 22;
-  hexagon_runtime_workgroup_dma_save(token, 0);
+  hexagon_runtime_workgroup_dma_save(&state, token, 0);
   __atomic_fetch_add(&out->prepared[index], 1, __ATOMIC_RELAXED);
   return 0;
 }
 
-static int run(void *argument, uint32_t index, uint32_t worker) {
+static int run(void *argument, uint32_t index, uint32_t worker,
+               struct hexagon_rt_worker_s *self) {
   struct outputs *out = argument;
+  // The state a dispatch's workgroup gets: its partition names the worker.
+  hexagon_rt_vtcm_partition_t partition = {.worker = self};
+  hexagon_executable_workgroup_state_t state = {.vtcm_partition = &partition};
   if (worker >= out->workers)
     return 11;
   uint32_t *output = NULL;
   if (out->pipeline) {
-    uint32_t stage = hexagon_runtime_workgroup_stage();
+    uint32_t stage = hexagon_runtime_workgroup_stage(&state);
     if (!(stage & 1) || out->prepared[index] != 1)
       return 23;
     unsigned slot = stage >> 1;
-    hexagon_runtime_workgroup_dma_await(0);
+    hexagon_runtime_workgroup_dma_await(&state, 0);
     uint32_t *input = out->buffers + (worker * 4 + slot) * WORDS;
     for (unsigned k = 0; k < WORDS; ++k)
       if (input[k] != index + k)
@@ -119,7 +127,7 @@ static int run(void *argument, uint32_t index, uint32_t worker) {
         __atomic_fetch_add(&out->lookahead, 1, __ATOMIC_RELAXED);
         break;
       }
-    hexagon_runtime_workgroup_dma_await(1);
+    hexagon_runtime_workgroup_dma_await(&state, 1);
     output = out->buffers + (worker * 4 + 2 + slot) * WORDS;
     for (unsigned k = 0; k < WORDS; ++k)
       output[k] = input[k] + 7;
@@ -127,7 +135,7 @@ static int run(void *argument, uint32_t index, uint32_t worker) {
   // A later workgroup waits on an earlier one: claiming in order must make
   // progress even when every worker is in such a wait.
   if (index && (out->chain || index == GROUPS - 1)) {
-    hexagon_runtime_workgroup_wait(index - 1);
+    hexagon_runtime_workgroup_wait(&state, index - 1);
     for (unsigned i = 0; i < index; ++i)
       if (out->visits[i] != 1 || out->values[i] != i + 7)
         return 14;
@@ -170,10 +178,10 @@ static int run(void *argument, uint32_t index, uint32_t worker) {
                                   WORDS * 4, true, true, &status);
     if (status)
       return 26;
-    hexagon_runtime_workgroup_dma_save(hexagon_rt_dma_token(token), 1);
+    hexagon_runtime_workgroup_dma_save(&state, hexagon_rt_dma_token(token), 1);
   }
   if (!out->chain) {
-    hexagon_runtime_workgroup_publish();
+    hexagon_runtime_workgroup_publish(&state);
     if (index == 0)
       for (unsigned i = 0; i < 2000; ++i)
         __asm__ __volatile__("pause(#16)");

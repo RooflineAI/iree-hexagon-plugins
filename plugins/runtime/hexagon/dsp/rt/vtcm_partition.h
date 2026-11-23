@@ -17,6 +17,8 @@
 extern "C" {
 #endif // __cplusplus
 
+struct hexagon_rt_worker_s;
+
 /**
  * @brief Contiguous piece of VTCM the runtime carves out of the global VTCM
  *        pool for a single dispatch.
@@ -47,6 +49,9 @@ typedef struct hexagon_rt_vtcm_partition_s {
   size_t shared_size;
   char *persistent_base;
   size_t persistent_size;
+  /// the team worker running the workgroup, NULL off the team: the workgroup
+  /// runtime calls find their worker here (worker_team.h), not in QuRT's TLS
+  struct hexagon_rt_worker_s *worker;
 } hexagon_rt_vtcm_partition_t;
 
 /**

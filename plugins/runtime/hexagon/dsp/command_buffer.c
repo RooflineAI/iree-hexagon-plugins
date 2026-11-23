@@ -1070,7 +1070,8 @@ static void hexa_cmd_buf_finish_kernel_record(hexa_cmd_buf_task_t *task) {
 // One workgroup on a team worker. Its VTCM allocator state is private even
 // while another worker calls the same function with the same bindings.
 static int hexa_cmd_buf_run_workgroup(void *argument, uint32_t index,
-                                      uint32_t worker) {
+                                      uint32_t worker,
+                                      struct hexagon_rt_worker_s *self) {
   hexa_cmd_buf_task_t *task = argument;
   HEXAGON_ALIGNAS(16)
   hexagon_executable_dispatch_state_t dispatch = task->dispatch_state;
@@ -1080,6 +1081,7 @@ static int hexa_cmd_buf_run_workgroup(void *argument, uint32_t index,
   partition.size = task->slice_bytes;
   partition.persistent_base = partition.base;
   partition.persistent_size = task->persistent_bytes;
+  partition.worker = self;
   hexagon_rt_vtcm_partition_reset(&partition);
   uint32_t x = index % dispatch.workgroup_count_x;
   index /= dispatch.workgroup_count_x;

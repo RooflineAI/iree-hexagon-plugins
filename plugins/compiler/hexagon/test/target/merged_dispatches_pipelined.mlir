@@ -70,7 +70,7 @@ hal.executable private @ex2 {
 // CHECK:           hal.executable.export public @tc_mk0
 // CHECK:             attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 1, vtcm_bytes = 16384, persistent_vtcm_bytes = 10240, pipelined_workgroups = true>}
 // CHECK:             llvm.func @tc_mk0(
-// CHECK:               %[[STAGE:.+]] = llvm.call @hexagon_runtime_workgroup_stage()
+// CHECK:               %[[STAGE:.+]] = llvm.call @hexagon_runtime_workgroup_stage(%{{.+}})
 // CHECK:               %[[PHASE:.+]] = llvm.and %[[STAGE]]
 // CHECK:               %[[PREPARING:.+]] = llvm.icmp "eq" %[[PHASE]]
 // CHECK:               %[[SLOT:.+]] = llvm.lshr %[[STAGE]]
@@ -85,7 +85,7 @@ hal.executable private @ex2 {
 // CHECK:               llvm.cond_br %[[PREPARING]], ^[[R_PREP:.+]], ^[[R_EXEC:.+]]
 // CHECK:             ^[[P_PREP]]:
 // CHECK:               %[[P_KEY:.+]] = llvm.mlir.constant(0 : i32) : i32
-// CHECK-NEXT:          llvm.call @hexagon_runtime_workgroup_prepare_now(%[[P_KEY]], %{{.+}})
+// CHECK-NEXT:          llvm.call @hexagon_runtime_workgroup_prepare_now(%{{.+}}, %[[P_KEY]], %{{.+}})
 // CHECK:             ^[[P_EXEC]]:
 // CHECK-NOT:           llvm.call @hexagon_runtime_returned_wait
 // CHECK:               %[[P_NOW:[0-9]+]] = llvm.call @hexagon_runtime_zone_begin()
@@ -94,7 +94,7 @@ hal.executable private @ex2 {
 // CHECK:               %[[P_MOVE:.+]] = llvm.mlir.constant(6144 : i32) : i32
 // CHECK-NEXT:          %[[P_POOL:.+]] = llvm.mul %[[SLOT]], %[[P_MOVE]]
 // CHECK:               llvm.call @hexagon_runtime_vtcm_view(%{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %[[P_POOL]])
-// CHECK:               llvm.call @hexagon_runtime_workgroup_prepare_late()
+// CHECK:               llvm.call @hexagon_runtime_workgroup_prepare_late(%{{.+}})
 // CHECK:               llvm.call @p(
 // CHECK-NEXT:          llvm.return
 // CHECK:               llvm.call @p(
@@ -106,7 +106,7 @@ hal.executable private @ex2 {
 // CHECK-NEXT:          llvm.call @hexagon_runtime_call_end(%[[P_CALL]], %[[P_START]])
 // CHECK-NEXT:          llvm.br ^[[P_COUNT]]
 // CHECK-NEXT:        ^[[P_COUNT]]:
-// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add()
+// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add(%{{.+}})
 // CHECK:             ^[[Q_PREP]]:
 // CHECK-NEXT:          %[[ZERO:.+]] = llvm.mlir.constant(0 : i32) : i32
 // CHECK-NEXT:          llvm.return %[[ZERO]]
@@ -120,17 +120,17 @@ hal.executable private @ex2 {
 // CHECK-NEXT:          llvm.call @hexagon_runtime_call_end(%[[Q_CALL]], %{{.+}})
 // CHECK-NEXT:          llvm.br ^[[Q_COUNT]]
 // CHECK-NEXT:        ^[[Q_COUNT]]:
-// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add()
+// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add(%{{.+}})
 // CHECK:             ^[[R_PREP]]:
 // CHECK:               %[[R_FROM:.+]] = llvm.mlir.constant(0 : i32) : i32
 // CHECK-NEXT:          %[[R_KEY:.+]] = llvm.mlir.constant(2 : i32) : i32
-// CHECK-NEXT:          llvm.call @hexagon_runtime_workgroup_prepare_now(%[[R_KEY]], %[[R_FROM]])
+// CHECK-NEXT:          llvm.call @hexagon_runtime_workgroup_prepare_now(%{{.+}}, %[[R_KEY]], %[[R_FROM]])
 // CHECK:             ^[[R_EXEC]]:
 // CHECK-NEXT:          llvm.call @hexagon_runtime_returned_wait(
 // CHECK:               %[[R_MOVE:.+]] = llvm.mlir.constant(2048 : i32) : i32
 // CHECK-NEXT:          %[[R_POOL:.+]] = llvm.mul %[[SLOT]], %[[R_MOVE]]
 // CHECK:               llvm.call @hexagon_runtime_vtcm_view(%{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %[[R_POOL]])
-// CHECK:               llvm.call @hexagon_runtime_workgroup_prepare_late()
+// CHECK:               llvm.call @hexagon_runtime_workgroup_prepare_late(%{{.+}})
 // CHECK:               llvm.call @r(
 // CHECK:               llvm.call @hexagon_runtime_workgroup_prepared(
 // CHECK:               llvm.call @r(
@@ -140,7 +140,7 @@ hal.executable private @ex2 {
 // CHECK-NEXT:          llvm.call @hexagon_runtime_call_end(%[[R_CALL]], %{{.+}})
 // CHECK-NEXT:          llvm.br ^[[R_COUNT]]
 // CHECK-NEXT:        ^[[R_COUNT]]:
-// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add()
+// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add(%{{.+}})
 
 // CHECK-LABEL: util.func public @main
 util.func public @main() -> !stream.timepoint {

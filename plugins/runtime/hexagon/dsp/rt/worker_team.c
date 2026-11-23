@@ -187,7 +187,7 @@ static void prepare_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
   worker->held[slot] = index;
   worker->level[slot][0] = worker->level[slot][1] = 0;
   worker->prepare_error[slot] =
-      worker->task->prepare(worker->task->context, index, slice);
+      worker->task->prepare(worker->task->context, index, slice, worker);
   record_error(worker->task, worker->prepare_error[slot]);
   CHECK(!worker->hmx.leased);
 }
@@ -205,7 +205,7 @@ static void execute_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
   if (task->prepare && worker->prepare_error[slot]) {
     await_dma(worker, slot, 0);
   } else {
-    record_error(task, task->run(task->context, index, slice));
+    record_error(task, task->run(task->context, index, slice, worker));
   }
   CHECK(!worker->hmx.leased);
   CHECK(!worker->dma[slot][0].busy);
@@ -514,8 +514,9 @@ void hexagon_rt_team_end(hexagon_rt_team_t *team) {
 static void await_dma(hexagon_rt_worker_t *worker, unsigned slot,
                       uint32_t channel);
 
-void hexagon_runtime_workgroup_publish(void) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+void hexagon_runtime_workgroup_publish(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state) {
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   if (!worker) {
     publish();
     return;
@@ -526,8 +527,10 @@ void hexagon_runtime_workgroup_publish(void) {
   worker->published = true;
 }
 
-void hexagon_runtime_workgroup_wait(uint32_t predecessor) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+void hexagon_runtime_workgroup_wait(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t predecessor) {
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   if (!worker)
     return;
   CHECK(worker->task && worker->task->ordered);
@@ -545,8 +548,10 @@ void hexagon_runtime_workgroup_wait(uint32_t predecessor) {
     relax();
 }
 
-void hexagon_runtime_workgroup_rebase(uint32_t base) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+void hexagon_runtime_workgroup_rebase(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t base) {
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   if (worker)
     worker->base = base;
 }
@@ -556,8 +561,9 @@ static void count_returned(hexagon_rt_team_task_t *task) {
   __atomic_fetch_add(&task->workgroups_returned, 1, __ATOMIC_RELEASE);
 }
 
-void hexagon_runtime_returned_add(void) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+void hexagon_runtime_returned_add(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state) {
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   if (!worker)
     return;
   // A pipelined workgroup's outputs may still be in flight: it returned once
@@ -571,8 +577,10 @@ void hexagon_runtime_returned_add(void) {
   count_returned(worker->task);
 }
 
-void hexagon_runtime_returned_wait(uint32_t value) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+void hexagon_runtime_returned_wait(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t value) {
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   if (!worker)
     return;
   // This worker's own uncounted workgroups may be among those awaited.
@@ -597,8 +605,10 @@ void hexagon_runtime_returned_wait(uint32_t value) {
   }
 }
 
-void hexagon_runtime_workgroup_level(uint32_t first, uint32_t end) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+void hexagon_runtime_workgroup_level(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t first, uint32_t end) {
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   CHECK(worker && worker->task && worker->task->prepare &&
         !(worker->stage & 1) && first <= worker->workgroup &&
         worker->workgroup < end);
@@ -614,8 +624,10 @@ static void await_other_output(hexagon_rt_worker_t *worker, unsigned slot,
     await_dma(worker, slot, 1);
 }
 
-uint32_t hexagon_runtime_workgroup_prepare_now(uint32_t key, uint32_t value) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+uint32_t hexagon_runtime_workgroup_prepare_now(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t key, uint32_t value) {
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   CHECK(worker && worker->task && worker->task->prepare &&
         !(worker->stage & 1) && key != NO_KEY);
   unsigned slot = worker->stage >> 1;
@@ -634,8 +646,9 @@ uint32_t hexagon_runtime_workgroup_prepare_now(uint32_t key, uint32_t value) {
   return 1;
 }
 
-uint32_t hexagon_runtime_workgroup_prepare_late(void) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+uint32_t hexagon_runtime_workgroup_prepare_late(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state) {
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   CHECK(worker && worker->task && worker->task->prepare && (worker->stage & 1));
   unsigned slot = worker->stage >> 1;
   if (!worker->late[slot])
@@ -648,7 +661,7 @@ uint32_t hexagon_runtime_workgroup_prepare_late(void) {
 
 void hexagon_runtime_workgroup_prepared(
     const hexagon_executable_workgroup_state_t *workgroup_state) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   CHECK(worker && worker->task && !(worker->stage & 1));
   hexagon_rt_vtcm_partition_reset(workgroup_state->vtcm_partition);
   worker->stage |= 1;
@@ -663,14 +676,17 @@ void hexagon_runtime_workgroup_prepared(
   }
 }
 
-uint32_t hexagon_runtime_workgroup_stage(void) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+uint32_t hexagon_runtime_workgroup_stage(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state) {
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   CHECK(worker && worker->task);
   return worker->stage;
 }
 
-void hexagon_runtime_workgroup_dma_save(uint32_t token, uint32_t channel) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+void hexagon_runtime_workgroup_dma_save(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t token, uint32_t channel) {
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   CHECK(worker && worker->task && worker->task->prepare && channel < 2);
   CHECK((worker->stage & 1) == channel);
   unsigned slot = worker->stage >> 1;
@@ -706,8 +722,10 @@ static void await_dma(hexagon_rt_worker_t *worker, unsigned slot,
   worker->dma[slot][channel].returned = false;
 }
 
-void hexagon_runtime_workgroup_dma_await(uint32_t channel) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+void hexagon_runtime_workgroup_dma_await(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t channel) {
+  hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   CHECK(worker && worker->task && worker->task->prepare && channel < 2);
   CHECK(worker->stage & 1);
   unsigned slot = worker->stage >> 1;
@@ -724,12 +742,8 @@ void hexagon_runtime_workgroup_dma_drain(void) {
       await_dma(worker, slot, channel);
 }
 
-void *hexagon_runtime_hmx_post(void (*run)(void *), void *argument) {
-  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
-  if (!worker) {
-    run(argument);
-    return NULL;
-  }
+static void *post(hexagon_rt_worker_t *worker, void (*run)(void *),
+                  void *argument) {
   CHECK(worker->stage & 1);
   hexagon_rt_hmx_request_t *request = &worker->hmx;
   CHECK(!request->leased);
@@ -739,6 +753,15 @@ void *hexagon_runtime_hmx_post(void (*run)(void *), void *argument) {
   publish();
   __atomic_store_n(&request->pending, 1, __ATOMIC_RELEASE);
   return request;
+}
+
+void *hexagon_runtime_hmx_post(void (*run)(void *), void *argument) {
+  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+  if (!worker) {
+    run(argument);
+    return NULL;
+  }
+  return post(worker, run, argument);
 }
 
 void *hexagon_runtime_hmx_post_copy(void (*run)(void *), const void *argument,
@@ -752,7 +775,7 @@ void *hexagon_runtime_hmx_post_copy(void (*run)(void *), const void *argument,
   CHECK(worker->stage & 1);
   CHECK(!worker->hmx.leased);
   memcpy(worker->hmx.storage, argument, bytes);
-  return hexagon_runtime_hmx_post(run, worker->hmx.storage);
+  return post(worker, run, worker->hmx.storage);
 }
 
 void hexagon_runtime_hmx_await(void *opaque) {

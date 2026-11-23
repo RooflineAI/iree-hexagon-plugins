@@ -77,7 +77,7 @@ hal.executable private @ex2 {
 // CHECK:           hal.executable.export public @tc_mk0 ordinal(0)
 // CHECK:             attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 1, vtcm_bytes = 65536>}
 // CHECK:           builtin.module
-// CHECK:             llvm.func @hexagon_runtime_returned_wait(i32) attributes {hal.import.static}
+// CHECK:             llvm.func @hexagon_runtime_returned_wait(!llvm.ptr, i32) attributes {hal.import.static}
 // The two executables' entry_0 are two functions.
 // CHECK:             llvm.func internal @entry_0()
 // CHECK:             llvm.func internal @d0({{.+}}) -> i32 attributes {no_inline, sym_visibility = "private"}

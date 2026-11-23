@@ -78,7 +78,7 @@ hal.executable private @ex2 {
 // CHECK-NEXT:          llvm.call @hexagon_runtime_call_end(%[[A_CALL]], %[[A_START]])
 // CHECK-NEXT:          llvm.br ^[[A_COUNT]]
 // CHECK-NEXT:        ^[[A_COUNT]]:
-// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add()
+// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add(%{{.+}})
 // @b: its range at 4096, its waits from 3.
 // CHECK:               %[[B0:.+]] = llvm.mlir.constant(4096 : i32) : i32
 // CHECK-NEXT:          %[[B4:.+]] = llvm.mlir.constant(4096 : i32) : i32
@@ -91,7 +91,7 @@ hal.executable private @ex2 {
 // CHECK-NEXT:          llvm.call @hexagon_runtime_call_end(%[[B_CALL]], %{{.+}})
 // CHECK-NEXT:          llvm.br ^[[B_COUNT]]
 // CHECK-NEXT:        ^[[B_COUNT]]:
-// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add()
+// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add(%{{.+}})
 // @c: once 6 workgroups returned, its range at 0 again.
 // CHECK:               llvm.call @hexagon_runtime_returned_wait(%{{.+}})
 // CHECK:               %[[C0:[0-9]+]] = llvm.mlir.constant(0 : i32) : i32{{[[:space:]]+}}%[[C8:[0-9]+]] = llvm.mlir.constant(8192 : i32) : i32
@@ -104,7 +104,7 @@ hal.executable private @ex2 {
 // CHECK-NEXT:          llvm.call @hexagon_runtime_call_end(%[[C_CALL]], %{{.+}})
 // CHECK-NEXT:          llvm.br ^[[C_COUNT]]
 // CHECK-NEXT:        ^[[C_COUNT]]:
-// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add()
+// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add(%{{.+}})
 
 // CHECK-LABEL: util.func public @main
 util.func public @main() -> !stream.timepoint {

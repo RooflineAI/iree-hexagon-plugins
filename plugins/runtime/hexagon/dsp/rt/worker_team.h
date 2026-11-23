@@ -19,17 +19,22 @@ extern "C" {
 
 typedef struct hexagon_rt_team_s hexagon_rt_team_t;
 struct hexagon_executable_workgroup_state_t;
+struct hexagon_rt_worker_s;
 
 // The caller owns a task until complete. Workers claim workgroups in order;
 // a workgroup may wait for an earlier one, never for a later one. A worker
 // index identifies its private VTCM slice in [0, workers). The team rotates
-// the physical workers assigned to those slices between dispatches.
+// the physical workers assigned to those slices between dispatches. `self` is
+// the worker calling: a workgroup's VTCM partition carries it to the
+// workgroup runtime calls below (vtcm_partition.h).
 typedef struct hexagon_rt_team_task_s {
-  int (*run)(void *context, uint32_t workgroup, uint32_t worker);
+  int (*run)(void *context, uint32_t workgroup, uint32_t worker,
+             struct hexagon_rt_worker_s *self);
   // Optional prepare/finish callbacks enable one-item lookahead. Preparation
   // may start input DMA, but must not wait for another workgroup or use HMX.
   // finish runs once per participating worker, after all of its executes.
-  int (*prepare)(void *context, uint32_t workgroup, uint32_t worker);
+  int (*prepare)(void *context, uint32_t workgroup, uint32_t worker,
+                 struct hexagon_rt_worker_s *self);
   void (*finish)(void *context, uint32_t worker);
   void *context;
   uint32_t workgroups;
@@ -67,25 +72,36 @@ void hexagon_rt_team_poll(hexagon_rt_team_t *team);
 // that has waited too long.
 void hexagon_rt_team_report(const hexagon_rt_team_t *team);
 
+// The workgroup runtime calls take the calling workgroup's state: its VTCM
+// partition names the team worker running it, NULL off the team.
+//
 // Wait until every workgroup through predecessor has published its data,
 // including its preceding vector stores. A workgroup publishes on return,
 // or earlier with workgroup_publish. The task must opt into ordered execution
 // and predecessor must be strictly smaller than the caller's linear workgroup
 // ID (x fastest). On the serial dispatch path earlier workgroups have already
 // completed.
-void hexagon_runtime_workgroup_wait(uint32_t predecessor);
+void hexagon_runtime_workgroup_wait(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t predecessor);
 // Publish this workgroup's shared writes before continuing independent work.
 // At most once per workgroup; returning publishes implicitly if not done here.
 // Later stores are not ordered by a consumer's workgroup_wait.
-void hexagon_runtime_workgroup_publish(void);
+void hexagon_runtime_workgroup_publish(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state);
 // For a merged dispatch's call: until this workgroup returns, its waits count
 // workgroups from base, the call's first workgroup in the merged dispatch.
-void hexagon_runtime_workgroup_rebase(uint32_t base);
+void hexagon_runtime_workgroup_rebase(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t base);
 // A merged dispatch's count of returned workgroups: add publishes this
 // workgroup's stores, vector stores included, then counts it, once its pending
 // output DMA completed; wait spins until value workgroups returned.
-void hexagon_runtime_returned_add(void);
-void hexagon_runtime_returned_wait(uint32_t value);
+void hexagon_runtime_returned_add(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state);
+void hexagon_runtime_returned_wait(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t value);
 // A merged dispatch's workgroup above its first level, in prepare: its level
 // holds workgroups `first` to `end` and starts once `first` returned. While it
 // hasn't, a worker whose workgroup prepared nothing ahead claims no other
@@ -93,7 +109,9 @@ void hexagon_runtime_returned_wait(uint32_t value);
 // (hexagon_runtime_returned_wait): holding a second one while it waits would
 // keep it from a worker that could run it alongside. A later level's it may
 // claim, and prepare, during the wait.
-void hexagon_runtime_workgroup_level(uint32_t first, uint32_t end);
+void hexagon_runtime_workgroup_level(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t first, uint32_t end);
 // A merged dispatch's pipelined call `key` (its index in the dispatch), in
 // prepare: 1 if this workgroup prepares now, 0 if it prepares in its execute.
 // Not before `value` workgroups returned (its level's start, 0 for a prepare
@@ -101,28 +119,36 @@ void hexagon_runtime_workgroup_level(uint32_t first, uint32_t end);
 // runs first, has yet to prepare. Preparing first awaits another call's pending
 // output from the same slot; the merged dispatch keeps the two slots' storage
 // apart (hexagon_runtime_vtcm_view).
-uint32_t hexagon_runtime_workgroup_prepare_now(uint32_t key, uint32_t value);
+uint32_t hexagon_runtime_workgroup_prepare_now(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t key, uint32_t value);
 // In execute, past the level's wait: 1 if this workgroup was left to prepare
 // here. Another call's pending output from the slot is then awaited and the
 // stage reads prepare until workgroup_prepared, which empties the workgroup's
 // VTCM partition again for its execute, as between a prepare and its execute.
 // The worker's next workgroup, if put off, then asks to prepare again.
-uint32_t hexagon_runtime_workgroup_prepare_late(void);
+uint32_t hexagon_runtime_workgroup_prepare_late(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state);
 void hexagon_runtime_workgroup_prepared(
     const struct hexagon_executable_workgroup_state_t *workgroup_state);
 
 // For a task with prepare: bit 0 is 0 in prepare and 1 in execute; bit 1
 // selects one of two persistent buffer slots. The same item has the same slot
 // in both calls. Ordinary tasks execute with state 1.
-uint32_t hexagon_runtime_workgroup_stage(void);
+uint32_t hexagon_runtime_workgroup_stage(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state);
 // Transfer ownership of a DMA token to the current slot. Channel 0 is input
 // (prepare -> execute), channel 1 is output (execute -> slot reuse/drain).
 // A channel holds a workgroup's transfers, up to HEXAGON_RT_CHANNEL_TRANSFERS,
 // and awaiting it waits for all of them. Awaiting an empty output channel is
 // allowed. Input must exist. A pending output delays implicit workgroup
 // publication until the transfer completes.
-void hexagon_runtime_workgroup_dma_save(uint32_t token, uint32_t channel);
-void hexagon_runtime_workgroup_dma_await(uint32_t channel);
+void hexagon_runtime_workgroup_dma_save(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t token, uint32_t channel);
+void hexagon_runtime_workgroup_dma_await(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t channel);
 // A finish callback must drain before releasing storage or ending profiling.
 // The team also drains after finish, so omission cannot leave live transfers.
 void hexagon_runtime_workgroup_dma_drain(void);

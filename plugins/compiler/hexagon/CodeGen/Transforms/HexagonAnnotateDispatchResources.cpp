@@ -319,6 +319,10 @@ LogicalResult collectResources(FunctionOpInterface funcOp, SymbolTable &symbols,
                      name ? getRuntimeExecution(*name) : std::nullopt) {
         resources.hvx |= *execution != RuntimeExecution::Scalar;
         resources.hmx |= *execution == RuntimeExecution::HMX;
+      } else if (op->hasAttr("hal.executable.objects")) {
+        // A ukernel linked into the dispatch computes on the calling thread's
+        // HVX context; it allocates no VTCM and starts no threads.
+        resources.hvx = true;
       } else {
         resources.hmx = resources.hvx = true;
         resources.threadsUnbounded = resources.vtcmUnbounded = true;

@@ -198,6 +198,10 @@ static void await_dma(hexagon_rt_worker_t *worker, unsigned slot,
 static void execute_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
                               uint32_t slice, unsigned slot) {
   hexagon_rt_team_task_t *task = worker->task;
+  uint64_t unstarted = 0;
+  __atomic_compare_exchange_n(&task->started_at, &unstarted,
+                              hexagon_runtime_zone_begin(), false,
+                              __ATOMIC_RELAXED, __ATOMIC_RELAXED);
   worker->stage = (slot << 1) | 1;
   worker->workgroup = index;
   worker->base = 0;
@@ -433,8 +437,17 @@ void hexagon_rt_team_poll(hexagon_rt_team_t *team) {
   for (uint32_t i = 0; i < team->created; ++i) {
     hexagon_rt_hmx_request_t *request = &team->workers[i].hmx;
     if (__atomic_load_n(&request->pending, __ATOMIC_ACQUIRE)) {
+      hexagon_rt_team_task_t *task = team->workers[i].task;
+      uint64_t began = hexagon_runtime_zone_begin();
       request->run(request->argument);
       publish();
+      uint64_t ended = hexagon_runtime_zone_begin();
+      if (task) {
+        if (!task->first_product_at)
+          task->first_product_at = began;
+        task->last_product_end = ended;
+        task->product_ticks += ended - began;
+      }
       __atomic_store_n(&request->pending, 0, __ATOMIC_RELEASE);
     }
   }
@@ -465,6 +478,8 @@ void hexagon_rt_team_submit(hexagon_rt_team_t *team,
   }
   task->next = 0;
   task->workgroups_returned = 0;
+  __atomic_store_n(&task->started_at, 0, __ATOMIC_RELAXED);
+  task->first_product_at = task->last_product_end = task->product_ticks = 0;
   if (task->ordered) {
     task->workgroups_retired = 0;
     // Atomic scalar stores prevent memset/vectorization from taking an HVX

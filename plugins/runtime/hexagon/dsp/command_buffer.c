@@ -26,6 +26,7 @@
 #include "hexagon/dsp/residency.h"
 #include "hexagon/dsp/rt/executable_library.h"
 #include "hexagon/dsp/rt/profiler.h"
+#include "hexagon/dsp/slow_paths.h"
 #include "hexagon/dsp/rt/vtcm_partition.h"
 #include "hexagon_dsp.h"
 #include "qurt.h"
@@ -1173,6 +1174,29 @@ static void hexa_cmd_buf_report_hang(const hexa_cmd_buf_sched_t *sched) {
   hexagon_rt_team_report(sched->team);
 }
 
+// The master's timeline of a finished dispatch's HMX products as zones: from
+// its first workgroup to its first product, the products' span, HMX busy in
+// it, and from the last product to the master seeing the dispatch done.
+static void hexa_cmd_buf_note_products(hexa_cmd_buf_task_t *task) {
+  hexagon_rt_team_task_t *team_task = &task->team_task;
+  if (!task->dispatch_state.prof_context || !team_task->last_product_end ||
+      !team_task->started_at)
+    return;
+  hexagon_rt_prof_zones_t zones;
+  profiler_zones_begin(task->dispatch_state.prof_context, task->command_index,
+                       &zones);
+  uint64_t now = hexagon_runtime_zone_begin();
+  hexagon_runtime_counter_add("hmx_before_first",
+                              team_task->first_product_at -
+                                  team_task->started_at);
+  hexagon_runtime_counter_add("hmx_span", team_task->last_product_end -
+                                              team_task->first_product_at);
+  hexagon_runtime_counter_add("hmx_busy", team_task->product_ticks);
+  hexagon_runtime_counter_add("hmx_after_last",
+                              now - team_task->last_product_end);
+  profiler_zones_end();
+}
+
 static void hexa_cmd_buf_sched_wait_one(hexa_cmd_buf_sched_t *sched) {
   assert(sched->num_in_flight > 0);
   uint64_t started = HAP_perf_get_qtimer_count();
@@ -1186,6 +1210,7 @@ static void hexa_cmd_buf_sched_wait_one(hexa_cmd_buf_sched_t *sched) {
       task->state = task->team_task.error ? HEXA_CMD_BUF_TASK_FAILED
                                           : HEXA_CMD_BUF_TASK_SUCCEEDED;
       --sched->num_in_flight;
+      hexa_cmd_buf_note_products(task);
       hexa_cmd_buf_finish_dispatch(sched, i);
       return;
     }

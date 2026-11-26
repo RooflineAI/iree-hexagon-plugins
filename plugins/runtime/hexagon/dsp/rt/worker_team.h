@@ -51,6 +51,14 @@ typedef struct hexagon_rt_team_task_s {
   // A merged dispatch's workgroups that returned (hexagon_runtime_returned_*).
   uint32_t workgroups_returned;
   uint32_t completed[HEXAGON_RT_COMPLETION_WINDOW];
+  // The master's timeline of the task's HMX products, timer ticks or 0: its
+  // first workgroup's start, its first product's start, its last product's
+  // end and its products' sum (zones hmx_before_first, hmx_span, hmx_busy,
+  // hmx_after_last).
+  uint64_t started_at;
+  uint64_t first_product_at;
+  uint64_t last_product_end;
+  uint64_t product_ticks;
 } hexagon_rt_team_task_t;
 
 // A team of min(HEXAGON_RT_TEAM_WORKERS, HVX contexts) workers.

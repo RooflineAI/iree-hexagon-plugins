@@ -28,6 +28,8 @@ typedef struct hexagon_rt_hmx_request_s {
   void *argument;
   uint32_t pending;
   bool leased; // Worker only; completion does not release an unawaited token.
+  // A profile's timeline: when the worker posted it, the master ran it.
+  uint64_t posted, began, ended;
   uint64_t storage[HEXAGON_RT_HMX_ARGUMENT_BYTES / sizeof(uint64_t)];
 } hexagon_rt_hmx_request_t;
 
@@ -186,8 +188,11 @@ static void prepare_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
   worker->late[slot] = false;
   worker->held[slot] = index;
   worker->level[slot][0] = worker->level[slot][1] = 0;
+  uint64_t started = hexagon_rt_timeline_now();
   worker->prepare_error[slot] =
       worker->task->prepare(worker->task->context, index, slice, worker);
+  hexagon_rt_team_event(HEXAGON_RT_EVENT_PREPARE, index, started,
+                        hexagon_rt_timeline_now());
   record_error(worker->task, worker->prepare_error[slot]);
   CHECK(!worker->hmx.leased);
 }
@@ -209,7 +214,10 @@ static void execute_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
   if (task->prepare && worker->prepare_error[slot]) {
     await_dma(worker, slot, 0);
   } else {
+    uint64_t started = hexagon_rt_timeline_now();
     record_error(task, task->run(task->context, index, slice, worker));
+    hexagon_rt_team_event(HEXAGON_RT_EVENT_EXECUTE, index, started,
+                          hexagon_rt_timeline_now());
   }
   CHECK(!worker->hmx.leased);
   CHECK(!worker->dma[slot][0].busy);
@@ -310,6 +318,8 @@ static void worker_main(void *argument) {
                 relax();
               }
               hexagon_runtime_zone_end("worker_claim_wait", claim_started);
+              hexagon_rt_team_event(HEXAGON_RT_EVENT_CLAIM, next,
+                                    claim_started, hexagon_rt_timeline_now());
               if (next >= task->workgroups)
                 break;
               prepare_workgroup(worker, next, slice, slot ^ 1);
@@ -442,6 +452,8 @@ void hexagon_rt_team_poll(hexagon_rt_team_t *team) {
       request->run(request->argument);
       publish();
       uint64_t ended = hexagon_runtime_zone_begin();
+      request->began = began;
+      request->ended = ended;
       if (task) {
         if (!task->first_product_at)
           task->first_product_at = began;
@@ -602,9 +614,12 @@ void hexagon_runtime_returned_wait(
   for (unsigned slot = 0; slot < 2; ++slot)
     if (worker->dma[slot][1].busy && worker->dma[slot][1].returned)
       await_dma(worker, slot, 1);
+  uint64_t waited = hexagon_rt_timeline_now();
   while (__atomic_load_n(&worker->task->workgroups_returned,
                          __ATOMIC_ACQUIRE) < value)
     relax();
+  hexagon_rt_team_event(HEXAGON_RT_EVENT_LEVEL, worker->workgroup, waited,
+                        hexagon_rt_timeline_now());
   // Past its level's wait: claim the next workgroup the worker put off
   // (workgroup_level) and prepare it in the other slot, as before an execute.
   if (worker->ahead == AHEAD_PENDING) {
@@ -727,6 +742,10 @@ static void await_dma(hexagon_rt_worker_t *worker, unsigned slot,
   for (uint32_t i = 0; i < worker->dma[slot][channel].count; ++i)
     hexagon_runtime_dma_finish(worker->dma[slot][channel].tokens[i]);
   hexagon_runtime_zone_end("dma_wait", began);
+  hexagon_rt_team_event(channel ? HEXAGON_RT_EVENT_DMA_OUT
+                                : HEXAGON_RT_EVENT_DMA_IN,
+                        worker->dma[slot][channel].owner, began,
+                        hexagon_rt_timeline_now());
   worker->dma[slot][channel].busy = false;
   worker->dma[slot][channel].count = 0;
   if (worker->dma[slot][channel].publish)
@@ -765,6 +784,7 @@ static void *post(hexagon_rt_worker_t *worker, void (*run)(void *),
   request->leased = true;
   request->run = run;
   request->argument = argument;
+  request->posted = hexagon_rt_timeline_now();
   publish();
   __atomic_store_n(&request->pending, 1, __ATOMIC_RELEASE);
   return request;
@@ -798,7 +818,18 @@ void hexagon_runtime_hmx_await(void *opaque) {
   if (!request)
     return;
   CHECK(request->leased);
+  uint64_t awaited = hexagon_rt_timeline_now();
   while (__atomic_load_n(&request->pending, __ATOMIC_ACQUIRE))
     relax();
   request->leased = false;
+  if (hexagon_rt_timeline) {
+    hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+    uint32_t workgroup = worker ? worker->workgroup : UINT32_MAX;
+    hexagon_rt_team_event(HEXAGON_RT_EVENT_HMX_QUEUE, workgroup,
+                          request->posted, request->began);
+    hexagon_rt_team_event(HEXAGON_RT_EVENT_HMX_RUN, workgroup,
+                          request->began, request->ended);
+    hexagon_rt_team_event(HEXAGON_RT_EVENT_HMX_AWAIT, workgroup, awaited,
+                          hexagon_rt_timeline_now());
+  }
 }

@@ -46,6 +46,13 @@ void profiler_context_init(hexagon_rt_prof_header_t *header,
       header->counter_count
           ? (uint64_t *)((uint8_t *)header + header->counter_rows_offset)
           : NULL;
+  out_prof_context->timeline = false;
+  for (uint32_t i = 0; i < header->counter_count; ++i) {
+    if (!strncmp(header->counter_names[i], "timeline",
+                 HEXAGON_PROFILER_COUNTER_NAME_SIZE)) {
+      out_prof_context->timeline = hexagon_rt_timeline = true;
+    }
+  }
   if (out_prof_context->counter_rows) {
     memset(out_prof_context->counter_rows, 0,
            header->counter_row_count * header->counter_count *
@@ -69,6 +76,7 @@ void profiler_context_deinit(hexagon_rt_prof_context_t *prof_context) {
   // There is no qurt_atomic_read(), so read directly.
   prof_context->header->started_records = prof_context->next_record_idx;
   prof_context->header->dropped_records = prof_context->dropped_records;
+  hexagon_rt_timeline = false;
 
   // Invalidate the context
   prof_context->header = NULL;
@@ -238,6 +246,17 @@ void hexagon_runtime_zone_end(const char *name, uint64_t start) {
   hexagon_runtime_counter_add(name, read_timer() - start);
 }
 
+// Each worker's timeline events of its running dispatch, written out as
+// records once the dispatch is done (profiler_call_flush_events).
+#define TEAM_EVENT_WORKERS 8
+#define TEAM_EVENT_CAPACITY 4096
+typedef struct {
+  uint64_t start, stop;
+  uint32_t kind, workgroup, call;
+} team_event_t;
+static team_event_t team_events[TEAM_EVENT_WORKERS][TEAM_EVENT_CAPACITY];
+static uint32_t team_event_count[TEAM_EVENT_WORKERS];
+
 void profiler_call_begin(hexagon_rt_prof_call_t *call,
                          hexagon_rt_prof_context_t *prof_context,
                          uint32_t command_index) {
@@ -247,6 +266,14 @@ void profiler_call_begin(hexagon_rt_prof_call_t *call,
   call->prof_context = prof_context;
   call->command_index = command_index;
   call->call = UINT32_MAX;
+  call->worker = UINT32_MAX;
+}
+
+void profiler_call_set_worker(hexagon_rt_prof_call_t *call, uint32_t worker) {
+  call->worker = worker;
+  if (worker < TEAM_EVENT_WORKERS) {
+    team_event_count[worker] = 0;
+  }
 }
 
 void profiler_call_flush(hexagon_rt_prof_call_t *call) {
@@ -268,6 +295,64 @@ void profiler_call_flush(hexagon_rt_prof_call_t *call) {
     record->record_completed = 1;
   }
   call->call = UINT32_MAX;
+}
+
+
+bool hexagon_rt_timeline;
+
+void hexagon_rt_team_event(hexagon_rt_team_event_kind_t kind,
+                           uint32_t workgroup, uint64_t start, uint64_t stop) {
+  if (!hexagon_rt_timeline) {
+    return;
+  }
+  hexagon_rt_prof_zones_t *zones =
+      zones_key_created
+          ? (hexagon_rt_prof_zones_t *)qurt_tls_get_specific(zones_key)
+          : NULL;
+  hexagon_rt_prof_call_t *call = zones ? zones->call : NULL;
+  if (!call || !call->prof_context || !call->prof_context->timeline ||
+      call->worker >= TEAM_EVENT_WORKERS) {
+    return;
+  }
+  uint32_t n = team_event_count[call->worker];
+  if (n < TEAM_EVENT_CAPACITY) {
+    team_events[call->worker][n] =
+        (team_event_t){start, stop, (uint32_t)kind, workgroup, call->call};
+  }
+  team_event_count[call->worker] = n + 1;
+}
+
+void profiler_call_flush_events(hexagon_rt_prof_call_t *call) {
+  if (!call || !call->prof_context || !call->prof_context->timeline ||
+      call->worker >= TEAM_EVENT_WORKERS) {
+    return;
+  }
+  uint32_t n = team_event_count[call->worker];
+  if (n > TEAM_EVENT_CAPACITY) {
+    // Dropped: the host refuses a profile with dropped records.
+    qurt_atomic_add(&call->prof_context->dropped_records,
+                    n - TEAM_EVENT_CAPACITY);
+    n = TEAM_EVENT_CAPACITY;
+  }
+  for (uint32_t i = 0; i < n; ++i) {
+    const team_event_t *e = &team_events[call->worker][i];
+    hexagon_rt_prof_record_t *record =
+        profiler_context_get_fresh_record(call->prof_context);
+    if (!record) {
+      break;
+    }
+    record->zone_type = TEAM_EVENT;
+    record->thread_id = call->worker;
+    record->start_timer_ticks_timestamp = e->start;
+    record->stop_timer_ticks_timestamp = e->stop;
+    record->extra_info[0] = '\0';
+    record->command_index = call->command_index;
+    record->call_ordinal = e->kind;
+    record->call_workgroups = e->workgroup;
+    record->call_busy_ticks = e->call;
+    record->record_completed = 1;
+  }
+  team_event_count[call->worker] = 0;
 }
 
 void hexagon_runtime_call_end(uint32_t call, uint64_t start) {

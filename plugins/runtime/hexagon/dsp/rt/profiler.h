@@ -9,6 +9,7 @@
 
 #include "hexagon/arm_dsp/profiler.h"
 #include "hexagon/dsp/rt/executable_library.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 /**
@@ -46,6 +47,9 @@ typedef struct hexagon_rt_prof_context_s {
   unsigned int dropped_records;
   /** the dispatches' zone rows, NULL when no zone is timed */
   uint64_t *counter_rows;
+  /** whether the profile asked for a "timeline" counter: merged dispatches'
+   * workers then record each step as a TEAM_EVENT */
+  bool timeline;
 } hexagon_rt_prof_context_t;
 
 /**
@@ -113,6 +117,8 @@ typedef struct hexagon_rt_prof_call_s {
   uint64_t first;
   uint64_t last;
   uint64_t busy;
+  /// The worker's index: its timeline events' buffer.
+  uint32_t worker;
 } hexagon_rt_prof_call_t;
 
 /// The zones of a running dispatch: its row, and the name pointers generated
@@ -160,6 +166,14 @@ void profiler_call_begin(hexagon_rt_prof_call_t *call,
  * @param call The worker's call, NULL when not profiling.
  */
 void profiler_call_flush(hexagon_rt_prof_call_t *call);
+
+/// Makes |call| team worker |worker|'s, whose timeline it buffers.
+void profiler_call_set_worker(hexagon_rt_prof_call_t *call, uint32_t worker);
+
+/// Writes the worker's buffered timeline events as TEAM_EVENT records, once
+/// its dispatch is done: kept in the worker's memory until then, an event
+/// costs no record.
+void profiler_call_flush_events(hexagon_rt_prof_call_t *call);
 
 /**
  * @brief API called from inside dispatches.
@@ -230,6 +244,39 @@ void hexagon_runtime_zone_end(const char *name, uint64_t start);
  * @param start What hexagon_runtime_zone_begin returned.
  */
 void hexagon_runtime_call_end(uint32_t call, uint64_t start);
+
+/// A merged dispatch's worker's steps, for a profile's timeline.
+typedef enum hexagon_rt_team_event_kind_e {
+  HEXAGON_RT_EVENT_PREPARE = 1,
+  HEXAGON_RT_EVENT_EXECUTE = 2,
+  HEXAGON_RT_EVENT_DMA_IN = 3,  // awaiting a slot's inputs
+  HEXAGON_RT_EVENT_DMA_OUT = 4, // awaiting a slot's outputs
+  HEXAGON_RT_EVENT_LEVEL = 5,   // returned_wait's spin
+  HEXAGON_RT_EVENT_CLAIM = 6,   // waiting for claim-window space
+  HEXAGON_RT_EVENT_HMX_QUEUE = 7,
+  HEXAGON_RT_EVENT_HMX_RUN = 8,
+  HEXAGON_RT_EVENT_HMX_AWAIT = 9,
+  HEXAGON_RT_EVENT_DMA_SYNC = 10, // hexagon_runtime_dma_finish's wait
+  HEXAGON_RT_EVENT_PROLOGUE = 11, // the runtime's, before generated code
+  HEXAGON_RT_EVENT_ENTRY = 12,    // the generated code's entry
+} hexagon_rt_team_event_kind_t;
+
+/// Whether a running profile asked for a timeline ("timeline" counter): the
+/// team then records its steps, and reads no timer for them otherwise.
+extern bool hexagon_rt_timeline;
+
+/// The timer, for a timeline event's ends; 0 with no timeline.
+static inline uint64_t hexagon_rt_timeline_now(void) {
+  uint64_t ticks = 0;
+  if (hexagon_rt_timeline)
+    __asm__ __volatile__(" %0 = UTIMER \n" : "=r"(ticks));
+  return ticks;
+}
+
+/// Records the calling worker's step from |start| to |stop| (timer ticks) on
+/// |workgroup| when its dispatch's profile has a timeline, else nothing.
+void hexagon_rt_team_event(hexagon_rt_team_event_kind_t kind,
+                           uint32_t workgroup, uint64_t start, uint64_t stop);
 
 /**
  * @}

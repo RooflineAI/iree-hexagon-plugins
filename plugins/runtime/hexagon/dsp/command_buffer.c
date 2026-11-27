@@ -1066,6 +1066,9 @@ static void hexa_cmd_buf_finish_kernel_record(hexa_cmd_buf_task_t *task) {
   for (uint32_t w = 0; w < HEXAGON_RT_TEAM_WORKERS; ++w)
     profiler_call_flush(&task->worker_calls[w]);
   profiler_measurement_finish_and_record(task->kernel_record);
+  // After the kernel's end: writing them out is no part of its time.
+  for (uint32_t w = 0; w < HEXAGON_RT_TEAM_WORKERS; ++w)
+    profiler_call_flush_events(&task->worker_calls[w]);
 }
 
 // One workgroup on a team worker. Its VTCM allocator state is private even
@@ -1073,6 +1076,7 @@ static void hexa_cmd_buf_finish_kernel_record(hexa_cmd_buf_task_t *task) {
 static int hexa_cmd_buf_run_workgroup(void *argument, uint32_t index,
                                       uint32_t worker,
                                       struct hexagon_rt_worker_s *self) {
+  uint64_t run_began = hexagon_rt_timeline_now();
   hexa_cmd_buf_task_t *task = argument;
   HEXAGON_ALIGNAS(16)
   hexagon_executable_dispatch_state_t dispatch = task->dispatch_state;
@@ -1121,7 +1125,11 @@ static int hexa_cmd_buf_run_workgroup(void *argument, uint32_t index,
     installed->call = &task->worker_calls[worker];
   bool counters = dispatch.prof_context && dispatch.prof_context->counter_rows;
   uint64_t entered = counters ? hexagon_runtime_zone_begin() : 0;
+  uint64_t called = hexagon_rt_timeline_now();
+  hexagon_rt_team_event(HEXAGON_RT_EVENT_PROLOGUE, x, run_began, called);
   int error = task->dispatch_func(task->environment, &dispatch, &workgroup);
+  hexagon_rt_team_event(HEXAGON_RT_EVENT_ENTRY, x, called,
+                        hexagon_rt_timeline_now());
   if (counters)
     hexagon_runtime_zone_end("worker_entry", entered);
   if (error)
@@ -1440,10 +1448,12 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
   task->profile_started = 0;
   task->kernel_record = NULL;
   if (task->dispatch_state.prof_context) {
-    for (uint32_t w = 0; w < HEXAGON_RT_TEAM_WORKERS; ++w)
+    for (uint32_t w = 0; w < HEXAGON_RT_TEAM_WORKERS; ++w) {
       profiler_call_begin(&task->worker_calls[w],
                           task->dispatch_state.prof_context,
                           task->command_index);
+      profiler_call_set_worker(&task->worker_calls[w], w);
+    }
   }
   // Do not zero the completion window here: a large aggregate assignment can
   // take an HVX context on the master. Submit initializes it with scalar

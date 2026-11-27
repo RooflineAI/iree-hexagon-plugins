@@ -180,6 +180,42 @@ static iree_status_t iree_hal_hexagon_record_merged_calls(
   return iree_ok_status();
 }
 
+// A profile with a "timeline" counter: its kernel, merged-call and team-event
+// records, a line each, appended to $ROOF_TIMELINE or
+// /data/local/tmp/roof_timeline.txt: submission, command, zone, kind,
+// workgroup, call, the worker (a team event's) or DSP thread, start and stop
+// ticks. hexagon/tools/timeline.py in iree-v2 reads it.
+static void iree_hal_hexagon_write_timeline(
+    const hexagon_rt_prof_header_t *header,
+    const hexagon_rt_prof_record_t *records, uint32_t count,
+    uint64_t submission_id) {
+  bool timeline = false;
+  for (uint32_t i = 0; i < header->counter_count; ++i) {
+    timeline |= !strncmp(header->counter_names[i], "timeline",
+                         HEXAGON_PROFILER_COUNTER_NAME_SIZE);
+  }
+  if (!timeline)
+    return;
+  const char *path = getenv("ROOF_TIMELINE");
+  FILE *file = fopen(path ? path : "/data/local/tmp/roof_timeline.txt", "a");
+  if (!file)
+    return;
+  for (uint32_t i = 0; i < count; ++i) {
+    const hexagon_rt_prof_record_t *r = &records[i];
+    if (!r->record_completed ||
+        (r->zone_type != KERNEL && r->zone_type != MERGED_CALL &&
+         r->zone_type != TEAM_EVENT))
+      continue;
+    fprintf(file, "%llu %u %u %u %u %llu %u %llu %llu\n",
+            (unsigned long long)submission_id, r->command_index,
+            (unsigned)r->zone_type, r->call_ordinal, r->call_workgroups,
+            (unsigned long long)r->call_busy_ticks, r->thread_id,
+            (unsigned long long)r->start_timer_ticks_timestamp,
+            (unsigned long long)r->stop_timer_ticks_timestamp);
+  }
+  fclose(file);
+}
+
 iree_status_t iree_hal_hexagon_record_profiler_data(
     iree_hal_local_profile_recorder_t *recorder,
     iree_hal_local_profile_queue_scope_t scope, uint64_t submission_id,
@@ -222,6 +258,7 @@ iree_status_t iree_hal_hexagon_record_profiler_data(
   IREE_RETURN_IF_ERROR(iree_hal_hexagon_record_clock_samples(
       recorder, scope, submission_id, &records[0], start_host_time_ns,
       end_host_time_ns));
+  iree_hal_hexagon_write_timeline(header, records, count, submission_id);
   const iree_hal_profile_command_operation_record_t *operations = NULL;
   iree_host_size_t operation_count = 0;
   iree_hal_hexagon_command_buffer_profile_operations(

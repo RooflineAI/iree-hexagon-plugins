@@ -63,8 +63,12 @@ uint32_t hexagon_runtime_dma2d_start_now(
 }
 
 void hexagon_runtime_dma_finish(uint32_t token) {
-  if (token != HEXAGON_RT_DMA_DONE)
+  if (token != HEXAGON_RT_DMA_DONE) {
+    uint64_t began = hexagon_rt_timeline_now();
     hexagon_runtime_dma_wait(token);
+    hexagon_rt_team_event(HEXAGON_RT_EVENT_DMA_SYNC, UINT32_MAX, began,
+                          hexagon_rt_timeline_now());
+  }
 }
 
 uint32_t hexagon_runtime_dma2d_start_counted(

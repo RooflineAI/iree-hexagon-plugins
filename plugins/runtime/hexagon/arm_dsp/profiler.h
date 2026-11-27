@@ -47,6 +47,7 @@ static const hexagon_pmu_counters_ids_t default_ids = {
   HEXAGON_PROFILER_ZONE(MEMORY_MANAGEMENT, "Mem Management")                   \
   HEXAGON_PROFILER_ZONE(MARKER, "Marker")                                      \
   HEXAGON_PROFILER_ZONE(MERGED_CALL, "Merged call")                            \
+  HEXAGON_PROFILER_ZONE(TEAM_EVENT, "Team event")                              \
   HEXAGON_PROFILER_ZONE(UNKNOWN, "Unknown")
 
 typedef enum iree_hal_hexagon_profiler_zone_types_s {
@@ -120,7 +121,9 @@ typedef struct hexagon_rt_prof_record_s {
 
   // For MERGED_CALL records: which call of the merged dispatch at
   // command_index, the workgroups of it this thread ran from start to stop,
-  // and the ticks they ran.
+  // and the ticks they ran. TEAM_EVENT records (a profile's "timeline"
+  // counter): the hexagon_rt_team_event_kind_t in call_ordinal, the
+  // workgroup in call_workgroups, the worker's call in call_busy_ticks.
   uint32_t call_ordinal;
   uint32_t call_workgroups;
   uint64_t call_busy_ticks;

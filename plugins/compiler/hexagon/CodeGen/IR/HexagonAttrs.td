@@ -128,7 +128,9 @@ def IREEHexagon_DispatchResourcesAttr :
     `staged_binding` is the binding whose value the dispatch's producers
     copy as it is, from its byte 0, into the whole of its shared VTCM, -1 if
     none: a merged dispatch that keeps the value resident there makes the copy
-    one onto itself.
+    one onto itself. `staging_workgroups` is how many of the dispatch's first
+    workgroups do nothing but that copy, 0 if not known: such a dispatch, in
+    place, may run them before the calls ahead of it are done.
 
     `vtcm_bytes` bounds the peak private VTCM each workgroup allocates, 0 if it does not
     use VTCM, and `kUnboundedVTCMBytes` (INT64_MAX) if it cannot be bounded,
@@ -148,7 +150,8 @@ def IREEHexagon_DispatchResourcesAttr :
     DefaultValuedParameter<"bool", "false">:$pipelined_workgroups,
     DefaultValuedParameter<"int64_t", "0">:$persistent_slot_bytes,
     DefaultValuedParameter<"bool", "false">:$constant_prepare,
-    DefaultValuedParameter<"int64_t", "-1">:$staged_binding
+    DefaultValuedParameter<"int64_t", "-1">:$staged_binding,
+    DefaultValuedParameter<"int64_t", "0">:$staging_workgroups
   );
   let assemblyFormat = [{
     `<` `hvx` `=` $hvx `,` `hmx` `=` $hmx `,`
@@ -159,7 +162,8 @@ def IREEHexagon_DispatchResourcesAttr :
     (`,` `pipelined_workgroups` `=` $pipelined_workgroups^)?
     (`,` `persistent_slot_bytes` `=` $persistent_slot_bytes^)?
     (`,` `constant_prepare` `=` $constant_prepare^)?
-    (`,` `staged_binding` `=` $staged_binding^)? `>`
+    (`,` `staged_binding` `=` $staged_binding^)?
+    (`,` `staging_workgroups` `=` $staging_workgroups^)? `>`
   }];
   let genVerifyDecl = 1;
   let extraClassDeclaration = [{

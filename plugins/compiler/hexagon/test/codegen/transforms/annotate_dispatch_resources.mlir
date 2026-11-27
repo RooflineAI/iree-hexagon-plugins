@@ -489,11 +489,12 @@ hal.executable private @shared_views {
 // -----
 
 // A copy of a binding as it is into all of the shared VTCM (codegen's
-// hexagon.staged_binding on its runtime call) stages that binding; one into
-// part of it stages none.
+// hexagon.staged_binding on its runtime call) stages that binding, with the
+// dispatch's first workgroups that only copy (its third value); one into part
+// of it stages none.
 // CHECK-LABEL: hal.executable private @staged
 // CHECK: hal.executable.export public @whole
-// CHECK: iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 4096, staged_binding = 1>
+// CHECK: iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 4096, staged_binding = 1, staging_workgroups = 11>
 // CHECK: hal.executable.export public @part
 // CHECK: iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 8192>}
 hal.executable private @staged {
@@ -513,7 +514,7 @@ hal.executable private @staged {
         %bytes = llvm.mlir.constant(4096 : i32) : i32
         %zero = llvm.mlir.constant(0 : i32) : i32
         %view = llvm.call @hexagon_runtime_vtcm_shared(%state, %zero, %bytes) : (!llvm.ptr, i32, i32) -> !llvm.ptr
-        %t = llvm.call @hexagon_runtime_dma_start(%src, %zero, %view, %zero, %bytes, %zero, %zero, %status) {hexagon.staged_binding = array<i64: 1, 4096>} : (!llvm.ptr, i32, !llvm.ptr, i32, i32, i32, i32, !llvm.ptr) -> i32
+        %t = llvm.call @hexagon_runtime_dma_start(%src, %zero, %view, %zero, %bytes, %zero, %zero, %status) {hexagon.staged_binding = array<i64: 1, 4096, 11>} : (!llvm.ptr, i32, !llvm.ptr, i32, i32, i32, i32, !llvm.ptr) -> i32
         return
       }
       func.func @part(%state: !llvm.ptr, %src: !llvm.ptr, %status: !llvm.ptr) {

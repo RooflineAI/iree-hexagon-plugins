@@ -33,3 +33,17 @@ func.func @staged() attributes {resources = #iree_hexagon.dispatch_resources<hvx
 func.func @staged_without_shared() attributes {resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 0, ordered_workgroups = false, persistent_vtcm_bytes = 0, pipelined_workgroups = false, persistent_slot_bytes = 0, constant_prepare = false, staged_binding = 0>} {
   return
 }
+
+// -----
+
+// CHECK: #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 4096, staged_binding = 1, staging_workgroups = 11>
+func.func @staging() attributes {resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 4096, ordered_workgroups = false, persistent_vtcm_bytes = 0, pipelined_workgroups = false, persistent_slot_bytes = 0, constant_prepare = false, staged_binding = 1, staging_workgroups = 11>} {
+  return
+}
+
+// -----
+
+// expected-error @+1 {{staging_workgroups needs staged_binding}}
+func.func @staging_without_staged() attributes {resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 4096, ordered_workgroups = false, persistent_vtcm_bytes = 0, pipelined_workgroups = false, persistent_slot_bytes = 0, constant_prepare = false, staged_binding = -1, staging_workgroups = 2>} {
+  return
+}

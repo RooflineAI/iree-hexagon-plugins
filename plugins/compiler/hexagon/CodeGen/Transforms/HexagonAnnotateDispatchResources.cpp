@@ -196,8 +196,10 @@ struct DispatchResources {
   /// `DispatchResourcesAttr::kUnboundedVTCMBytes`.
   bool vtcmUnbounded = false;
   /// [binding, bytes] of each copy of a binding as it is into the shared VTCM
-  /// (codegen's `hexagon.staged_binding` on the copy's runtime call).
+  /// (codegen's `hexagon.staged_binding` on the copy's runtime call), and the
+  /// dispatch's first workgroups that only copy, as codegen counted them.
   llvm::SmallSetVector<std::pair<int64_t, int64_t>, 1> stagedBindings;
+  int64_t stagingWorkgroups = 0;
   /// Functions lowered to LLVM whose calls take VTCM.
   llvm::SmallPtrSet<Operation *, 4> vtcmCallees;
 };
@@ -255,8 +257,10 @@ LogicalResult collectResources(FunctionOpInterface funcOp, SymbolTable &symbols,
       std::optional<StringRef> name = callOp.getCallee();
       if (auto staged = callOp->getAttrOfType<DenseI64ArrayAttr>(
               "hexagon.staged_binding");
-          staged && staged.size() == 2) {
+          staged && (staged.size() == 2 || staged.size() == 3)) {
         resources.stagedBindings.insert({staged[0], staged[1]});
+        if (staged.size() == 3)
+          resources.stagingWorkgroups = staged[2];
       }
       if (name == kWorkgroupWaitFnName || name == kWorkgroupPublishFnName) {
         resources.orderedWorkgroups = true;
@@ -406,10 +410,11 @@ struct HexagonAnnotateDispatchResourcesPass
         return signalPassFailure();
       }
       // One binding staged into all of the shared VTCM.
-      int64_t stagedBinding = -1;
+      int64_t stagedBinding = -1, stagingWorkgroups = 0;
       if (resources.stagedBindings.size() == 1 &&
           resources.stagedBindings[0].second == resources.sharedVtcmBytes) {
         stagedBinding = resources.stagedBindings[0].first;
+        stagingWorkgroups = resources.stagingWorkgroups;
       }
       exportOp->setAttr(
           DispatchResourcesAttr::getAttrName(),
@@ -420,7 +425,7 @@ struct HexagonAnnotateDispatchResourcesPass
               resources.persistentSlotBytes,
               resources.pipelinedWorkgroups &&
                   resources.constantPrepare.value_or(false),
-              stagedBinding));
+              stagedBinding, stagingWorkgroups));
     }
   }
 };

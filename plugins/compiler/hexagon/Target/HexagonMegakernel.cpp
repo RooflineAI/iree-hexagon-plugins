@@ -11,8 +11,8 @@
 // search, waits until every workgroup before its call's level has returned
 // (Stream's order: the runtime counts the merged dispatch's returned
 // workgroups, hexagon_runtime_returned_wait), calls the dispatch function as
-// the runtime would, then counts itself (hexagon_runtime_returned_add). The call
-// gets its dispatch state, its own workgroup ID, and the processor, VTCM
+// the runtime would, then counts itself (hexagon_runtime_returned_add). The
+// call gets its dispatch state, its own workgroup ID, and the processor, VTCM
 // partition and profiler context the runtime gave the merged workgroup. The
 // dispatch functions stay calls, so the merged build runs the same machine
 // code. What a call keeps across its workgroups, it keeps in the merged one:
@@ -39,7 +39,10 @@
 //   next call's weights load while the calls ahead of it run
 //   (hexagon_runtime_workgroup_prepare_now); else it prepares in its
 //   execute, past its level's wait (_prepare_late). It counts as returned
-//   once its output DMA landed.
+//   once its output DMA landed. A call in place runs its first workgroups
+//   that only stage its value (staging_workgroups) past no wait, so that its
+//   workers go on to the workgroups whose weights load while the calls ahead
+//   run; every wait for that level counts them too.
 // A profiled dispatch times each call: a workgroup's execute, from past its
 // level's wait until its call returns, adds to its worker's call
 // (hexagon_runtime_call_end), which the runtime records as a merged call of
@@ -485,11 +488,28 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     prepared = import(codegen::kWorkgroupPreparedFnName, {ptr});
   }
 
+  // A call in place's staging workgroups copy its value onto itself: they
+  // wait for nothing, and may return before the calls ahead of them, so a
+  // wait for their level waits for them as well.
+  SmallVector<int64_t> early(calls.size(), 0), earlyAt(levelStart.size(), 0);
+  for (auto [k, call] : llvm::enumerate(calls)) {
+    if (call.level > 0 && stagedOn(call)) {
+      early[k] = resourcesOf(call.exportOp).getStagingWorkgroups();
+      earlyAt[call.level] += early[k];
+    }
+  }
+
   for (auto [k, call] : llvm::enumerate(calls)) {
     const Step &s = steps[k];
     DispatchResourcesAttr r = resourcesOf(call.exportOp);
     b.setInsertionPointToEnd(stepBlocks[k]);
     Value first = trunc(levelStart[call.level], i32);
+    Value waitFor =
+        earlyAt[call.level]
+            ? trunc(LLVM::AddOp::create(b, loc, levelStart[call.level],
+                                        c(earlyAt[call.level], i64)),
+                    i32)
+            : first;
 
     // The call's state, as the runtime would give its workgroup.
     auto setUp = [&]() {
@@ -589,7 +609,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
         ret(c(0, i32));
       } else {
         // A prepare of constants needn't wait for the calls ahead of it.
-        Value from = r.getConstantPrepare() ? c(0, i32) : first;
+        Value from = r.getConstantPrepare() ? c(0, i32) : waitFor;
         Value now = LLVM::CallOp::create(b, loc, prepareNow,
                                          ValueRange{ws, c(k, i32), from})
                         .getResult();
@@ -606,8 +626,16 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     // Stream's order: every workgroup before this level has returned. A
     // workgroup returns only past its own level's wait, so the count reaches
     // the level's first workgroup only once every one before it returned.
-    if (call.level > 0) {
-      LLVM::CallOp::create(b, loc, reached, ValueRange{ws, first});
+    if (call.level > 0 && early[k]) {
+      Block *waits = next(), *past = next();
+      Value local = LLVM::SubOp::create(b, loc, ticket, s.start);
+      when(cmp(LLVM::ICmpPredicate::ult, local, c(early[k], i64)), past, waits);
+      b.setInsertionPointToEnd(waits);
+      LLVM::CallOp::create(b, loc, reached, ValueRange{ws, waitFor});
+      LLVM::BrOp::create(b, loc, past);
+      b.setInsertionPointToEnd(past);
+    } else if (call.level > 0) {
+      LLVM::CallOp::create(b, loc, reached, ValueRange{ws, waitFor});
     }
     // The call's time, past its level's wait: a profile's merged call.
     Block *timedFrom = next(), *clocked = next();
@@ -666,7 +694,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
                         ctx, hvx, /*hmx=*/false, /*threads=*/1, own,
                         sharedBytes, ordered, persistent, pipelined,
                         /*persistentSlotBytes=*/0, /*constantPrepare=*/false,
-                        /*stagedBinding=*/-1));
+                        /*stagedBinding=*/-1, /*stagingWorkgroups=*/0));
   int64_t workers = workersFor(own, sharedBytes);
   InFlightDiagnostic remark = emitRemark(mergedOp.getLoc())
       << "merged dispatch " << name << ": " << calls.size()

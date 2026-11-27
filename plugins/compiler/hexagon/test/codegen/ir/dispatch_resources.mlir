@@ -18,3 +18,18 @@ func.func @negative_vtcm() attributes {resources = #iree_hexagon.dispatch_resour
 func.func @zero_threads() attributes {resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 0, vtcm_bytes = 0>} {
   return
 }
+
+// -----
+
+// CHECK: #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 4096, staged_binding = 1>
+// Optional fields parse only in full order.
+func.func @staged() attributes {resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 4096, ordered_workgroups = false, persistent_vtcm_bytes = 0, pipelined_workgroups = false, persistent_slot_bytes = 0, constant_prepare = false, staged_binding = 1>} {
+  return
+}
+
+// -----
+
+// expected-error @+1 {{staged_binding needs shared_vtcm_bytes}}
+func.func @staged_without_shared() attributes {resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 0, ordered_workgroups = false, persistent_vtcm_bytes = 0, pipelined_workgroups = false, persistent_slot_bytes = 0, constant_prepare = false, staged_binding = 0>} {
+  return
+}

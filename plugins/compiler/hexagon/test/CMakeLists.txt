@@ -112,6 +112,7 @@ iree_lit_test_suite(
     "target/merged_dispatches_level.mlir"
     "target/merged_dispatches_ordered.mlir"
     "target/merged_dispatches_pipelined.mlir"
+    "target/merged_dispatches_in_place.mlir"
     "target/merged_dispatches_resident.mlir"
     "target/merged_dispatches_workers.mlir"
     "target/plugin_registration.mlir"

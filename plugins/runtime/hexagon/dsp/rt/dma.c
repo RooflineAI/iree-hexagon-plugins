@@ -26,6 +26,9 @@ uint32_t hexagon_runtime_dma2d_start_now(
   *status = 0;
   if (width == 0 || height == 0)
     return HEXAGON_RT_DMA_DONE;
+  // A copy onto itself: a merged dispatch keeps the value where it goes.
+  if (src == dst && (height == 1 || src_stride == dst_stride))
+    return HEXAGON_RT_DMA_DONE;
   // Rows of whole aligned vectors, as a pack's blocks of K are, whose both
   // ends lie in VTCM: copied now.
   size_t src_span = (size_t)(height - 1) * src_stride + width;

@@ -159,24 +159,32 @@ std::string refuseMergedCall(IREE::HAL::ExecutableExportOp exportOp) {
 
 namespace {
 // What a merged dispatch of |levels| takes: its slice, its shared bytes (its
-// widest level's), and the most workers a call has alone.
+// widest level's, without the calls |inPlace| flags), the widest of the
+// levels |live| flags (all if empty), and the most workers a call has alone.
 struct Fit {
-  int64_t slice = 0, shared = 0, alone = 0;
+  int64_t slice = 0, shared = 0, liveShared = 0, alone = 0;
 };
-Fit fitOf(ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels) {
+Fit fitOf(ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels,
+          ArrayRef<SmallVector<bool>> inPlace = {},
+          ArrayRef<bool> live = {}) {
   Fit f;
   SmallVector<IREE::HAL::ExecutableExportOp> all;
-  for (ArrayRef<IREE::HAL::ExecutableExportOp> level : levels) {
+  for (auto [l, level] : llvm::enumerate(levels)) {
     int64_t width = 0;
-    for (IREE::HAL::ExecutableExportOp exportOp : level) {
+    for (auto [i, exportOp] : llvm::enumerate(level)) {
       DispatchResourcesAttr r = resourcesOf(exportOp);
       int64_t o = llvm::alignTo(r.getVtcmBytes(), 2048);
       int64_t s = llvm::alignTo(r.getSharedVtcmBytes(), 2048);
-      width += s;
+      if (l >= inPlace.size() || !inPlace[l][i]) {
+        width += s;
+      }
       f.alone = std::max(f.alone, workersFor(o, s));
       all.push_back(exportOp);
     }
     f.shared = std::max(f.shared, width);
+    if (l >= live.size() || live[l]) {
+      f.liveShared = std::max(f.liveShared, width);
+    }
   }
   f.slice = mergedSlice(all);
   return f;
@@ -197,10 +205,25 @@ std::string refuseMergedLevels(
 }
 
 std::optional<int64_t> mergedResidentBytes(
-    ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels) {
-  Fit f = fitOf(levels);
-  int64_t left = kVtcmPoolBytes - f.shared - f.alone * f.slice;
+    ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels,
+    ArrayRef<SmallVector<bool>> inPlace, ArrayRef<bool> live) {
+  // The values go past the live levels' shared VTCM; the other levels' may
+  // run over them.
+  Fit f = fitOf(levels, inPlace, live);
+  int64_t left = kVtcmPoolBytes - f.liveShared - f.alone * f.slice;
   return llvm::alignDown(std::max<int64_t>(left, 0), 2048);
+}
+
+// HMX reads a call's shared tiles at 2 KiB boundaries, so its shared VTCM
+// starts on one.
+std::optional<IREE::HAL::MegakernelStaging>
+mergedStagedBinding(IREE::HAL::ExecutableExportOp exportOp) {
+  DispatchResourcesAttr r = resourcesOf(exportOp);
+  if (!r || r.getStagedBinding() < 0) {
+    return std::nullopt;
+  }
+  return IREE::HAL::MegakernelStaging{r.getStagedBinding(),
+                                      r.getSharedVtcmBytes(), 2048};
 }
 
 LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
@@ -315,23 +338,54 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
                                   /*alignment=*/16);
   };
   Value state = stack(dsType, 1), group = stack(wsType, 1);
+  // A call in place: the value its shared VTCM stages is resident, at an
+  // offset its tiles' alignment divides (mergedStagedBinding), so its shared
+  // VTCM is that value, which the merge sized the window for.
+  auto stagedOn = [&](const Call &call) -> std::optional<int64_t> {
+    std::optional<IREE::HAL::MegakernelStaging> staged =
+        mergedStagedBinding(call.exportOp);
+    if (!staged || staged->binding >= int64_t(call.bindings.size())) {
+      return std::nullopt;
+    }
+    const Call::Binding &bd = call.bindings[staged->binding];
+    if (!bd.resident || *bd.length.constant != staged->bytes ||
+        *bd.resident % staged->alignment) {
+      return std::nullopt;
+    }
+    return *bd.resident;
+  };
   // Each call's shared VTCM: the calls of a level side by side, every level
-  // from the start again.
+  // from the start again; the values kept resident past the levels they are
+  // live in (`window`), and a call in place on its value.
   SmallVector<int64_t> sharedAt;
-  int64_t shared = 0;
+  int64_t shared = 0, window = 0;
+  int64_t inPlace = 0;
   {
     DenseMap<int64_t, int64_t> levelEnd;
     for (const Call &call : calls) {
       int64_t &end = levelEnd[call.level];
       sharedAt.push_back(end);
+      if (stagedOn(call)) {
+        ++inPlace;
+        continue;
+      }
       end += llvm::alignTo(resourcesOf(call.exportOp).getSharedVtcmBytes(),
                            2048);
       shared = std::max(shared, end);
+      if (call.residentLive) {
+        window = std::max(window, end);
+      }
+    }
+    for (auto [k, call] : llvm::enumerate(calls)) {
+      if (std::optional<int64_t> on = stagedOn(call)) {
+        sharedAt[k] = window + *on;
+      }
     }
   }
-  bool views = shared || llvm::any_of(calls, [&](const Call &call) {
-                 return moved(resourcesOf(call.exportOp)) > 0;
-               });
+  bool views = llvm::any_of(calls, [&](const Call &call) {
+    DispatchResourcesAttr r = resourcesOf(call.exportOp);
+    return r.getSharedVtcmBytes() || moved(r) > 0;
+  });
   Value viewSlot = views ? stack(i8, kViewBytes) : Value();
   // The values kept resident, past the calls' shared ranges.
   int64_t resident = 0;
@@ -473,7 +527,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
             return bd.resident.has_value();
           })) {
         residentBase = LLVM::CallOp::create(b, loc, residentAt,
-                                            ValueRange{ws, c(shared, i32),
+                                            ValueRange{ws, c(window, i32),
                                                        c(resident, i32)})
                            .getResult();
       }
@@ -605,20 +659,26 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     ordered |= r.getOrderedWorkgroups();
   }
   int64_t own = mergedSlice(exports);
+  // The levels past the values' live ones may run over them.
+  int64_t sharedBytes = std::max(shared, resident ? window + resident : 0);
   mergedOp->setAttr(DispatchResourcesAttr::getAttrName(),
                     DispatchResourcesAttr::get(
                         ctx, hvx, /*hmx=*/false, /*threads=*/1, own,
-                        shared + resident,
-                        ordered, persistent, pipelined,
-                        /*persistentSlotBytes=*/0, /*constantPrepare=*/false));
-  int64_t workers = workersFor(own, shared + resident);
+                        sharedBytes, ordered, persistent, pipelined,
+                        /*persistentSlotBytes=*/0, /*constantPrepare=*/false,
+                        /*stagedBinding=*/-1));
+  int64_t workers = workersFor(own, sharedBytes);
   InFlightDiagnostic remark = emitRemark(mergedOp.getLoc())
       << "merged dispatch " << name << ": " << calls.size()
       << " calls, shared VTCM " << shared << ", " << own
       << " bytes a worker: " << workers << " of " << kWorkers << " workers"
       << (pipelined ? ", pipelined" : "");
   if (resident) {
-    remark << ", " << resident << " bytes of values resident";
+    remark << ", " << resident << " bytes of values resident from "
+           << window;
+  }
+  if (inPlace) {
+    remark << ", " << inPlace << " calls' shared VTCM on them";
   }
   return success();
 }

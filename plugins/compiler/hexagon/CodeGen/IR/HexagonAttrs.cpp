@@ -49,7 +49,7 @@ LogicalResult DispatchResourcesAttr::verify(
     int64_t threads, int64_t vtcmBytes, int64_t sharedVtcmBytes,
     bool orderedWorkgroups, int64_t persistentVtcmBytes,
     bool pipelinedWorkgroups, int64_t persistentSlotBytes,
-    bool constantPrepare) {
+    bool constantPrepare, int64_t stagedBinding) {
   if (threads < 1)
     return emitError() << "threads must be at least 1, got " << threads;
   if (sharedVtcmBytes < 0 || sharedVtcmBytes > UINT32_MAX - 2047)
@@ -69,6 +69,8 @@ LogicalResult DispatchResourcesAttr::verify(
            << "persistent_slot_bytes must fit within persistent_vtcm_bytes";
   if (constantPrepare && !pipelinedWorkgroups)
     return emitError() << "constant_prepare requires pipelined_workgroups";
+  if (stagedBinding < -1 || (stagedBinding >= 0 && !sharedVtcmBytes))
+    return emitError() << "staged_binding needs shared_vtcm_bytes";
 
   return success();
 }

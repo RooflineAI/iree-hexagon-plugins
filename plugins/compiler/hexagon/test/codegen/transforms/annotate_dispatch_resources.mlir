@@ -486,6 +486,48 @@ hal.executable private @shared_views {
 
 // -----
 
+// -----
+
+// A copy of a binding as it is into all of the shared VTCM (codegen's
+// hexagon.staged_binding on its runtime call) stages that binding; one into
+// part of it stages none.
+// CHECK-LABEL: hal.executable private @staged
+// CHECK: hal.executable.export public @whole
+// CHECK: iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 4096, staged_binding = 1>
+// CHECK: hal.executable.export public @part
+// CHECK: iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 0, shared_vtcm_bytes = 8192>}
+hal.executable private @staged {
+  hal.executable.variant public @hexagon target(#hal.executable.target<"hexagon", "embedded-elf-hexagon", {}>) {
+    hal.executable.export public @whole ordinal(0) layout(#hal.pipeline.layout<bindings = []>) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    hal.executable.export public @part ordinal(1) layout(#hal.pipeline.layout<bindings = []>) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
+    builtin.module {
+      llvm.func @hexagon_runtime_vtcm_shared(!llvm.ptr, i32, i32) -> !llvm.ptr
+      llvm.func @hexagon_runtime_dma_start(!llvm.ptr, i32, !llvm.ptr, i32, i32, i32, i32, !llvm.ptr) -> i32
+      func.func @whole(%state: !llvm.ptr, %src: !llvm.ptr, %status: !llvm.ptr) {
+        %bytes = llvm.mlir.constant(4096 : i32) : i32
+        %zero = llvm.mlir.constant(0 : i32) : i32
+        %view = llvm.call @hexagon_runtime_vtcm_shared(%state, %zero, %bytes) : (!llvm.ptr, i32, i32) -> !llvm.ptr
+        %t = llvm.call @hexagon_runtime_dma_start(%src, %zero, %view, %zero, %bytes, %zero, %zero, %status) {hexagon.staged_binding = array<i64: 1, 4096>} : (!llvm.ptr, i32, !llvm.ptr, i32, i32, i32, i32, !llvm.ptr) -> i32
+        return
+      }
+      func.func @part(%state: !llvm.ptr, %src: !llvm.ptr, %status: !llvm.ptr) {
+        %bytes = llvm.mlir.constant(4096 : i32) : i32
+        %all = llvm.mlir.constant(8192 : i32) : i32
+        %zero = llvm.mlir.constant(0 : i32) : i32
+        %view = llvm.call @hexagon_runtime_vtcm_shared(%state, %zero, %all) : (!llvm.ptr, i32, i32) -> !llvm.ptr
+        %t = llvm.call @hexagon_runtime_dma_start(%src, %zero, %view, %zero, %bytes, %zero, %zero, %status) {hexagon.staged_binding = array<i64: 1, 4096>} : (!llvm.ptr, i32, !llvm.ptr, i32, i32, i32, i32, !llvm.ptr) -> i32
+        return
+      }
+    }
+  }
+}
+
 // Persistent views reserve one rounded prefix, in addition to bump scratch.
 // Repeated views neither allocate nor make the resource bound unbounded.
 // CHECK-LABEL: hal.executable private @persistent_views

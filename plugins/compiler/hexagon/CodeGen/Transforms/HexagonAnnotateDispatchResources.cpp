@@ -16,6 +16,7 @@
 #include "hexagon/Dialect/HexagonMem/IR/HexagonMemDialect.h"
 #include "hexagon/dsp/rt/vtcm_allocation.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
+#include "llvm/ADT/SetVector.h"
 #include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -194,6 +195,9 @@ struct DispatchResources {
   /// Set when the VTCM use cannot be bounded; the dispatch then declares
   /// `DispatchResourcesAttr::kUnboundedVTCMBytes`.
   bool vtcmUnbounded = false;
+  /// [binding, bytes] of each copy of a binding as it is into the shared VTCM
+  /// (codegen's `hexagon.staged_binding` on the copy's runtime call).
+  llvm::SmallSetVector<std::pair<int64_t, int64_t>, 1> stagedBindings;
   /// Functions lowered to LLVM whose calls take VTCM.
   llvm::SmallPtrSet<Operation *, 4> vtcmCallees;
 };
@@ -249,6 +253,11 @@ LogicalResult collectResources(FunctionOpInterface funcOp, SymbolTable &symbols,
     // have target ABI resource contracts; an unknown call stays conservative.
     if (auto callOp = dyn_cast<LLVM::CallOp>(op)) {
       std::optional<StringRef> name = callOp.getCallee();
+      if (auto staged = callOp->getAttrOfType<DenseI64ArrayAttr>(
+              "hexagon.staged_binding");
+          staged && staged.size() == 2) {
+        resources.stagedBindings.insert({staged[0], staged[1]});
+      }
       if (name == kWorkgroupWaitFnName || name == kWorkgroupPublishFnName) {
         resources.orderedWorkgroups = true;
         return WalkResult::advance();
@@ -396,6 +405,12 @@ struct HexagonAnnotateDispatchResourcesPass
             "pipelined workgroups cannot execute HMX on the worker");
         return signalPassFailure();
       }
+      // One binding staged into all of the shared VTCM.
+      int64_t stagedBinding = -1;
+      if (resources.stagedBindings.size() == 1 &&
+          resources.stagedBindings[0].second == resources.sharedVtcmBytes) {
+        stagedBinding = resources.stagedBindings[0].first;
+      }
       exportOp->setAttr(
           DispatchResourcesAttr::getAttrName(),
           DispatchResourcesAttr::get(
@@ -404,7 +419,8 @@ struct HexagonAnnotateDispatchResourcesPass
               resources.persistentVtcmBytes, resources.pipelinedWorkgroups,
               resources.persistentSlotBytes,
               resources.pipelinedWorkgroups &&
-                  resources.constantPrepare.value_or(false)));
+                  resources.constantPrepare.value_or(false),
+              stagedBinding));
     }
   }
 };

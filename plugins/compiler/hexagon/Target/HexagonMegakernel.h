@@ -22,9 +22,15 @@ std::string refuseMergedCall(IREE::HAL::ExecutableExportOp exportOp);
 std::string refuseMergedLevels(
     ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels);
 // The VTCM a merged dispatch of |levels| leaves free while it holds as many
-// workers as each of its calls would alone.
+// workers as each of its calls would alone; a call |inPlace| flags takes no
+// shared VTCM of its own, and only the levels |live| flags keep theirs clear
+// of the resident values.
 std::optional<int64_t> mergedResidentBytes(
-    ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels);
+    ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels,
+    ArrayRef<SmallVector<bool>> inPlace, ArrayRef<bool> live);
+// TargetBackend::mergedStagedBinding: dispatch_resources' staged_binding.
+std::optional<IREE::HAL::MegakernelStaging>
+mergedStagedBinding(IREE::HAL::ExecutableExportOp exportOp);
 
 // TargetBackend::emitMergedDispatch: the merged dispatch's function and its
 // resources.

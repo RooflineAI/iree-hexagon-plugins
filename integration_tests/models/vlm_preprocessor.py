@@ -46,14 +46,19 @@ class VlmProcessor(Protocol):
         ...
 
 
-def fit_square(image: Image.Image, side: int, fit: Fit) -> Image.Image:
-    """`image` as RGB, `side` x `side`, resized with bicubic resampling (as
-    the HF image processors do); an image of that size already is unchanged."""
+def fit_square(
+    image: Image.Image,
+    side: int,
+    fit: Fit,
+    resample: Image.Resampling = Image.Resampling.BICUBIC,
+) -> Image.Image:
+    """`image` as RGB, `side` x `side`, resized with `resample` (the model's
+    HF image processor's); an image of that size already is unchanged."""
     image = image.convert("RGB")
     if image.size == (side, side):
         return image
     if fit == "stretch":
-        return image.resize((side, side), Image.Resampling.BICUBIC)
+        return image.resize((side, side), resample)
     if fit != "pad":
         raise ValueError(f"unknown fit {fit!r}, expected one of {FITS}")
     width, height = image.size
@@ -61,7 +66,7 @@ def fit_square(image: Image.Image, side: int, fit: Fit) -> Image.Image:
     size = (max(1, round(width * scale)), max(1, round(height * scale)))
     canvas = Image.new("RGB", (side, side), _PAD_COLOR)
     canvas.paste(
-        image.resize(size, Image.Resampling.BICUBIC),
+        image.resize(size, resample),
         ((side - size[0]) // 2, (side - size[1]) // 2),
     )
     return canvas
@@ -130,5 +135,64 @@ class Qwen3VLProcessor:
             )
         expanded = prompt.replace(
             self.IMAGE_PAD, self.IMAGE_PAD * self.num_image_tokens
+        )
+        return expanded, self.pixel_values(image)
+
+
+class Gemma3Processor:
+    """Gemma 3 with its fixed-size encoder: one `side` x `side` image (896)
+    is `num_image_tokens` (256) image tokens. HF's processor without pan and
+    scan resizes the image to the square (`stretch`); `pad` keeps its aspect
+    ratio instead. HF's image processor then rescales and normalizes it, as
+    for the real model: the encoder takes its `pixel_values`, [1, 3, side,
+    side] in f16.
+    """
+
+    BOI = "<start_of_image>"
+
+    def __init__(
+        self,
+        side: int,
+        num_image_tokens: int,
+        model_id: str,
+        revision: str,
+        fit: Fit = "stretch",
+    ) -> None:
+        # The PIL backend: the default one needs torchvision.
+        from transformers.models.gemma3.image_processing_pil_gemma3 import (
+            Gemma3ImageProcessorPil,
+        )
+
+        self.image_processor = Gemma3ImageProcessorPil.from_pretrained(
+            model_id, revision=revision
+        )
+        self.side = side
+        self.num_image_tokens = num_image_tokens
+        self.fit = fit
+
+    def chat_prompt(self, prompt: str) -> str:
+        """Gemma 3's chat template (chat_template.json) for one user turn: the
+        image, then `prompt`, and the generation prompt."""
+        return (
+            f"<start_of_turn>user\n{self.BOI}{prompt}<end_of_turn>\n"
+            "<start_of_turn>model\n"
+        )
+
+    def pixel_values(self, image: Image.Image) -> np.ndarray:
+        fitted = fit_square(image, self.side, self.fit, self.image_processor.resample)
+        out = self.image_processor(
+            images=[fitted], do_resize=False, return_tensors="np"
+        )
+        return out["pixel_values"].astype(np.float16)
+
+    def process(self, image: Image.Image, prompt: str) -> tuple[str, np.ndarray]:
+        if prompt.count(self.BOI) != 1:
+            raise ValueError(f"the prompt needs exactly one {self.BOI}: {prompt!r}")
+        # Gemma3Processor.full_image_sequence.
+        expanded = prompt.replace(
+            self.BOI,
+            f"\n\n{self.BOI}"
+            + "<image_soft_token>" * self.num_image_tokens
+            + "<end_of_image>\n\n",
         )
         return expanded, self.pixel_values(image)

@@ -8,8 +8,9 @@
 // 2 KiB-aligned, and @b's view of its shared VTCM is the value, at 6144. @c's
 // level, past the value's, takes 8192 bytes from 0 again, over it. The
 // merged dispatch's shared VTCM is the window's end, 10240. @b's first
-// workgroup only stages the value (staging_workgroups = 1): in place, it waits
-// for nothing, and @b's second waits for @a's one and it, 2 returned.
+// workgroup only stages the value (staging_workgroups = 1): in place, it
+// returns at once, @b unrun, and @b's second waits for @a's one and it, 2
+// returned.
 // CHECK: remark: calls with their shared memory on a value kept resident: 1
 // CHECK: remark: kept transient values resident: 8192 bytes of bindings
 // CHECK: remark: merged dispatch tc_mk0: 3 calls, shared VTCM 8192, 2048 bytes a worker: 6 of 6 workers, 6144 bytes of values resident from 4096, 1 calls' shared VTCM on them
@@ -25,25 +26,29 @@
 // CHECK:               %[[A_BYTES:.+]] = llvm.mlir.constant(4096 : i32) : i32
 // CHECK-NEXT:          llvm.call @hexagon_runtime_vtcm_view(%arg2, %{{.+}}, %{{.+}}, %[[A_BYTES]], %{{.+}})
 // CHECK:               llvm.call @a(
-// @b's workgroup 0 runs past no wait; its other waits for @a's and it, 2.
+// @b's workgroup 0 returns unrun; its other waits for @a's and it, 2.
 // CHECK:               %[[EARLY:.+]] = llvm.mlir.constant(1 : i64) : i64
 // CHECK-NEXT:          %[[PLUS:.+]] = llvm.add %[[START:.+]], %[[EARLY]] : i64
 // CHECK-NEXT:          %[[TWO:.+]] = llvm.trunc %[[PLUS]] : i64 to i32
 // CHECK-NEXT:          %[[LOCAL:.+]] = llvm.sub %{{.+}}, %[[START]] : i64
 // CHECK-NEXT:          %[[ONE:.+]] = llvm.mlir.constant(1 : i64) : i64
 // CHECK-NEXT:          %[[STAGING:.+]] = llvm.icmp "ult" %[[LOCAL]], %[[ONE]] : i64
-// CHECK-NEXT:          llvm.cond_br %[[STAGING]], ^[[PAST:bb[0-9]+]], ^[[WAITS:bb[0-9]+]]
+// CHECK-NEXT:          llvm.cond_br %[[STAGING]], ^[[SKIPPED:bb[0-9]+]], ^[[RUNS:bb[0-9]+]]
+// CHECK:               llvm.call @hexagon_runtime_vtcm_view(%arg2, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}})
+// CHECK:               llvm.call @c(
+// CHECK:             ^[[SKIPPED]]:
+// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add(%arg2)
+// CHECK-NEXT:          %[[ZERO:.+]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK-NEXT:          llvm.return %[[ZERO]] : i32
+// CHECK:             ^[[RUNS]]:
+// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_wait(%arg2, %[[TWO]])
 // @b: its shared VTCM on the value, at the window's 4096 and the value's 2048.
 // CHECK:               llvm.call @hexagon_runtime_vtcm_shared(%arg2, %{{.+}}, %{{.+}})
 // CHECK:               %[[ON:.+]] = llvm.mlir.constant(6144 : i32) : i32
 // CHECK-NEXT:          %[[B_BYTES:.+]] = llvm.mlir.constant(4096 : i32) : i32
 // CHECK-NEXT:          llvm.call @hexagon_runtime_vtcm_view(%arg2, %{{.+}}, %[[ON]], %[[B_BYTES]], %{{.+}})
 // CHECK:               llvm.call @b(
-// CHECK:             ^[[WAITS]]:
-// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_wait(%arg2, %[[TWO]])
-// CHECK-NEXT:          llvm.br ^[[PAST]]
-// CHECK:               llvm.call @hexagon_runtime_vtcm_view(%arg2, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}})
-// CHECK:               llvm.call @c(
+// CHECK-NOT:           llvm.call @b(
 
 #layout = #hal.pipeline.layout<bindings = [
   #hal.pipeline.binding<storage_buffer>,

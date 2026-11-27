@@ -39,10 +39,11 @@
 //   next call's weights load while the calls ahead of it run
 //   (hexagon_runtime_workgroup_prepare_now); else it prepares in its
 //   execute, past its level's wait (_prepare_late). It counts as returned
-//   once its output DMA landed. A call in place runs its first workgroups
-//   that only stage its value (staging_workgroups) past no wait, so that its
-//   workers go on to the workgroups whose weights load while the calls ahead
-//   run; every wait for that level counts them too.
+//   once its output DMA landed. A call in place returns its first
+//   workgroups, which only stage its value onto itself (staging_workgroups),
+//   at once and unrun, so that its workers go on to the workgroups whose
+//   weights load while the calls ahead run; every wait for that level
+//   counts them too.
 // A profiled dispatch times each call: a workgroup's execute, from past its
 // level's wait until its call returns, adds to its worker's call
 // (hexagon_runtime_call_end), which the runtime records as a merged call of
@@ -593,6 +594,27 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
           .getResult();
     };
 
+    // A staging workgroup of a call in place would copy the value onto
+    // itself: it prepares nothing and returns at once, unset up and unrun,
+    // so that its worker goes on to the call's workgroups that load weights.
+    if (call.level > 0 && early[k]) {
+      Block *skipped = block(), *runs = block();
+      Value local = LLVM::SubOp::create(b, loc, ticket, s.start);
+      when(cmp(LLVM::ICmpPredicate::ult, local, c(early[k], i64)), skipped,
+           runs);
+      b.setInsertionPointToEnd(skipped);
+      if (pipelined) {
+        Block *prepare = block(), *execute = block();
+        when(preparing, prepare, execute);
+        b.setInsertionPointToEnd(prepare);
+        ret(c(0, i32));
+        b.setInsertionPointToEnd(execute);
+      }
+      LLVM::CallOp::create(b, loc, counted, ValueRange{ws});
+      ret(c(0, i32));
+      b.setInsertionPointToEnd(runs);
+    }
+
     if (pipelined) {
       Block *prepare = block(), *execute = block();
       when(preparing, prepare, execute);
@@ -626,15 +648,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     // Stream's order: every workgroup before this level has returned. A
     // workgroup returns only past its own level's wait, so the count reaches
     // the level's first workgroup only once every one before it returned.
-    if (call.level > 0 && early[k]) {
-      Block *waits = next(), *past = next();
-      Value local = LLVM::SubOp::create(b, loc, ticket, s.start);
-      when(cmp(LLVM::ICmpPredicate::ult, local, c(early[k], i64)), past, waits);
-      b.setInsertionPointToEnd(waits);
-      LLVM::CallOp::create(b, loc, reached, ValueRange{ws, waitFor});
-      LLVM::BrOp::create(b, loc, past);
-      b.setInsertionPointToEnd(past);
-    } else if (call.level > 0) {
+    if (call.level > 0) {
       LLVM::CallOp::create(b, loc, reached, ValueRange{ws, waitFor});
     }
     // The call's time, past its level's wait: a profile's merged call.

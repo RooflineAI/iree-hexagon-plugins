@@ -233,6 +233,11 @@ jobs:
         run: |
           df -h / /tmp
           du -sh ~/.cache/huggingface /tmp/pytest-of-"$(id -un)" 2>/dev/null || true
+          # Warn well before the disk fills: a full run once ran out of space.
+          used=$(df --output=pcent / | tail -1 | tr -dc '0-9')
+          if [ "${used}" -gt 50 ]; then
+            echo "::warning::Disk ${used}% full after the integration tests (warning threshold: 50%)."
+          fi
       - &leave_overlay
         name: Leave the overlay
         if: always()

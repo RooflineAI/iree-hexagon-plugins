@@ -34,3 +34,6 @@ generation:
     max_new_tokens: 32
   - prompt: "\n10, 9, 8, 7,"
     max_new_tokens: 16
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]

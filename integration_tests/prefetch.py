@@ -54,6 +54,7 @@ from typing import Generic, TypeVar
 
 import pytest
 
+from integration_tests import timeline
 from integration_tests.modeltree.spec import ModelSpec
 from integration_tests.stages.artifacts import ImportedModel, ParameterArchive
 from integration_tests.stages.compiling import CompileCase, compile_model
@@ -355,6 +356,12 @@ class Prefetcher:
         self, spec: ModelSpec, externalize: bool, output_dir: pathlib.Path
     ) -> Import:
         """The import job: runs on the worker thread, queued by _submit_import."""
+        with timeline.span(timeline.HOST, "import", spec.name):
+            return self._import_in_pool(spec, externalize, output_dir)
+
+    def _import_in_pool(
+        self, spec: ModelSpec, externalize: bool, output_dir: pathlib.Path
+    ) -> Import:
         if self._import_pool is None:
             self._import_pool = self._new_import_pool()
         start = time.time()
@@ -415,16 +422,21 @@ class Prefetcher:
         encoder_mlir.unlink(missing_ok=True)
         external = weights == "external"
         start = time.time()
-        vmfb = compile_model(
-            iree_compile=self._iree_compile,
-            model_mlir=model.model_mlir,
-            output_vmfb=work_dir / "model.vmfb",
-            compile_case=compile_case,
-            log_file=work_dir / "iree-compile.log",
-            linker=self._lld,
-            model_flags=spec.extra_compile_flags,
-            extra_flags=tuple(encoder_output_flags(encoder_mlir)) if external else (),
-        )
+        with timeline.span(
+            timeline.HOST, "compile", f"{spec.name} {compile_case.name}"
+        ):
+            vmfb = compile_model(
+                iree_compile=self._iree_compile,
+                model_mlir=model.model_mlir,
+                output_vmfb=work_dir / "model.vmfb",
+                compile_case=compile_case,
+                log_file=work_dir / "iree-compile.log",
+                linker=self._lld,
+                model_flags=spec.extra_compile_flags,
+                extra_flags=(
+                    tuple(encoder_output_flags(encoder_mlir)) if external else ()
+                ),
+            )
         seconds = time.time() - start
         log = (work_dir / "iree-compile.log").read_text(errors="replace")
         if not external:
@@ -438,14 +450,17 @@ class Prefetcher:
                 )
             parameters = None
         else:
-            parameters = parameter_archive(
-                iree_compile=self._iree_compile,
-                iree_encode_parameters=self._iree_encode_parameters,
-                encoder_mlir=encoder_mlir,
-                weights_archive=model.weights_archive,
-                output_archive=work_dir / "model.irpa",
-                linker=self._lld,
-            )
+            with timeline.span(
+                timeline.HOST, "encode", f"{spec.name} {compile_case.name}"
+            ):
+                parameters = parameter_archive(
+                    iree_compile=self._iree_compile,
+                    iree_encode_parameters=self._iree_encode_parameters,
+                    encoder_mlir=encoder_mlir,
+                    weights_archive=model.weights_archive,
+                    output_archive=work_dir / "model.irpa",
+                    linker=self._lld,
+                )
         return Compiled(model, vmfb, seconds, log, parameters, time.time() - start)
 
 

@@ -19,6 +19,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from integration_tests import timeline
 from integration_tests.device import adb
 from integration_tests.device.adb import AdbError
 from integration_tests.device.deploy import Deployment
@@ -321,14 +322,15 @@ def run_module_on_device(
     timings: dict[str, float] = {}
 
     push_total_start = time.time()
-    # A module with embedded weights can take a while to push, so the push
-    # gets the same budget as the run.
-    remote_dir, parameter_flags = _push_case(
-        deployment, case_dir_name, module_vmfb, parameters, timeout, timings
-    )
-    push_files = [path for call in calls for path in call.input_files]
-    if push_files:
-        adb.push(push_files, remote_dir + "/")
+    with timeline.span(timeline.PHONE, "push", case_dir_name):
+        # A module with embedded weights can take a while to push, so the push
+        # gets the same budget as the run.
+        remote_dir, parameter_flags = _push_case(
+            deployment, case_dir_name, module_vmfb, parameters, timeout, timings
+        )
+        push_files = [path for call in calls for path in call.input_files]
+        if push_files:
+            adb.push(push_files, remote_dir + "/")
     timings["push_total"] = time.time() - push_total_start
 
     # adbd runs with oom_score_adj -1000 and its children inherit that, so when
@@ -361,9 +363,10 @@ def run_module_on_device(
 
     local_output_dir.mkdir(parents=True, exist_ok=True)
     run_start = time.time()
-    exit_code, stdout, stderr = adb.shell_exit_code_split(
-        _with_logcat(script), timeout=timeout
-    )
+    with timeline.span(timeline.PHONE, "run", case_dir_name):
+        exit_code, stdout, stderr = adb.shell_exit_code_split(
+            _with_logcat(script), timeout=timeout
+        )
     host_run = time.time() - run_start
     stdout, marker, logcat = stdout.partition(_LOGCAT_MARKER + "\n")
     if not marker:
@@ -490,13 +493,17 @@ def run_llm_on_device(
     """
     timings: dict[str, float] = {}
     push_total_start = time.time()
-    remote_dir, parameter_flags = _push_case(
-        deployment, case_dir_name, module_vmfb, parameters, timeout, timings
-    )
-    adb.push(
-        [generation.tokenizer_json, *(turn.prompt_file for turn in generation.turns)],
-        remote_dir + "/",
-    )
+    with timeline.span(timeline.PHONE, "push", case_dir_name):
+        remote_dir, parameter_flags = _push_case(
+            deployment, case_dir_name, module_vmfb, parameters, timeout, timings
+        )
+        adb.push(
+            [
+                generation.tokenizer_json,
+                *(turn.prompt_file for turn in generation.turns),
+            ],
+            remote_dir + "/",
+        )
     timings["push_total"] = time.time() - push_total_start
 
     argv = [
@@ -532,9 +539,10 @@ def run_llm_on_device(
         + shlex.join(argv)
     )
     run_start = time.time()
-    exit_code, stdout, stderr = adb.shell_exit_code_split(
-        _with_logcat(script), timeout=timeout
-    )
+    with timeline.span(timeline.PHONE, "run", case_dir_name):
+        exit_code, stdout, stderr = adb.shell_exit_code_split(
+            _with_logcat(script), timeout=timeout
+        )
     timings["generate"] = time.time() - run_start
     stdout, marker, logcat = stdout.partition(_LOGCAT_MARKER + "\n")
     if not marker:

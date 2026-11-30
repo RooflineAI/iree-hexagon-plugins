@@ -21,6 +21,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+# Keep in sync with //integration_tests:device_test_deps.
 IREE_COMPILE_TARGET = "@iree//tools:iree-compile"
 IREE_ENCODE_PARAMETERS_TARGET = "@iree//tools:iree-encode-parameters"
 RUNTIME_ZIP_TARGET = "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android"

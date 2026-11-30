@@ -32,11 +32,7 @@ build_tools/create_test_venv.sh                 # creates ./.venv from requireme
 Omit the paths and they will try to be resolved with `bazel cquery`:
 
 ```sh
-bazel build @iree//tools:iree-compile @iree//tools:iree-encode-parameters \
-            //plugins/runtime/hexagon:hexagon_runtime_aarch64_android \
-            //plugins/runtime/hexagon:hexagon_runtime_aarch64_android_tracy \
-            //integration_tests/device/tools:device_tools_aarch64_android \
-            @llvm-project//lld:ld.lld
+bazel build //integration_tests:device_test_deps   # all needed artifacts, see BUILD.bazel
 pytest integration_tests/ -v -rA --model=microsoft/resnet-50
 ```
 

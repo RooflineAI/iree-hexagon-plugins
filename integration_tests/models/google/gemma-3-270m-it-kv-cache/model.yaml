@@ -31,3 +31,6 @@ generation:
   - prompt: "def fibonacci(n):\n"
     max_new_tokens: 32
 skip: "f16 reference overflows to NaN on real prompts (residual stream > 65504); no generation reference"
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]

@@ -23,6 +23,7 @@ from integration_tests.device.deploy import (
 )
 from integration_tests.modeltree import discover
 from integration_tests.modeltree.spec import MARKS, ModelSpec
+from integration_tests.prefetch import TEST_FAILED
 from integration_tests.stages.compiling import (
     COMPILE_CASE_NAMES,
     COMPILE_CASES_BY_NAME,
@@ -129,6 +130,26 @@ def pytest_addoption(parser: pytest.Parser) -> None:
             "leave this run's directory on the device, to inspect a failure. "
             "Don't remove earlier run's results in the same device directory, "
             "either."
+        ),
+    )
+    group.addoption(
+        "--prefetch-depth",
+        type=int,
+        default=2,
+        help=(
+            "how many compiles the host imports and compiles ahead of the test "
+            "on the device (default: 2). Each holds a model's MLIR, module and "
+            "weights on disk."
+        ),
+    )
+    group.addoption(
+        "--keep-outputs",
+        action="store_true",
+        default=False,
+        help=(
+            "keep every import's and compile's outputs to the end of the "
+            "session. By default they are deleted once no remaining test needs "
+            "them, unless a failed test used them."
         ),
     )
     group.addoption(
@@ -251,6 +272,15 @@ def _run_order(item: pytest.Item) -> int:
     callspec = getattr(item, "callspec", None)
     spec = callspec.params.get("model_spec") if callspec is not None else None
     return 0 if spec is not None and spec.name.startswith("micro/") else 1
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item: pytest.Item) -> Iterator[pytest.TestReport]:
+    # Marks the tests that failed in any phase, for Prefetcher.release.
+    report = yield
+    if report.failed:
+        item.stash[TEST_FAILED] = True
+    return report
 
 
 # trylast: after pytest's own reordering, which groups the tests of a model.

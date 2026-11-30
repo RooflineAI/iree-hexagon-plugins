@@ -1,0 +1,25 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+package(
+    default_visibility = ["//visibility:public"],
+    licenses = [],
+)
+
+# Everything the on-device pytest suite resolves via `bazel cquery` when no
+# explicit path is given. Keep in sync with the *_TARGET names in
+# tool_paths.py.
+filegroup(
+    name = "device_test_deps",
+    srcs = [
+        "//integration_tests/device/tools:device_tools_aarch64_android",
+        "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android",
+        "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android_tracy",
+        "@iree//tools:iree-compile",
+        "@iree//tools:iree-encode-parameters",
+        "@llvm-project//lld:ld.lld",
+    ],
+)

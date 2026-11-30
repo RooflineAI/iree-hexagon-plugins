@@ -32,11 +32,7 @@ build_tools/create_test_venv.sh                 # creates ./.venv from requireme
 Omit the paths and they will try to be resolved with `bazel cquery`:
 
 ```sh
-bazel build @iree//tools:iree-compile @iree//tools:iree-encode-parameters \
-            //plugins/runtime/hexagon:hexagon_runtime_aarch64_android \
-            //plugins/runtime/hexagon:hexagon_runtime_aarch64_android_tracy \
-            //integration_tests/device/tools:device_tools_aarch64_android \
-            @llvm-project//lld:ld.lld
+bazel build //integration_tests:device_test_deps   # all needed artifacts, see BUILD.bazel
 pytest integration_tests/ -v -rA --model=microsoft/resnet-50
 ```
 
@@ -165,10 +161,14 @@ For a classifier on a real photograph, `generator: image` plus a
 
 ```yaml
 inputs:
-  - {shape: [1, 3, 224, 224], dtype: float32, generator: image, image: keyboard.png}
+  - {shape: [1, 3, 224, 224], dtype: float32, generator: image, image: ../../../inputs/keyboard_grayscale.png}
 semantic_check:
   expected_label: "computer keyboard, keypad"
 ```
+
+`image:` is relative to `model.yaml`. Images live in `integration_tests/inputs/`
+so that models can share them; reuse one there rather than checking in another
+copy.
 
 A large model may need more than the default 600 seconds to push its module
 and to run on the device:

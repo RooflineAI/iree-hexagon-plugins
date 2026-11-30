@@ -26,7 +26,7 @@ import pytest
 from integration_tests.device.deploy import Deployment, Deployments
 from integration_tests.modeltree.outcomes import Outcome, Status, check_outcome
 from integration_tests.modeltree.spec import ModelSpec
-from integration_tests.prefetch import Prefetcher
+from integration_tests.prefetch import TEST_FAILED, Prefetcher
 from integration_tests.stages.artifacts import ImportedModel, ParameterArchive
 from integration_tests.stages.checking import (
     AccuracyError,
@@ -61,9 +61,21 @@ def prefetcher(
         iree_encode_parameters,
         lld,
         tmp_path_factory,
+        depth=request.config.getoption("--prefetch-depth"),
+        keep_outputs=request.config.getoption("--keep-outputs"),
     )
     yield active
     active.close()  # cleanup
+
+
+@pytest.fixture
+def release_compile(
+    request: pytest.FixtureRequest, prefetcher: Prefetcher
+) -> Iterator[None]:
+    """Tells the prefetcher when the test is done with its compile, so it can
+    delete outputs no remaining test needs."""
+    yield
+    prefetcher.release(request.node, failed=request.node.stash.get(TEST_FAILED, False))
 
 
 def _run_pipeline(
@@ -239,6 +251,7 @@ def test_model_on_device(
     run_case: RunCase,
     weights: str,
     prefetcher: Prefetcher,
+    release_compile: None,
     deployments: Deployments,
     tracy_port: int,
     tmp_path: pathlib.Path,

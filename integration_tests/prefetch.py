@@ -28,6 +28,12 @@ per (model, compile case, weights mode), so the run cases of one compile case
 share one module. With external weights, the compile job also encodes them
 (`stages/encoding.py`) and hashes the result, so that this too overlaps the
 device work.
+
+The queue runs only `depth` compiles ahead of the test that uses one: each
+`compiled()` call tops it up. Each test calls `release()` when it is done, and
+once every test of a compile has, its compile outputs  are deleted;
+once every compile of an import is, the import's outputs is deleted too.
+Outputs that a failed test used, are kept to allow debugging it.
 """
 
 from __future__ import annotations
@@ -37,12 +43,14 @@ import gc
 import multiprocessing
 import os
 import pathlib
+import shutil
 import sys
 import time
 import traceback
 from collections.abc import Sequence
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from typing import Generic, TypeVar
 
 import pytest
 
@@ -56,6 +64,14 @@ from integration_tests.stages.encoding import encoder_output_flags, parameter_ar
 # The import process is replaced when it holds more than this after an import.
 _RECYCLE_RSS_BYTES = 4 << 30
 # having a fresh import process for every import would need high setup costs e.g. loading torch
+
+# Set on a test's item when any of its phases failed; read by `release()`'s
+# caller. Set by the pytest_runtest_makereport hook in conftest.py.
+TEST_FAILED = pytest.StashKey[bool]()
+
+ImportKey = tuple[str, bool]
+CompileKey = tuple[str, str, str]
+T = TypeVar("T")
 
 
 class ModelImportError(Exception):
@@ -86,6 +102,23 @@ class Import:
     # Everything the import printed, stdout and stderr interleaved.
     log: str
     seconds: float
+
+
+@dataclasses.dataclass
+class _Job(Generic[T]):
+    """One import or compile: queued lazily, deleted once no test needs it."""
+
+    # Compiles: tests not yet released. Imports: compiles not yet fully
+    # released. At 0 the directory is deleted. A failed test never releases,
+    # so what it used stays.
+    users: int = 0
+    # Set when queued, with the directory it writes to.
+    future: Future[T] | None = None
+    directory: pathlib.Path | None = None
+    # Whether a test has printed its output already.
+    logged: bool = False
+    # Compiles only: the model, compile case and weights mode, to queue it.
+    compile_config: tuple[ModelSpec, CompileCase, str] | None = None
 
 
 def _rss_bytes() -> int:
@@ -137,6 +170,8 @@ class Prefetcher:
         iree_encode_parameters: pathlib.Path,
         lld: pathlib.Path | None,
         tmp_path_factory: pytest.TempPathFactory,
+        depth: int = 2,
+        keep_outputs: bool = False,
     ) -> None:
         self._iree_compile = iree_compile
         self._iree_encode_parameters = iree_encode_parameters
@@ -153,18 +188,29 @@ class Prefetcher:
         )
         # The import child; created and replaced by the worker thread only.
         self._import_pool: ProcessPoolExecutor | None = None
-        # imports already queued, by (model, external weights)
-        self._imports: dict[tuple[str, bool], Future[Import]] = {}
-        # Imports whose output a test has printed already.
-        self._import_logged: set[tuple[str, bool]] = set()
-        # Compiles whose output a test has printed already.
-        self._compile_logged: set[tuple[str, str, str]] = set()
-        # models already compiled, by (model, compile case, weights mode)
-        self._compiles: dict[tuple[str, str, str], Future[Compiled]] = {}
-        # Queue every test, in test order. The first import overlaps with the
-        # session setup (deploying RT to the device). Queue is worked sequentially.
+        # Every import and compile the tests use, by (model, external weights)
+        # and (model, compile case, weights mode). _compiles is in test order,
+        # which is the order they are queued in, lazily (see _top_up).
+        self._imports: dict[ImportKey, _Job[Import]] = {}
+        self._compiles: dict[CompileKey, _Job[Compiled]] = {}
+        self._depth = depth
+        self._keep_outputs = keep_outputs
+        # collect the users of each compile and import
         for item in items:
-            self._prefetch(item)
+            compile_config = self._get_used_compile_config(item)
+            if compile_config is None:
+                continue
+            key = _compile_key(*compile_config)
+            job = self._compiles.get(key)
+            if job is None:
+                job = self._compiles[key] = _Job(compile_config=compile_config)
+                self._imports.setdefault(_import_key(key), _Job()).users += 1
+            job.users += 1
+        # Queue the first compiles, in test order. The first import overlaps
+        # with the session setup (deploying RT to the device). Queue is worked
+        # sequentially.
+        if self._compiles:
+            self._top_up(next(iter(self._compiles)))
 
     def compiled(
         self, spec: ModelSpec, compile_case: CompileCase, weights: str = "embedded"
@@ -177,18 +223,22 @@ class Prefetcher:
         Prints the import's output the first time a test asks for this model,
         and iree-compile's output, the first time a test asks for this compile.
         """
-        key = (spec.name, compile_case.name, weights)
-        compiled = self._compiles[key]
+        key = _compile_key(spec, compile_case, weights)
+        # Raises KeyError if no test of this compile was collected.
+        job = self._compiles[key]
+        self._top_up(key)
+        assert job.future is not None
         try:
             # raise compile or import error on failure
-            result = compiled.result()
+            result = job.future.result()
         finally:
             # print import log, even if compile raised
-            import_key = (spec.name, weights == "external")
-            if import_key not in self._import_logged:
-                self._import_logged.add(import_key)
+            import_job = self._imports[_import_key(key)]
+            if not import_job.logged:
+                import_job.logged = True
                 # we know its done: the compile waited for it.
-                imported = self._imports[import_key]
+                imported = import_job.future
+                assert imported is not None
                 if imported.exception() is None:
                     done = imported.result()
                     print(
@@ -198,8 +248,8 @@ class Prefetcher:
                     print(done.log)
         # Only on success: print compile time and compile log (although probably empty)
         # a failed compile's output is in its CompilationError.
-        if key not in self._compile_logged:
-            self._compile_logged.add(key)
+        if not job.logged:
+            job.logged = True
             if result.log.strip():
                 print(
                     f"{spec.name} [{compile_case.name}, {weights} weights]: "
@@ -208,6 +258,37 @@ class Prefetcher:
                 print(result.log)
         return result
 
+    def release(self, item: pytest.Item, failed: bool) -> None:
+        """Called once a test is done with its compile.
+
+        Once every test of a compile is released, deletes its output directory,
+        and once every compile of an import is, the import's; unless a failed
+        test used them, or the outputs are kept (--keep-outputs).
+        """
+        compile_config = self._get_used_compile_config(item)
+        # Not released, the counts never reach 0, so nothing it used is deleted.
+        if compile_config is None or failed or self._keep_outputs:
+            return
+        key = _compile_key(*compile_config)
+        job = self._compiles[key]
+        job.users -= 1
+        if job.users > 0:
+            return
+        self._delete(job)
+        # and reduce refcount on import used by this compile
+        import_job = self._imports[_import_key(key)]
+        import_job.users -= 1
+        if import_job.users > 0:
+            return
+        self._delete(import_job)
+
+    @staticmethod
+    def _delete(job: _Job) -> None:
+        # A test can end before it asks for its compile (e.g. a failed setup),
+        # so the job may never have been queued, or may still be writing.
+        if job.future is not None and job.future.done() and job.directory is not None:
+            shutil.rmtree(job.directory, ignore_errors=True)
+
     def close(self) -> None:
         # Cancels everything still queued, e.g. after -x
         # shutdown needs to wait for the currently running job
@@ -215,54 +296,60 @@ class Prefetcher:
         if self._import_pool is not None:
             self._import_pool.shutdown(wait=True)
 
-    def _prefetch(self, item: pytest.Item) -> None:
+    @staticmethod
+    def _get_used_compile_config(
+        item: pytest.Item,
+    ) -> tuple[ModelSpec, CompileCase, str] | None:
+        """The compile a test uses; None if it uses none or is skipped."""
         callspec = getattr(item, "callspec", None)
         if callspec is None or item.get_closest_marker("skip") is not None:
-            return
+            return None
         spec = callspec.params.get("model_spec")
         compile_case = callspec.params.get("compile_case")
         weights = callspec.params.get("weights", "embedded")
-        if spec is not None and compile_case is not None:
-            self._submit_compile(spec, compile_case, weights)
+        if spec is None or compile_case is None:
+            return None
+        return spec, compile_case, weights
+
+    def _top_up(self, key: CompileKey) -> None:
+        """Queue this compile and the next `depth` ones, unless queued already."""
+        keys = list(self._compiles)
+        start = keys.index(key)
+        for queued in keys[start : start + self._depth + 1]:
+            compile_config = self._compiles[queued].compile_config
+            assert compile_config is not None
+            self._submit_compile(*compile_config)
 
     # The two _submit_* queue their work unless it is queued already, so tests
     # sharing a model share its import, and tests sharing a (model, compile
     # case) share its compile.
     def _submit_import(self, spec: ModelSpec, externalize: bool) -> Future[Import]:
-        key = (spec.name, externalize)
-        imported = self._imports.get(key)
-        if imported is None:
+        job = self._imports[(spec.name, externalize)]
+        if job.future is None:
             suffix = "_external" if externalize else ""
-            imported = self._executor.submit(
-                self._import,
-                spec,
-                externalize,
-                self._tmp_path_factory.mktemp(spec.name.replace("/", "_") + suffix),
+            job.directory = self._tmp_path_factory.mktemp(
+                spec.name.replace("/", "_") + suffix
             )
-            self._imports[key] = imported
-        return imported
+            job.future = self._executor.submit(
+                self._import, spec, externalize, job.directory
+            )
+        return job.future
 
     def _submit_compile(
         self, spec: ModelSpec, compile_case: CompileCase, weights: str
     ) -> Future[Compiled]:
-        key = (spec.name, compile_case.name, weights)
-        compiled = self._compiles.get(key)
-        if compiled is None:
+        job = self._compiles[_compile_key(spec, compile_case, weights)]
+        if job.future is None:
             # get or queue the relevant import
             imported = self._submit_import(spec, weights == "external")
             suffix = "_external" if weights == "external" else ""
-            compiled = self._executor.submit(
-                self._compile,
-                spec,
-                compile_case,
-                weights,
-                imported,
-                self._tmp_path_factory.mktemp(
-                    f"{spec.name.replace('/', '_')}_{compile_case.name}{suffix}"
-                ),
+            job.directory = self._tmp_path_factory.mktemp(
+                f"{spec.name.replace('/', '_')}_{compile_case.name}{suffix}"
             )
-            self._compiles[key] = compiled
-        return compiled
+            job.future = self._executor.submit(
+                self._compile, spec, compile_case, weights, imported, job.directory
+            )
+        return job.future
 
     def _import(
         self, spec: ModelSpec, externalize: bool, output_dir: pathlib.Path
@@ -360,3 +447,13 @@ class Prefetcher:
                 linker=self._lld,
             )
         return Compiled(model, vmfb, seconds, log, parameters, time.time() - start)
+
+
+def _compile_key(
+    spec: ModelSpec, compile_case: CompileCase, weights: str
+) -> CompileKey:
+    return (spec.name, compile_case.name, weights)
+
+
+def _import_key(key: CompileKey) -> ImportKey:
+    return (key[0], key[2] == "external")

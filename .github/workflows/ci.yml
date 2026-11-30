@@ -206,6 +206,9 @@ jobs:
         if: env.PHONE_ACCESS == 'true'
         run: |
           build_tools/create_test_venv.sh
+      - &disk_usage_before_tests
+        name: Disk usage before integration tests
+        run: df -h / /tmp
       - &integration_tests
         name: Integration tests
         if: env.PHONE_ACCESS == 'true'
@@ -223,6 +226,13 @@ jobs:
           --device-tools-zip=test-tools/device_tools_aarch64_android.zip \
           --lld=build-artifacts/hexagon_compiler_x86_64_linux/bin/ld.lld \
           | tee pytest-output.log
+      - &disk_usage_after_tests
+        name: Disk usage after integration tests
+        # Also after failed tests, which is when disk space matters most.
+        if: always()
+        run: |
+          df -h / /tmp
+          du -sh ~/.cache/huggingface /tmp/pytest-of-"$(id -un)" 2>/dev/null || true
       - &leave_overlay
         name: Leave the overlay
         if: always()
@@ -327,7 +337,9 @@ jobs:
       - *clean_old_files_on_phone
       - *install_uv
       - *setup_test_env
+      - *disk_usage_before_tests
       - *integration_tests
+      - *disk_usage_after_tests
       - *leave_overlay
       - *performance_check
   gatekeeper:

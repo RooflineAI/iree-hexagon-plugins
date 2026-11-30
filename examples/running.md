@@ -169,6 +169,22 @@ tokens have to fit in `--max_seq_len`.
     --max_new_tokens=16 --prompt=' The capital of Germany is'
 ```
 
+With `--interactive`, further prompts are read from stdin after those on the
+command line, which may then be omitted: `iree-run-llm` prints `prompt> `,
+reads a line and generates from it as a further turn, until EOF (Ctrl-D) or
+until the KV cache has no room for another prompt. The line ending is dropped,
+all else is used as is, also leading spaces; empty lines are ignored. A line
+that does not fit in the KV cache any more is skipped with a message. The
+`--max_new_tokens` after the last prompt on the command line applies to all
+prompts from stdin, a `--prefill_logits_output` there to the first one. On the
+phone, `adb shell -t` gives the tool a terminal; prompts can also be piped in:
+
+```sh
+adb shell -t "... $REMOTE_DIR/bin/iree-run-llm ... --max_new_tokens=32 --interactive"
+printf ' The capital of Germany is\n' | adb shell "... $REMOTE_DIR/bin/iree-run-llm ... \
+    --prompt='The capital of France is' --interactive"
+```
+
 ## DSP-side debug logging
 
 DSP output does not appear on stdout; it goes to the Android log. Enable it by writing a

@@ -274,14 +274,22 @@ static iree_status_t iree_llm_invoke(iree_llm_model_t *model,
   return status;
 }
 
+// Returns whether a prompt of |prefill_length| tokens, padded, fits in
+// max_seq_len after the current position.
+static bool iree_llm_fits(const iree_llm_model_t *model,
+                          iree_host_size_t prefill_length) {
+  return iree_llm_model_padded_prompt_length(model, prefill_length) <=
+         model->options.max_seq_len - model->position;
+}
+
 // Returns OUT_OF_RANGE if a prompt of |prefill_length| tokens, padded, does
 // not fit in max_seq_len after the current position.
 static iree_status_t iree_llm_check_fits(const iree_llm_model_t *model,
                                          iree_host_size_t prefill_length) {
-  const iree_host_size_t max_seq_len = model->options.max_seq_len;
-  const iree_host_size_t padded_length =
-      iree_llm_model_padded_prompt_length(model, prefill_length);
-  if (padded_length > max_seq_len - model->position) {
+  if (!iree_llm_fits(model, prefill_length)) {
+    const iree_host_size_t max_seq_len = model->options.max_seq_len;
+    const iree_host_size_t padded_length =
+        iree_llm_model_padded_prompt_length(model, prefill_length);
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "a prefill of %zu tokens, %zu padded to a "
                             "multiple of block_seq_stride=%zu, does not fit "
@@ -418,6 +426,19 @@ const char *iree_llm_stop_reason_string(iree_llm_stop_reason_t reason) {
   }
 }
 
+// The number of tokens iree_llm_generate puts in front of a prompt: the last
+// token when continuing a sequence, none when starting one.
+static iree_host_size_t
+iree_llm_generate_prefix_length(const iree_llm_model_t *model) {
+  return model->position > 0 ? 1 : 0;
+}
+
+bool iree_llm_generate_prompt_fits(const iree_llm_model_t *model,
+                                   iree_host_size_t prompt_length) {
+  return iree_llm_fits(model,
+                       iree_llm_generate_prefix_length(model) + prompt_length);
+}
+
 static bool iree_llm_is_stop_token(const iree_llm_generate_params_t *params,
                                    int64_t token) {
   for (iree_host_size_t i = 0; i < params->stop_token_count; ++i) {
@@ -436,8 +457,7 @@ iree_status_t iree_llm_generate(iree_llm_model_t *model, const int64_t *prompt,
   memset(out_stats, 0, sizeof(*out_stats));
   if (out_prefill_logits)
     *out_prefill_logits = NULL;
-  // Continuing a sequence, the last token goes in front of the prompt.
-  const iree_host_size_t prefix_length = model->position > 0 ? 1 : 0;
+  const iree_host_size_t prefix_length = iree_llm_generate_prefix_length(model);
   out_stats->prompt_length = prompt_length;
   out_stats->start_position = model->position;
   out_stats->prefill_length = prefix_length + prompt_length;

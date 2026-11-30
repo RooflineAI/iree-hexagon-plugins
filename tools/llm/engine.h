@@ -248,6 +248,14 @@ iree_status_t iree_llm_generate(iree_llm_model_t *model, const int64_t *prompt,
                                 iree_llm_generate_stats_t *out_stats,
                                 iree_hal_buffer_view_t **out_prefill_logits);
 
+// Returns whether iree_llm_generate can prefill a prompt of |prompt_length|
+// tokens now: preceded by the last token if the sequence is continued, and
+// padded, it fits in max_seq_len after iree_llm_model_position. If not,
+// iree_llm_generate fails with OUT_OF_RANGE. With |prompt_length| 1, whether
+// any further prompt fits.
+bool iree_llm_generate_prompt_fits(const iree_llm_model_t *model,
+                                   iree_host_size_t prompt_length);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif // __cplusplus

@@ -33,8 +33,12 @@ _KINDS = {
     "push": ("", "🟦"),
     "run": ("crit", "🟪"),
 }
-# The share of the session a bar needs to be labeled with its number.
-_MIN_LABELED = 0.03
+# A bar is labeled with its number when the number likely fits inside it.
+# Mermaid lays the chart out at the page's width, unknown here, so assume a
+# typical job summary: its time axis spans the width less 150 px of padding,
+# and a digit of its 11 px font is about 7 px wide.
+_ASSUMED_AXIS_PX = 1200 - 150
+_DIGIT_PX = 7
 _CONFIG = {
     "theme": "base",
     "themeVariables": {
@@ -82,10 +86,22 @@ def spans() -> list[Span]:
         return list(_spans)
 
 
-def _subject(s: Span) -> str:
-    # What a bar belongs to: a model on the host (its import, compiles and
-    # encodes), a test case on the phone (its push and run).
-    return s.name.split(" ")[0] if s.lane == HOST else s.name
+def _subjects(recorded: list[Span]) -> dict[Span, str]:
+    """The model each span belongs to. Host spans are named after the model
+    (with the compile case after a space); phone spans after the test case's
+    directory, which starts with the model's name, `/` replaced by `_`."""
+    models = {s.name.split(" ")[0] for s in recorded if s.lane == HOST}
+    prefixes = sorted(models, key=len, reverse=True)
+
+    def subject(s: Span) -> str:
+        if s.lane == HOST:
+            return s.name.split(" ")[0]
+        return next(
+            (m for m in prefixes if s.name.startswith(m.replace("/", "_") + "_")),
+            s.name,
+        )
+
+    return {s: subject(s) for s in recorded}
 
 
 def summary_markdown(recorded: list[Span]) -> str:
@@ -102,10 +118,14 @@ def summary_markdown(recorded: list[Span]) -> str:
         "    axisFormat %H:%M:%S",
         "    todayMarker off",
     ]
-    # Each subject gets a number, which the table below explains. It is shown
-    # on the bars wide enough for it: labels of short bars land next to them
-    # and overlap.
-    numbers: dict[tuple[str, str], int] = {}
+    # Each model gets a number, the same on both lanes, so a model's chain
+    # (import, compile, push, run) can be followed across them; the table
+    # below explains the numbers. A number is shown on the bars wide enough
+    # for it: labels of short bars land next to them and overlap.
+    subjects = _subjects(recorded)
+    numbers: dict[str, int] = {}
+    for s in sorted(recorded, key=lambda s: s.start):
+        numbers.setdefault(subjects[s], len(numbers) + 1)
     wall = (
         max(s.end for s in recorded) - min(s.start for s in recorded)
         if recorded
@@ -114,11 +134,11 @@ def summary_markdown(recorded: list[Span]) -> str:
     for lane in (HOST, PHONE):
         lines.append(f"    section {lane}")
         for s in sorted((s for s in recorded if s.lane == lane), key=lambda s: s.start):
-            key = (lane, _subject(s))
-            numbers.setdefault(key, sum(1 for other in numbers if other[0] == lane) + 1)
             # A bar needs a name; Mermaid's entity for a space shows none.
-            labeled = s.end - s.start >= _MIN_LABELED * wall
-            name = str(numbers[key]) if labeled else "#nbsp;"
+            number = str(numbers[subjects[s]])
+            bar_px = (s.end - s.start) / wall * _ASSUMED_AXIS_PX if wall else 0.0
+            labeled = bar_px >= len(number) * _DIGIT_PX + 4
+            name = number if labeled else "#nbsp;"
             # convert to milliseconds, round to int as only int numbers are supported
             start, end = round(s.start * 1000), round(s.end * 1000)
             tag = _KINDS.get(s.kind, ("", ""))[0]
@@ -135,27 +155,22 @@ def summary_markdown(recorded: list[Span]) -> str:
     # summary tables
     lines += [f"{legend} · wall {wall / 60:.1f} min", ""]
     lines += ["<details><summary>What the bars are</summary>", ""]
-    for lane in (HOST, PHONE):
-        kinds = [
-            k for k in _KINDS if any(s.lane == lane and s.kind == k for s in recorded)
+    kinds = [k for k in _KINDS if any(s.kind == k for s in recorded)]
+    lines += [
+        "| # | model | " + " | ".join(f"{k} (s)" for k in kinds) + " |",
+        "|---:|---|" + "---:|" * len(kinds),
+    ]
+    for subject, number in numbers.items():
+        seconds = [
+            sum(
+                s.end - s.start
+                for s in recorded
+                if s.kind == k and subjects[s] == subject
+            )
+            for k in kinds
         ]
-        lines += [
-            "| # | " + lane + " | " + " | ".join(f"{k} (s)" for k in kinds) + " |",
-            "|---:|---|" + "---:|" * len(kinds),
-        ]
-        for (number_lane, subject), number in numbers.items():
-            if number_lane != lane:
-                continue
-            seconds = [
-                sum(
-                    s.end - s.start
-                    for s in recorded
-                    if s.lane == lane and s.kind == k and _subject(s) == subject
-                )
-                for k in kinds
-            ]
-            cells = " | ".join(f"{x:.1f}" if x else "" for x in seconds)
-            lines.append(f"| {number} | {subject} | {cells} |")
-        lines.append("")
+        cells = " | ".join(f"{x:.1f}" if x else "" for x in seconds)
+        lines.append(f"| {number} | {subject} | {cells} |")
+    lines.append("")
     lines += ["</details>", ""]
     return "\n".join(lines)

@@ -37,3 +37,7 @@ generation:
     max_new_tokens: 32
   - prompt: "\n\ndef factorial(n):\n"
     max_new_tokens: 16
+# Embedded on purpose, not external: this model keeps its weights in the vmfb,
+# so the tests still cover that path now that the other large models use
+# external weights.
+weights: [embedded]

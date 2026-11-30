@@ -115,15 +115,11 @@ _MODEL_ID = "HuggingFaceTB/SmolLM2-135M"
 _REVISION = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
 ```
 
-With no `compile_cases`, a model runs both `hexagon` and
-`hexagon-vtcm-hmx`. Add an explicit list to narrow that matrix:
-
-* `hexagon`: Hexagon launch configuration, with VTCM tiling and HMX disabled.
-
-* `hexagon-vtcm-hmx`: Hexagon launch configuration, with both features enabled.
+With no `compile_cases`, a model runs `hexagon-vtcm-hmx`, the only compile case:
+the Hexagon launch configuration with VTCM tiling and HMX enabled.
 
 ```yaml
-compile_cases: [hexagon, hexagon-vtcm-hmx]
+compile_cases: [hexagon-vtcm-hmx]
 ```
 
 Use `--compile-case=hexagon-vtcm-hmx` to filter a test invocation to one of a

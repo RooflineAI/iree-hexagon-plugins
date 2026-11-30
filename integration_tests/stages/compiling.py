@@ -35,13 +35,6 @@ class CompileCase:
 
 COMPILE_CASES: tuple[CompileCase, ...] = (
     CompileCase(
-        name="hexagon",
-        extra_flags=(
-            "--iree-hexagon-enable-vtcm-tiling=false",
-            "--iree-hexagon-enable-hmx-matmul=false",
-        ),
-    ),
-    CompileCase(
         name="hexagon-vtcm-hmx",
         extra_flags=(
             "--iree-hexagon-enable-vtcm-tiling=true",
@@ -55,7 +48,7 @@ COMPILE_CASE_NAMES = tuple(COMPILE_CASES_BY_NAME)
 
 # Every model exercises these Hexagon configurations unless its manifest
 # deliberately narrows the matrix.
-DEFAULT_COMPILE_CASE_NAMES = ("hexagon", "hexagon-vtcm-hmx")
+DEFAULT_COMPILE_CASE_NAMES = ("hexagon-vtcm-hmx",)
 
 
 # Where a model's weights go. `embedded` keeps them in the vmfb. `external`

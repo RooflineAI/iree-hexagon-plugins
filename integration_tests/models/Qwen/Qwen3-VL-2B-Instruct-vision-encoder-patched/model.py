@@ -40,6 +40,6 @@ def get_model() -> torch.nn.Module:
     return vision_encoder(visual, _SIDE)
 
 
-def get_vlm_preprocessor(fit: Fit = "stretch") -> Qwen3VLProcessor:
+def get_vlm_preprocessor(fit: Fit = "pad") -> Qwen3VLProcessor:
     """The image as the encoder takes it, for the `vlm_image` input."""
     return Qwen3VLProcessor(_SIDE, _MODEL_ID, _REVISION, fit)

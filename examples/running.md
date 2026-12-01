@@ -223,7 +223,7 @@ reference.
 are prepared on the host, by the model entry's processor
 ([integration_tests/models/vlm_preprocessor.py](../integration_tests/models/vlm_preprocessor.py)),
 the same one the integration tests use. It fits the image to the encoder's
-size (`--fit=stretch`, the default, or `--fit=pad` to keep the aspect ratio)
+size (`--fit=pad` keeps the aspect ratio, `--fit=stretch` distorts it)
 and puts the prompt into the chat template with the image's tokens
 expanded:
 

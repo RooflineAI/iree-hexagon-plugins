@@ -37,6 +37,9 @@ compile_cases: [hexagon-vtcm-hmx]
 # 2026-11-25): "In this image, I see a close-up, high-contrast black-and-white
 # photograph of a ...".
 generation:
-  prompt: "What do you see in this image?"
-  max_new_tokens: 19
-  image: ../Qwen3-VL-2B-Instruct-kv-cache/keyboard-256.png
+  - prompt: "What do you see in this image?"
+    max_new_tokens: 19
+    image: ../../../inputs/keyboard-256.png
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]

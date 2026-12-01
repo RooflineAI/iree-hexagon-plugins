@@ -4,19 +4,15 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Gemma 3 as one module with three functions: vision, prefill and decode.
+"""Gemma 3 as a `KvCacheVLM` (see vlm.py): vision, prefill and decode.
 
-As for Qwen3-VL (models/qwen3_vl.py), the vision encoder and the language
-model are separate functions of one module:
-
-  * `Gemma3VisionEncoder`: one `side` x `side` image (896 for Gemma 3) in, its
-    256 image embeddings out: the SigLIP tower, then the projector's 4x4
-    average pool, RMSNorm and projection into the language model's width.
-  * `Gemma3KvCacheLM`: the language model as a `KvCacheLM` whose `prefill`
-    also takes the image embeddings, plus the encoder as its `vision`
-    function. Positions are plain 1-D, the image tokens counted like text.
-    Unlike text, the image tokens attend to each other bidirectionally in
-    prefill, as `Gemma3Model` does with `token_type_ids`.
+* `vision_encoder`: `Gemma3Model.get_image_features` on one image,
+  `pixel_values` in (Gemma3ImageProcessor's, prepared on the host by
+  vlm_preprocessor.py), its 256 image embeddings out.
+* `Gemma3KvCacheLM`: the language model, whose `prefill` takes them.
+  Positions are plain 1-D, the image tokens counted like text. Unlike text,
+  the image tokens attend to each other bidirectionally in prefill, as
+  `Gemma3Model` does with `token_type_ids`.
 
 The residual stream outgrows f16, so it is carried scaled down (see
 `scale_residual`).
@@ -29,11 +25,7 @@ from typing import Any
 import torch
 from transformers.models.gemma3.modeling_gemma3 import Gemma3RMSNorm
 
-from integration_tests.models.f16_layers import F32LayerNorm
-from integration_tests.models.kv_cache import KvCacheLM
-
-# preprocessor_config.json of gemma-3-4b-it: rescale 1/255, then normalize.
-_MEAN, _STD = 0.5, 0.5
+from integration_tests.models.vlm import KvCacheVLM, VisionEncoder
 
 # The residual stream of gemma-3-4b-it peaks at 101k (|x|, f32, last layer,
 # measured 2026-11-05 on a text prompt), above f16's 65504: the f16 forward
@@ -54,8 +46,8 @@ def scale_residual(language_model: torch.nn.Module) -> None:
 
     Every read of the residual goes through an RMSNorm, which is
     scale-invariant, so only what writes into it changes: the embedding scale
-    and the two post-norms of each layer. Image embeddings that replace token
-    embeddings have to be divided by it too.
+    and the two post-norms of each layer. The image embeddings, which replace
+    token embeddings, are divided by it in `vision_encoder`.
     """
     language_model.embed_tokens.embed_scale /= RESIDUAL_SCALE
     for layer in language_model.layers:
@@ -63,125 +55,76 @@ def scale_residual(language_model: torch.nn.Module) -> None:
         layer.post_feedforward_layernorm.__class__ = _ResidualRMSNorm
 
 
-class Gemma3VisionEncoder(torch.nn.Module):
-    """`Gemma3Model.get_image_features` on one `side` x `side` image, taken
-    as RGB in 0..1: the normalization is part of the graph."""
-
+class _ImageFeatures(torch.nn.Module):
+    # Gemma3Model.get_image_features as a module, for VisionEncoder, with the
+    # embeddings as prefill takes them: [tokens, hidden], in the scaled
+    # residual's range.
     def __init__(self, model: torch.nn.Module) -> None:
         super().__init__()
         self.vision_tower = model.model.vision_tower
         self.projector = model.model.multi_modal_projector
-        self.side = int(model.config.vision_config.image_size)
-        for module in self.vision_tower.modules():
-            # See f16_layers.F32LayerNorm: an f16 layer norm compiles to f16
-            # accumulation.
-            if type(module) is torch.nn.LayerNorm:
-                module.__class__ = F32LayerNorm
 
-    def forward(self, image: torch.Tensor) -> tuple[torch.Tensor]:
-        pixel_values = (image - _MEAN) / _STD
-        hidden = self.vision_tower(pixel_values=pixel_values).last_hidden_state
-        # [1, tokens, hidden] -> [tokens, hidden], as prefill takes it.
-        return (self.projector(hidden)[0],)
+    def forward(self, pixel_values: torch.Tensor, return_dict: bool = True) -> Any:
+        out = self.vision_tower(pixel_values=pixel_values, return_dict=True)
+        out.pooler_output = self.projector(out.last_hidden_state)[0] / RESIDUAL_SCALE
+        return out
 
 
-class Gemma3KvCacheLM(KvCacheLM):
+def vision_encoder(model: torch.nn.Module) -> VisionEncoder:
+    """The vision tower and projector on one image of the encoder's size."""
+    return VisionEncoder(_ImageFeatures(model), {}, outputs=["pooler_output"])
+
+
+class Gemma3KvCacheLM(KvCacheVLM):
     """Gemma 3's language model, with the image embeddings as prefill input.
 
     * `prefill(input_ids, cache_position, input_length, image_embeds)`: the
-      i-th image token of the prompt takes the i-th row of `image_embeds`
-      ([256, hidden]). Text attends causally; image tokens also attend to
-      every other image token.
+      i-th image token of the prompt takes the i-th row of `image_embeds`.
+      Text attends causally; image tokens also attend to every other image
+      token of the prompt.
     * `decode(input_ids, cache_position)`: text only.
-    * `vision(image)`: the `Gemma3VisionEncoder` on one image
-      ([1, 3, side, side] in 0..1), whose output is what `prefill` takes
-      after `input_length`.
-
-    The prompt must have exactly one image, as one contiguous run of image
-    tokens, one per embedding.
+    * `vision(pixel_values)`: `encoder` (a `vision_encoder`) on one image.
     """
 
     def __init__(
         self,
         model: torch.nn.Module,
-        encoder: Gemma3VisionEncoder,
+        encoder: VisionEncoder,
         max_seq_len: int,
         block_seq_stride: int,
     ) -> None:
-        language_model = model.model.language_model
-        scale_residual(language_model)
-        # KvCacheLM sets the text model's attention implementation and builds
-        # the cache from its config; the vision tower keeps its own.
-        super().__init__(language_model, max_seq_len, block_seq_stride)
-        self.lm_head = model.lm_head
-        self.image_token_id = int(model.config.image_token_id)
-        self.num_image_tokens = int(model.config.mm_tokens_per_image)
-        self.hidden_size = int(self.config.hidden_size)
-        # A submodule: its weights are part of the module, for `vision`.
-        self.encoder = encoder
-
-    def _run(
-        self, inputs_embeds: torch.Tensor, cache_position: torch.Tensor, mask: Any
-    ) -> torch.Tensor:
-        self.kv_cache.past_seen_tokens = (
-            cache_position.shape[-1] - inputs_embeds.shape[1]
+        scale_residual(model.model.language_model)
+        super().__init__(
+            model.model.language_model,
+            model.lm_head,
+            encoder,
+            int(model.config.image_token_id),
+            max_seq_len,
+            block_seq_stride,
         )
-        out = self.model(
-            input_ids=None,
-            inputs_embeds=inputs_embeds,
-            # A prepared 4-D mask for both layer types: the sliding window
-            # (1024) is longer than the context, so they are the same.
-            attention_mask={"full_attention": mask, "sliding_attention": mask},
-            past_key_values=self.kv_cache,
-            use_cache=True,
-        )
-        return self.lm_head(out.last_hidden_state)
 
-    def _prefill_logits(
+    def _prefill_mask(
         self,
         input_ids: torch.Tensor,
-        cache_position: torch.Tensor,
+        kv_length: int | torch.SymInt,
         input_length: torch.Tensor,
-        *prefill_inputs: torch.Tensor,
     ) -> torch.Tensor:
-        (image_embeds,) = prefill_inputs
-        embeds = self.model.get_input_embeddings()(input_ids)
+        # KvCacheLM's causal mask, plus image query to image key. Keys are
+        # relative to the prompt's start, as there; the cached ones before it
+        # (negative) hold no image.
+        mask = super()._prefill_mask(input_ids, kv_length, input_length)
         is_image = input_ids[0] == self.image_token_id
-        # The i-th image token takes the i-th embedding, as masked_scatter
-        # does, with a static shape; the clamp only keeps the gather in range.
-        index = (is_image.long().cumsum(-1) - 1).clamp(0, image_embeds.shape[0] - 1)
-        gathered = image_embeds.index_select(0, index)[None] / RESIDUAL_SCALE
-        embeds = torch.where(is_image[None, :, None], gathered.to(embeds.dtype), embeds)
-        # Gemma3Model's prefill mask with one image: causal, or both query and
-        # key image tokens; keys only up to the last real token.
-        positions = torch.arange(input_ids.shape[-1])
-        causal = positions[None, :] <= positions[:, None]
-        allowed = (causal | (is_image[:, None] & is_image[None, :])) & (
-            positions[None, :] <= input_length
-        )
-        mask = torch.where(
-            allowed,
-            torch.zeros((), dtype=embeds.dtype),
-            torch.tensor(torch.finfo(embeds.dtype).min, dtype=embeds.dtype),
-        )[None, None]
-        return self._run(embeds, cache_position, mask)
-
-    def _decode_logits(
-        self, input_ids: torch.Tensor, cache_position: torch.Tensor
-    ) -> torch.Tensor:
-        embeds = self.model.get_input_embeddings()(input_ids)
-        # One new token sees every cached position.
-        mask = torch.zeros((input_ids.shape[0], 1, 1, 1), dtype=self.model.dtype)
-        return self._run(embeds, cache_position, mask)
+        seq_len = input_ids.shape[-1]
+        keys = torch.arange(seq_len - kv_length, seq_len)
+        key_is_image = (keys >= 0) & is_image[keys.clamp(min=0)]
+        both = is_image[:, None] & key_is_image[None, :]
+        return mask.masked_fill(both[None, None], 0)
 
     def example_prefill_inputs(
         self,
     ) -> tuple[tuple[torch.Tensor, ...], dict[str, dict[int, Any]]]:
-        # One fixed-size image: static.
-        embeds = torch.zeros(
-            self.num_image_tokens, self.hidden_size, dtype=self.model.dtype
-        )
-        return (embeds,), {"image_embeds": {}}
+        # 256 tokens, one 896x896 image.
+        return self.example_image_features(["image_embeds"], tokens=256)
 
     @torch.no_grad()
     def prefill(
@@ -191,14 +134,4 @@ class Gemma3KvCacheLM(KvCacheLM):
         input_length: torch.Tensor,
         image_embeds: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        logits = self._prefill_logits(
-            input_ids, cache_position, input_length, image_embeds
-        )
-        next_token = torch.argmax(logits[0, input_length])[None, None]
-        return next_token, logits
-
-    @torch.no_grad()
-    def vision(self, image: torch.Tensor) -> tuple[torch.Tensor, ...]:
-        """The encoder's output for `image` ([1, 3, side, side] in 0..1):
-        what `prefill` takes after `input_length`."""
-        return tuple(self.encoder(image))
+        return self._prefill(input_ids, cache_position, input_length, image_embeds)

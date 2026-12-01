@@ -8,7 +8,7 @@
 # models/gemma3_vlm.py): one module with the SigLIP encoder as `vision`, the
 # language model as `prefill`, which also takes the encoder's 256 image
 # embeddings, and `decode`. The device runs `vision` on the image first, end
-# to end. The image is resnet-50-keyboard's keyboard.png, which the import
+# to end. The image is inputs/keyboard_grayscale.png (224x224), which the import
 # resizes to 896x896 (bilinear, as HF's processor).
 dtype: float16
 inputs:
@@ -41,12 +41,15 @@ expected_outcomes:
 # object ("Certainly! The object in the picture is a **keyboard**. ..."),
 # lowest margin 0.69 at step 5 (host, f16, 2026-11-26).
 generation:
-  prompt: "Identify the object in the picture."
-  max_new_tokens: 19
-  image: ../../microsoft/resnet-50-keyboard/keyboard.png
-  # Measured 2026-11-27: relative L2 0.71%, max abs 0.36 (the default atol
-  # 0.2 is too tight).
-  vision_tolerances:
-    atol: 0.5
-    rtol: 5.0e-2
-    relative_l2_percent: 1.0
+  - prompt: "Identify the object in the picture."
+    max_new_tokens: 19
+    image: ../../../inputs/keyboard_grayscale.png
+    # Measured 2026-11-27: relative L2 0.71%, max abs 0.36 (the default atol
+    # 0.2 is too tight).
+    vision_tolerances:
+      atol: 0.5
+      rtol: 5.0e-2
+      relative_l2_percent: 1.0
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]

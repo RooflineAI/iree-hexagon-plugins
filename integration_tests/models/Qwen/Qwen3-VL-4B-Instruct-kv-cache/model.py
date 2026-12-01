@@ -17,11 +17,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import Qwen3VLForConditionalGeneration
 
-from integration_tests.models.qwen3_vl import (
-    Qwen3VLKvCacheLM,
-    VisionEncoder,
-    patch_vision_tower,
-)
+from integration_tests.models.qwen3_vl import Qwen3VLKvCacheLM, vision_encoder
 from integration_tests.models.vlm_preprocessor import Fit, Qwen3VLProcessor
 
 _MODEL_ID = "Qwen/Qwen3-VL-4B-Instruct"
@@ -41,21 +37,20 @@ def get_model() -> torch.nn.Module:
     # KvCacheLM passes a cache to every call; this makes the config say so.
     model.config.get_text_config().use_cache = True
     visual = model.model.visual
-    patch_vision_tower(visual)
     # A 256x256 image is 64 tokens of the ~80-token prompt; 256 leaves room for
     # larger images and for 100+ generated tokens.
     return Qwen3VLKvCacheLM(
         model,
-        VisionEncoder(visual, _SIDE),
+        vision_encoder(visual, _SIDE),
         max_seq_len=256,
         block_seq_stride=32,
     )
 
 
-def get_vlm_preprocessor(fit: Fit = "stretch") -> Qwen3VLProcessor:
+def get_vlm_preprocessor(fit: Fit = "pad") -> Qwen3VLProcessor:
     """Image and prompt as the exported modules take them, for `generation`
     and integration_tests/tools/preprocess_vlm.py."""
-    return Qwen3VLProcessor(_SIDE, fit)
+    return Qwen3VLProcessor(_SIDE, _MODEL_ID, _REVISION, fit)
 
 
 def get_tokenizer_json() -> Path:

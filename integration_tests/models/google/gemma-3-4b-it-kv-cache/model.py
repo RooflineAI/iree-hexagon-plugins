@@ -17,7 +17,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import Gemma3ForConditionalGeneration
 
-from integration_tests.models.gemma3_vlm import Gemma3KvCacheLM, Gemma3VisionEncoder
+from integration_tests.models.gemma3_vlm import Gemma3KvCacheLM, vision_encoder
 from integration_tests.models.vlm_preprocessor import Fit, Gemma3Processor
 
 _MODEL_ID = "google/gemma-3-4b-it"
@@ -43,7 +43,7 @@ def get_model() -> torch.nn.Module:
     # (1024).
     return Gemma3KvCacheLM(
         model,
-        Gemma3VisionEncoder(model),
+        vision_encoder(model),
         max_seq_len=512,
         block_seq_stride=32,
     )
@@ -52,7 +52,7 @@ def get_model() -> torch.nn.Module:
 def get_vlm_preprocessor(fit: Fit = "stretch") -> Gemma3Processor:
     """Image and prompt as the exported modules take them, for `generation`
     and integration_tests/tools/preprocess_vlm.py."""
-    return Gemma3Processor(_SIDE, _IMAGE_TOKENS, fit)
+    return Gemma3Processor(_SIDE, _IMAGE_TOKENS, _MODEL_ID, _REVISION, fit)
 
 
 def get_tokenizer_json() -> Path:

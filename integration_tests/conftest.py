@@ -9,11 +9,13 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from integration_tests import timeline
 from integration_tests.device import adb
 from integration_tests.device.deploy import (
     DEFAULT_DEVICE_ROOT,
@@ -135,10 +137,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption(
         "--prefetch-depth",
         type=int,
-        default=2,
+        default=4,
         help=(
             "how many compiles the host imports and compiles ahead of the test "
-            "on the device (default: 2). Each holds a model's MLIR, module and "
+            "on the device (default: 4). Each holds a model's MLIR, module and "
             "weights on disk."
         ),
     )
@@ -281,6 +283,15 @@ def pytest_runtest_makereport(item: pytest.Item) -> Iterator[pytest.TestReport]:
     if report.failed:
         item.stash[TEST_FAILED] = True
     return report
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    # On GitHub Actions: the host and phone timeline in the job summary.
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    recorded = timeline.spans()
+    if summary and recorded:
+        with open(summary, "a") as out:
+            out.write(timeline.summary_markdown(recorded))
 
 
 # trylast: after pytest's own reordering, which groups the tests of a model.

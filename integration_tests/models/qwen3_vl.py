@@ -103,6 +103,9 @@ class Qwen3VLKvCacheLM(KvCacheVLM):
     * `vision(pixel_values)`: `encoder` (a `vision_encoder`) on one image.
     """
 
+    # rope_delta is module state too: prefill writes it, decode reads it.
+    state_prefixes = (*KvCacheVLM.state_prefixes, "rope_delta")
+
     def __init__(
         self,
         model: torch.nn.Module,

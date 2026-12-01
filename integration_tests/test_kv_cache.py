@@ -20,8 +20,8 @@ from pathlib import Path
 import torch
 from tokenizers import Tokenizer
 
-from integration_tests.modeltree.spec import load_model_spec
-from integration_tests.stages.importing import _load_model_source, load_model
+from integration_tests.modeltree.spec import load_model_source, load_model_spec
+from integration_tests.stages.importing import load_model
 
 _MODELS = Path(__file__).parent / "models"
 # Small, and with more than one prompt in its generation block.
@@ -33,7 +33,7 @@ def test_continued_prefill_matches_full_forward() -> None:
     assert len(spec.generation) > 1
     # float32, to get lower rounding error between the cache and the full forward.
     model = load_model(spec).to(torch.float32)
-    tokenizer = Tokenizer.from_file(str(_load_model_source(spec).get_tokenizer_json()))
+    tokenizer = Tokenizer.from_file(str(load_model_source(spec).get_tokenizer_json()))
     turns = [
         (
             tokenizer.encode(turn.prompt, add_special_tokens=index == 0).ids,

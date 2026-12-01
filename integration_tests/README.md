@@ -167,6 +167,15 @@ semantic_check:
 so that models can share them; reuse one there rather than checking in another
 copy.
 
+For a VLM's vision encoder, `generator: vlm_image` prepares the image with the
+entry's `get_vlm_preprocessor()` (see `models/vlm_preprocessor.py`), as the
+token generation check does:
+
+```yaml
+inputs:
+  - {shape: [256, 1536], dtype: float16, generator: vlm_image, image: ../../../inputs/keyboard-256.png}
+```
+
 A large model may need more than the default 600 seconds to push its module
 and to run on the device:
 
@@ -256,11 +265,43 @@ The reference's prefill and decode, mask and cache positions included, are
 checked on the host by `test_kv_cache.py`, against a forward of the whole
 history without a cache.
 
+#### Image + text (VLM)
+
+A VLM is a `KvCacheLM` whose `prefill` also takes the vision encoder's
+outputs, and which has the encoder as a third function, `vision`
+(`Qwen3VLKvCacheLM` in `models/qwen3_vl.py`, e.g.
+`Qwen/Qwen3-VL-2B-Instruct-kv-cache`). All three are exported into one module.
+Its prompt names an image, and is the only prompt: further prompts after an
+image are not supported yet.
+
+```yaml
+generation:
+  - prompt: "Describe this image in one short sentence."
+    image: ../../../inputs/keyboard-256.png
+```
+
+The prompt is the user's prompt. The entry's `model.py` also defines
+`get_vlm_preprocessor()` (`models/vlm_preprocessor.py`): it turns the image
+into the encoder's input, puts the prompt into the chat template and expands
+its one image placeholder to one token per image embedding. The import calls
+`preprocess` from `tools/preprocess_vlm.py`, the same function the tool runs
+for a manual run. The import computes the
+image features with the model's `vision` function, eagerly, on the processed image,
+checks that the prompt has one image token per embedding, and generates the
+reference from both. On the device, `iree-run-llm` runs the module's `vision`
+function on the image first (`--vision_function=vision`) and feeds its
+results to `prefill`, end to end. It also writes them out
+(`--vision_output`), and the test checks them first, against the eager
+encoder's within the prompt's `vision_tolerances` (default: atol 0.2, rtol
+0.05, 1% relative L2), so an encoder error shows as such. Then the
+generation is checked as above. Its prefill logits carry the encoder's error
+as well as the language model's, which the entry's `tolerances` allow for.
+
 The log has the text and, under `generation timings:`, the time of the whole
 `iree-run-llm` run (`generate`) and its own times of `prefill` and of one
 decode step (`decode_per_token`), of the first prompt, and the same of each
-further prompt N as `prefill_turnN` and `decode_per_token_turnN`.
-`perf_compare.py` compares those of the first and second prompt against the
+further prompt N as `prefill_turnN` and `decode_per_token_turnN`; for a VLM
+also of the encoder (`vision`). `perf_compare.py` compares those of the first and second prompt against the
 recent main runs, each as `<test id>:<name>`, as it compares the `run:` of
 other models.
 

@@ -17,6 +17,10 @@
 // after them on the command line, so that each prompt can have its own; an
 // output for a prompt, --prefill_logits_output, applies to the next one only.
 //
+// With --interactive, further prompts are read from stdin, one per line, after
+// those on the command line, until EOF or until the KV cache has no room for
+// another prompt. They get the flags after the last prompt on the command line.
+//
 // Example:
 //   iree-run-llm --device=hexagon --module=model.vmfb \
 //       --tokenizer=tokenizer.json \
@@ -27,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 
 #include "iree/base/api.h"
 #include "iree/base/tooling/flags.h"
@@ -78,6 +83,12 @@ IREE_FLAG(string, prefill_function, IREE_LLM_DEFAULT_PREFILL_FUNCTION,
           "Name of the exported prefill function.");
 IREE_FLAG(string, decode_function, IREE_LLM_DEFAULT_DECODE_FUNCTION,
           "Name of the exported decode function.");
+IREE_FLAG(bool, interactive, false,
+          "After the --prompt and --prompt_file prompts, read further prompts "
+          "from stdin, until EOF or until the KV cache has no room for another "
+          "prompt. They continue the sequence as further turns. The "
+          "--max_new_tokens applies to all interactive prompts, the "
+          "--prefill_logits_output only to the first one of them.");
 
 // The prompts, from --prompt and --prompt_file in command line order, each
 // with the flags before it: the --max_new_tokens setting, which also applies to
@@ -168,6 +179,13 @@ iree_run_llm_print_prefill_logits_output(iree_string_view_t flag_name,
       continue;
     fprintf(file, "--%.*s=%.*s\n", (int)flag_name.size, flag_name.data,
             (int)path.size, path.data);
+    printed = true;
+  }
+  // One after the last prompt, for the first --interactive prompt.
+  if (!iree_string_view_is_empty(prompts->prefill_logits_output)) {
+    fprintf(file, "--%.*s=%.*s\n", (int)flag_name.size, flag_name.data,
+            (int)prompts->prefill_logits_output.size,
+            prompts->prefill_logits_output.data);
     printed = true;
   }
   if (!printed) {
@@ -371,11 +389,16 @@ iree_run_llm_load_tokenizer(iree_allocator_t host_allocator,
                                       host_allocator, out_tokenizer);
 }
 
-// Checks the prompts from --prompt and --prompt_file.
+// Checks the prompts from --prompt and --prompt_file. With --interactive,
+// there may be none, and the flags after the last one are for the prompts
+// from stdin.
 static iree_status_t iree_run_llm_check_prompts(void) {
+  if (FLAG_interactive)
+    return iree_ok_status();
   if (iree_run_llm_prompts.count == 0) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "no prompt given; pass --prompt or --prompt_file");
+                            "no prompt given; pass --prompt, --prompt_file "
+                            "or --interactive");
   }
   if (iree_run_llm_prompts.max_new_tokens_unused) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -393,7 +416,7 @@ static iree_status_t iree_run_llm_check_prompts(void) {
 
 // Tokenizes |prompt|, number |index| from 0; only the first gets the
 // tokenizer's special tokens, with --add_special_tokens. The caller frees
-// |out_tokens| with |host_allocator|.
+// |out_tokens| with |host_allocator|; it may get no tokens.
 static iree_status_t iree_run_llm_encode_prompt(
     const iree_tokenizer_t *tokenizer, const iree_run_llm_prompt_t *prompt,
     iree_host_size_t index, iree_allocator_t host_allocator,
@@ -413,10 +436,6 @@ static iree_status_t iree_run_llm_encode_prompt(
   iree_status_t status = iree_llm_tokenizer_encode(
       tokenizer, text, FLAG_add_special_tokens && index == 0, host_allocator,
       out_tokens, out_count);
-  if (iree_status_is_ok(status) && *out_count == 0) {
-    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "prompt %zu has no tokens", index + 1);
-  }
   iree_io_file_contents_free(contents);
   return status;
 }
@@ -537,15 +556,45 @@ static iree_status_t iree_run_llm_write_logits(
   return status;
 }
 
-static void iree_run_llm_print_stats(iree_host_size_t index,
-                                     iree_host_size_t count, double encode_ms,
+// Fits any label iree_run_llm_format_prompt_label formats.
+#define IREE_RUN_LLM_PROMPT_LABEL_CAPACITY 64
+
+// Formats how messages name prompt |index| of |count| (0 if not known yet,
+// with --interactive) into |buffer| and returns it: "prompt 2 of 3",
+// "prompt 2", or "" if it is the only prompt.
+static const char *iree_run_llm_format_prompt_label(
+    iree_host_size_t index, iree_host_size_t count,
+    char buffer[IREE_RUN_LLM_PROMPT_LABEL_CAPACITY]) {
+  if (count == 1) {
+    buffer[0] = '\0';
+  } else if (count == 0) {
+    snprintf(buffer, IREE_RUN_LLM_PROMPT_LABEL_CAPACITY, "prompt %zu",
+             index + 1);
+  } else {
+    snprintf(buffer, IREE_RUN_LLM_PROMPT_LABEL_CAPACITY, "prompt %zu of %zu",
+             index + 1, count);
+  }
+  return buffer;
+}
+
+// Annotates a failed |status| with the prompt |label| names, from
+// iree_run_llm_format_prompt_label, if it names one.
+static iree_status_t iree_run_llm_annotate_prompt(iree_status_t status,
+                                                  const char *label) {
+  if (iree_status_is_ok(status) || label[0] == '\0')
+    return status;
+  return iree_status_annotate_f(status, "at %s", label);
+}
+
+// Prints the statistics of the prompt |label| names, from
+// iree_run_llm_format_prompt_label.
+static void iree_run_llm_print_stats(const char *label, double encode_ms,
                                      const iree_llm_generate_stats_t *stats) {
   const double prefill_ms = stats->prefill_duration / 1e6;
   const double decode_ms = stats->decode_duration / 1e6;
   const iree_host_size_t steps = stats->decode_steps;
-  if (count > 1) {
-    fprintf(stderr, "\n--- iree-run-llm: prompt %zu of %zu ---\n", index + 1,
-            count);
+  if (label[0] != '\0') {
+    fprintf(stderr, "\n--- iree-run-llm: %s ---\n", label);
   } else {
     fprintf(stderr, "\n--- iree-run-llm ---\n");
   }
@@ -573,25 +622,57 @@ static void iree_run_llm_print_stats(iree_host_size_t index,
           iree_llm_stop_reason_string(stats->stop_reason));
 }
 
-// Generates from prompt |index| of |count|, continuing the model's sequence.
-// |device| is the model's lead device, which prefill's logits are on.
+// Generates from |prompt_flag|, prompt |index| of |count| (0 if not known yet),
+// continuing the model's sequence. |device| is the model's lead device, which
+// prefill's logits are on.
+//
+// If |out_skipped| is not NULL, a prompt that has no tokens or does not fit in
+// the KV cache is skipped instead of failing: a message says why on stderr,
+// |*out_skipped| is set, and the sequence stays as it was.
 static iree_status_t
 iree_run_llm_generate_turn(iree_llm_model_t *model, iree_hal_device_t *device,
                            const iree_tokenizer_t *tokenizer,
                            iree_llm_generate_params_t params,
+                           const iree_run_llm_prompt_t *prompt_flag,
                            iree_host_size_t index, iree_host_size_t count,
-                           iree_allocator_t host_allocator) {
-  const iree_run_llm_prompt_t *prompt_flag =
-      &iree_run_llm_prompts.values[index];
+                           bool *out_skipped, iree_allocator_t host_allocator) {
+  if (out_skipped)
+    *out_skipped = false;
   params.max_new_tokens = prompt_flag->max_new_tokens;
   const iree_string_view_t logits_output = prompt_flag->prefill_logits_output;
+  char label[IREE_RUN_LLM_PROMPT_LABEL_CAPACITY];
+  iree_run_llm_format_prompt_label(index, count, label);
 
   const iree_time_t encode_start = iree_time_now();
   int64_t *prompt = NULL;
   iree_host_size_t prompt_length = 0;
-  IREE_RETURN_IF_ERROR(iree_run_llm_encode_prompt(
-      tokenizer, prompt_flag, index, host_allocator, &prompt, &prompt_length));
+  IREE_RETURN_IF_ERROR(iree_run_llm_annotate_prompt(
+      iree_run_llm_encode_prompt(tokenizer, prompt_flag, index, host_allocator,
+                                 &prompt, &prompt_length),
+      label));
   const iree_time_t encode_end = iree_time_now();
+  if (out_skipped && (prompt_length == 0 ||
+                      !iree_llm_generate_prompt_fits(model, prompt_length))) {
+    if (prompt_length == 0) {
+      fprintf(stderr, "iree-run-llm: the prompt has no tokens; skipped\n");
+    } else {
+      fprintf(stderr,
+              "iree-run-llm: the prompt's %zu tokens do not fit in the KV "
+              "cache (%zu of --max_seq_len=%zu positions used); skipped\n",
+              prompt_length, iree_llm_model_position(model),
+              iree_llm_model_options(model)->max_seq_len);
+    }
+    iree_allocator_free(host_allocator, prompt);
+    *out_skipped = true;
+    return iree_ok_status();
+  }
+  if (prompt_length == 0) {
+    iree_allocator_free(host_allocator, prompt);
+    return iree_run_llm_annotate_prompt(
+        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                         "the prompt has no tokens"),
+        label);
+  }
   if (FLAG_print_token_ids) {
     iree_run_llm_print_ids("prompt token ids", prompt, prompt_length);
   }
@@ -632,13 +713,9 @@ iree_run_llm_generate_turn(iree_llm_model_t *model, iree_hal_device_t *device,
                                        host_allocator);
   }
   if (iree_status_is_ok(status) && FLAG_print_stats) {
-    iree_run_llm_print_stats(index, count, (encode_end - encode_start) / 1e6,
-                             &stats);
+    iree_run_llm_print_stats(label, (encode_end - encode_start) / 1e6, &stats);
   }
-  if (!iree_status_is_ok(status) && count > 1) {
-    status = iree_status_annotate_f(status, "at prompt %zu of %zu", index + 1,
-                                    count);
-  }
+  status = iree_run_llm_annotate_prompt(status, label);
 
   iree_hal_buffer_view_release(prefill_logits);
   iree_llm_detokenizer_deinitialize(&output.detokenizer);
@@ -647,13 +724,77 @@ iree_run_llm_generate_turn(iree_llm_model_t *model, iree_hal_device_t *device,
   return status;
 }
 
-// Generates from each prompt in turn, as one sequence.
+// Reads prompts from stdin, one per line, and generates from each in turn,
+// continuing the sequence, until EOF or until the KV cache has no room for
+// another prompt. The first is prompt |index|.
+static iree_status_t iree_run_llm_generate_interactive(
+    iree_llm_model_t *model, iree_hal_device_t *device,
+    const iree_tokenizer_t *tokenizer, const iree_llm_generate_params_t *params,
+    iree_host_size_t index, iree_allocator_t host_allocator) {
+  // The flags for interactive prompts.
+  // prefill_logits_output is cleared after the first interactive prompt.
+  iree_run_llm_prompt_t prompt = {
+      .is_file = false,
+      .max_new_tokens = iree_run_llm_prompts.max_new_tokens,
+      .prefill_logits_output = iree_run_llm_prompts.prefill_logits_output,
+  };
+  // getline's buffer, reused for each line.
+  char *line = NULL;
+  size_t line_capacity = 0;
+  iree_status_t status = iree_ok_status();
+  while (iree_status_is_ok(status)) {
+    // Even the shortest prompt, one token, does not fit any more.
+    if (!iree_llm_generate_prompt_fits(model, 1)) {
+      fprintf(stderr,
+              "iree-run-llm: the KV cache has no room for another prompt "
+              "(%zu of --max_seq_len=%zu positions used)\n",
+              iree_llm_model_position(model),
+              iree_llm_model_options(model)->max_seq_len);
+      break;
+    }
+    fputs("prompt> ", stdout);
+    fflush(stdout);
+    ssize_t length = getline(&line, &line_capacity, stdin);
+    if (length < 0) {
+      // Ends the line after `prompt> `.
+      fputc('\n', stdout);
+      fflush(stdout);
+      if (ferror(stdin)) {
+        status = iree_make_status(IREE_STATUS_UNAVAILABLE,
+                                  "reading a prompt from stdin failed");
+      }
+      break;
+    }
+    while (length > 0 &&
+           (line[length - 1] == '\n' || line[length - 1] == '\r')) {
+      --length;
+    }
+    if (length == 0)
+      continue;
+    prompt.value = iree_make_string_view(line, (iree_host_size_t)length);
+    bool skipped = false;
+    status = iree_run_llm_generate_turn(model, device, tokenizer, *params,
+                                        &prompt, index, /*count=*/0, &skipped,
+                                        host_allocator);
+    if (iree_status_is_ok(status) && !skipped) {
+      ++index;
+      prompt.prefill_logits_output = iree_string_view_empty();
+    }
+  }
+  free(line);
+  return status;
+}
+
+// Generates from each prompt in turn, as one sequence, then from those on
+// stdin with --interactive.
 static iree_status_t iree_run_llm_generate(iree_llm_model_t *model,
                                            iree_hal_device_t *device,
                                            const iree_tokenizer_t *tokenizer,
                                            iree_allocator_t host_allocator) {
   IREE_RETURN_IF_ERROR(iree_run_llm_check_prompts());
-  const iree_host_size_t count = iree_run_llm_prompts.count;
+  // With --interactive, the number of prompts is not known up front.
+  const iree_host_size_t count =
+      FLAG_interactive ? 0 : iree_run_llm_prompts.count;
   iree_llm_generate_params_t params = {
       .pad_token = FLAG_pad_token_id >= 0
                        ? FLAG_pad_token_id
@@ -665,9 +806,16 @@ static iree_status_t iree_run_llm_generate(iree_llm_model_t *model,
   params.stop_tokens = stop_tokens;
 
   iree_status_t status = iree_ok_status();
-  for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
-    status = iree_run_llm_generate_turn(model, device, tokenizer, params, i,
-                                        count, host_allocator);
+  for (iree_host_size_t i = 0;
+       i < iree_run_llm_prompts.count && iree_status_is_ok(status); ++i) {
+    status = iree_run_llm_generate_turn(
+        model, device, tokenizer, params, &iree_run_llm_prompts.values[i], i,
+        count, /*out_skipped=*/NULL, host_allocator);
+  }
+  if (iree_status_is_ok(status) && FLAG_interactive) {
+    status = iree_run_llm_generate_interactive(
+        model, device, tokenizer, &params, iree_run_llm_prompts.count,
+        host_allocator);
   }
   return status;
 }
@@ -687,7 +835,8 @@ int main(int argc, char **argv) {
       "prompt, prefills it, decodes token by token and prints the text.\n"
       "Each further --prompt continues the sequence, as a further turn of a\n"
       "conversation. --max_new_tokens applies to the prompts after it,\n"
-      "--prefill_logits_output to the next prompt.\n"
+      "--prefill_logits_output to the next prompt. --interactive reads\n"
+      "further prompts from stdin, one per line.\n"
       "\n"
       "Usage:\n"
       "  iree-run-llm --device=hexagon --module=model.vmfb \\\n"

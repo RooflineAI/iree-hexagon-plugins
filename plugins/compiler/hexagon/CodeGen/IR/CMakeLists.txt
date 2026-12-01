@@ -62,6 +62,34 @@ iree_tablegen_library(
 
 iree_cc_library(
   NAME
+    HmxKernelContracts
+  HDRS
+    "HmxKernelContracts.h"
+  SRCS
+    "HmxKernelContracts.cpp"
+  DEPS
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::ukernel::hmx::hmx_abi
+  ALWAYSLINK
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/../../..>"
+  PUBLIC
+)
+
+iree_cc_test(
+  NAME
+    HmxKernelContractsTest
+  SRCS
+    "HmxKernelContractsTest.cpp"
+  DEPS
+    ::HmxKernelContracts
+    iree::testing::gtest
+    iree::testing::gtest_main
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::ukernel::hmx::hmx_abi
+)
+
+iree_cc_library(
+  NAME
     HexagonIR
   HDRS
     "HexagonAttrs.h"
@@ -93,6 +121,7 @@ iree_cc_library(
     ::HexagonEnumsGen
     ::HexagonOpsGen
     ::HexagonTypesGen
+    ::HmxKernelContracts
     LLVMSupport
     MLIRAffineDialect
     MLIRAnalysis

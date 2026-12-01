@@ -7,6 +7,8 @@
 #ifndef IREE_HEXAGON_CODEGEN_IR_HMXCONTRACTS_H_
 #define IREE_HEXAGON_CODEGEN_IR_HMXCONTRACTS_H_
 
+#include "hexagon/CodeGen/IR/HmxKernelContracts.h"
+
 #include "mlir/Analysis/DataFlowFramework.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Value.h"

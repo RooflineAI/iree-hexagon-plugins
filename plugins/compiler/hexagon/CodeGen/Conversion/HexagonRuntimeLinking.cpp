@@ -44,6 +44,9 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert(kCoroFreeFnName);
     set.insert("hexagon_runtime_profiler_zone_begin");
     set.insert("hexagon_runtime_profiler_zone_end");
+    set.insert("iree_hexagon_hmx_pack_f16_batch");
+    set.insert("iree_hexagon_hmx_unpack_f16_to_f32_batch");
+    set.insert("iree_hexagon_hmx_unpack_f16_to_f16_batch");
     set.insert("iree_hexagon_hmx_pack_f16");
     set.insert("iree_hexagon_hmx_pack_transposed_f16");
     set.insert("iree_hexagon_hmx_unpack_acc_f16_to_f32");

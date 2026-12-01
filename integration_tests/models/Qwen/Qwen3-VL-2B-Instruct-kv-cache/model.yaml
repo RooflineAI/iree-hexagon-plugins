@@ -40,10 +40,10 @@ generation:
   - prompt: "Describe this image in one short sentence."
     max_new_tokens: 19
     image: ../../../inputs/keyboard-256.png
-    # The encoder's results were 1.02 / 0.13 / 0.27 / 0.49% relative L2
-    # (embeddings, deepstack 0-2), the grid exact (2026-12-01), since #124
-    # (attention matmuls in f16; 0.72% before): above the default 1%.
-    vision_tolerances:
-      atol: 0.2
-      rtol: 0.05
-      relative_l2_percent: 1.1
+    # vision_tolerances: the default (1%). The encoder's results were 0.73 /
+    # 0.13 / 0.27 / 0.49% relative L2 (embeddings, deepstack 0-2), the grid
+    # exact (2026-12-01). With embedded weights, the embeddings were at 1.02%
+    # locally and 1.23% in CI, above the default.
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]

@@ -804,7 +804,7 @@ def _image_inputs(
         spec,
         spec.directory / turn_spec.image,
         turn_spec.prompt,
-        "stretch",
+        None,
         output_dir,
     )
     prompt, image_file = inputs.prompt, inputs.image_file

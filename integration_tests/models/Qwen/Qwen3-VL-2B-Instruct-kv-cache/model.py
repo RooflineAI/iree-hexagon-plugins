@@ -47,7 +47,7 @@ def get_model() -> torch.nn.Module:
     )
 
 
-def get_vlm_preprocessor(fit: Fit = "stretch") -> Qwen3VLProcessor:
+def get_vlm_preprocessor(fit: Fit = "pad") -> Qwen3VLProcessor:
     """Image and prompt as the exported modules take them, for `generation`
     and integration_tests/tools/preprocess_vlm.py."""
     return Qwen3VLProcessor(_SIDE, _MODEL_ID, _REVISION, fit)

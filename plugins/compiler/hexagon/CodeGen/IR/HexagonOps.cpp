@@ -9,6 +9,7 @@
 #include "hexagon/CodeGen/IR/HexagonDialect.h"
 #include "hexagon/CodeGen/IR/HmxContracts.h"
 
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -268,6 +269,27 @@ struct EmptyInitFromSliceOfVTCMEmpty final : OpRewritePattern<OpTy> {
 };
 
 } // namespace
+
+bool isVTCMTensor(Value value) {
+  while (true) {
+    if (auto slice = value.getDefiningOp<tensor::ExtractSliceOp>()) {
+      value = slice.getSource();
+      continue;
+    }
+    if (auto argument = dyn_cast<BlockArgument>(value)) {
+      auto loop =
+          dyn_cast<LoopLikeOpInterface>(argument.getOwner()->getParentOp());
+      OpOperand *init = loop ? loop.getTiedLoopInit(argument) : nullptr;
+      if (!init) {
+        return false;
+      }
+      value = init->get();
+      continue;
+    }
+    return value.getDefiningOp<VTCMEmptyOp>() ||
+           value.getDefiningOp<StageToVTCMOp>();
+  }
+}
 
 void TensorHmxPackOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                                   MLIRContext *context) {

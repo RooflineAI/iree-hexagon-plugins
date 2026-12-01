@@ -25,7 +25,7 @@
 // CHECK:             iree_hexagon.hmx.mma
 // CHECK:             iree_hexagon.hmx.acc.read %{{.+}}, %{{.+}} : !iree_hexagon.hmx.acc<32x32xf32>, memref<16x32x2xf16, {{.*}}>
 // CHECK:             %[[DEST:.+]] = memref.subview %{{.+}}[%[[BATCH]], %{{.+}}, %{{.+}}] [1, %{{.+}}, %{{.+}}] [1, 1, 1] : memref<16x70x70xf32, 1> to memref<1x?x?xf32, {{.*}}>
-// CHECK:             iree_hexagon.hmx.unpack ins(%[[TILE]] : memref<1x1x1x16x32x2xf16, 1>) outs(%[[DEST]] : {{.*}}) <mode = accumulate>
+// CHECK:             iree_hexagon.hmx.unpack ins(%[[TILE]] : memref<1x1x1x16x32x2xf16, 1>) outs(%[[DEST]] : {{.*}}) <mode = overwrite>
 
 #pipeline_layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>
 #executable_target_embedded_elf_hexagon = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>

@@ -393,15 +393,15 @@ def _externalize_weights(model: torch.nn.Module, output_dir: Path) -> Path:
 
     Call it right before the export: from here on iree-turbine names every
     weight (parameters and persistent buffers, as in the state dict) in the IR
-    instead of embedding it. A `KvCacheLM`'s cache buffers are state, not
-    weights, so they stay in the IR. A tensor shared under several names (tied
-    embeddings) is stored once, under its first name.
+    instead of embedding it. A `KvCacheLM`'s state (`state_prefixes`, e.g. the
+    cache buffers) is not weights, so it stays in the IR. A tensor shared under
+    several names (tied embeddings) is stored once, under its first name.
     """
-    cache_prefix = "kv_cache." if isinstance(model, KvCacheLM) else None
+    state_prefixes = model.state_prefixes if isinstance(model, KvCacheLM) else ()
     builder = aot.ParameterArchiveBuilder()
     seen: set[int] = set()
     for name, tensor in model.state_dict(keep_vars=True).items():
-        if cache_prefix is not None and name.startswith(cache_prefix):
+        if name.startswith(state_prefixes):
             continue
         if id(tensor) in seen:
             continue

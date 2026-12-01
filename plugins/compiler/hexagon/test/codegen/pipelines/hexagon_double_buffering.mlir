@@ -4,7 +4,7 @@
 // the thread loop of the tile (the compute) exists exactly once.
 
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-double-buffering \
+// RUN:   --iree-hexagon-enable-double-buffering \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(builtin.module(func.func(iree-hexagon-lower-executable-target)))))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-coalesce-vtcm-loops \
 // RUN:   --mlir-print-ir-after=iree-hexagon-pipeline-vtcm-transfers \

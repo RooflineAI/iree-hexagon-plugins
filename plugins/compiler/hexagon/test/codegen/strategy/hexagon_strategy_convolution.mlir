@@ -1,11 +1,9 @@
 // Test written to reflect current Hexagon selector policy.
 //
-// This file exercises the non-VTCM, non-HMX strategy policies. Dedicated tests
-// cover those opt-in paths below the planner boundary.
+// This file exercises the non-HMX strategy policies. Dedicated tests cover the
+// HMX path and the VTCM planning details.
 //
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling=false \
-// RUN:   --iree-hexagon-enable-hmx-matmul=false \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s | FileCheck %s
 //
@@ -18,8 +16,6 @@
 // config differs from the named form and is not asserted.
 //
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling=false \
-// RUN:   --iree-hexagon-enable-hmx-matmul=false \
 // RUN:   --pass-pipeline='builtin.module(func.func(linalg-generalize-named-ops),iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s | FileCheck %s --check-prefix=GENERIC
 

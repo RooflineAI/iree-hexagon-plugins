@@ -211,6 +211,7 @@ iree_cc_library(
     "Transforms/HexagonConvertMatmulToHmx.cpp"
     "Transforms/HexagonEmitVectorizationRemarks.cpp"
     "Transforms/HexagonExpandHmxMatmul.cpp"
+    "Transforms/HexagonFoldHmxReadoutIntoCopy.cpp"
     "Transforms/HexagonFormAsyncThreads.cpp"
     "Transforms/HexagonLinkExecutables.cpp"
     "Transforms/HexagonLowerAlignedVTCMAllocs.cpp"

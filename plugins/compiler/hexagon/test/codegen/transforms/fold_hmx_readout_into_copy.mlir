@@ -1,5 +1,5 @@
 // RUN: iree-opt --split-input-file \
-// RUN:   --pass-pipeline='builtin.module(func.func(iree-hexagon-convert-matmul-to-hmx,iree-hexagon-tile-and-fuse-producer-consumer{tiling-level=hmx},canonicalize,cse))' \
+// RUN:   --pass-pipeline='builtin.module(func.func(iree-hexagon-convert-matmul-to-hmx,iree-hexagon-tile-and-fuse-producer-consumer{tiling-level=hmx},canonicalize,cse,iree-hexagon-fold-hmx-readout-into-copy))' \
 // RUN:   %s | FileCheck %s
 
 // Attention P·V writes its [batch, M, N] product as [M, batch, N] (Qwen3-0.6B

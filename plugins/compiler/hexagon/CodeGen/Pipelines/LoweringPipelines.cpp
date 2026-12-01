@@ -424,6 +424,9 @@ void addHexagonHmxMatmulExpertPassPipeline(
       IREE::Hexagon::TilingLevel::HmxTiles));
   funcPassManager.addPass(createCanonicalizerPass());
   funcPassManager.addPass(createCSEPass());
+  // A consumer left copying a one-tile read-out (the narrow read-out of
+  // attention P·V, transposed) folds into the read-out.
+  funcPassManager.addPass(createHexagonFoldHmxReadoutIntoCopyPass());
 
   // Realize dimensions that exist only on fused producers or consumers. This
   // is a no-op for an unfused matmul. This aims at avoiding unexpectedly big

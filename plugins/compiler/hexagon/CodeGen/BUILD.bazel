@@ -191,6 +191,7 @@ hexagon_plugin_library(
         "Transforms/HexagonDMACacheBypass.cpp",
         "Transforms/HexagonEmitVectorizationRemarks.cpp",
         "Transforms/HexagonExpandHmxMatmul.cpp",
+        "Transforms/HexagonFoldHmxReadoutIntoCopy.cpp",
         "Transforms/HexagonFormAsyncThreads.cpp",
         "Transforms/HexagonLinkExecutables.cpp",
         "Transforms/HexagonLowerAlignedVTCMAllocs.cpp",

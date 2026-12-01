@@ -459,7 +459,7 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   // only rounds it writes; otherwise into a new (unfilled) f16 VTCM value of
   // the init's shape. None of them leaves a fill behind. A consumer left with
   // a copy that also moves unit dimensions folds into the read-out once both
-  // are tiled to one output tile (HexagonTileAndFuseProducerConsumer).
+  // are tiled to one output tile (HexagonFoldHmxReadoutIntoCopyPass).
   linalg::FillOp zeroFill = info.zeroFill;
   linalg::GenericOp truncfCopy = info.truncfCopy;
   Value destination = output;

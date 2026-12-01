@@ -259,10 +259,13 @@ history without a cache.
 
 #### Image + text (VLM)
 
-A VLM is a `KvCacheLM` whose `prefill` also takes the vision encoder's
-outputs, and which has the encoder as a third function, `vision`
-(`Qwen3VLKvCacheLM` in `models/qwen3_vl.py`, e.g.
-`Qwen/Qwen3-VL-2B-Instruct-kv-cache`). All three are exported into one module.
+A VLM is a `KvCacheVLM` (`models/vlm.py`): a `KvCacheLM` whose `prefill`
+also takes the vision encoder's outputs, and which has the encoder as a third
+function, `vision`. All three are exported into one module at import time,
+because the whole multimodal forward does not export as one graph.
+`iree-run-llm` relies on these three functions.
+ A model adds only its own hooks, e.g. `Qwen3VLKvCacheLM` in `models/qwen3_vl.py` for
+`Qwen/Qwen3-VL-2B-Instruct-kv-cache` to be able to export the vision tower.
 Its prompt names an image, and is the only prompt: further prompts after an
 image are not supported yet.
 

@@ -136,6 +136,11 @@ class SliceUpdateKvCache(torch.nn.Module, Cache):
 
 # The model with a kv cache
 class KvCacheLM(torch.nn.Module):
+    # The state dict prefixes of the module state the functions update, e.g.
+    # the KV cache: state, not weights, which stay in the module when the
+    # weights are externalized. A subclass with more state adds to them.
+    state_prefixes: tuple[str, ...] = ("kv_cache.",)
+
     def __init__(
         self, model: torch.nn.Module, max_seq_len: int, block_seq_stride: int
     ) -> None:

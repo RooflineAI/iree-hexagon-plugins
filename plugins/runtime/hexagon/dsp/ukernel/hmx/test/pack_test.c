@@ -81,6 +81,64 @@ static int run_transposed_pack_case(hmx_test_resource_t *resource,
   return hmx_test_compare_bytes(case_name, actual, expected, checked_size);
 }
 
+// Packs `batch_count` matrices through iree_hexagon_hmx_pack_f16_batch. Batch b
+// starts `source_offset + b * source_batch_stride` elements into a
+// 2048-aligned buffer, so a nonzero offset or an odd batch stride places
+// sources at addresses aligned only to their element. The destination batch
+// stride leaves `gap_tiles` tiles between grids, which, like the trailing
+// canary, must keep their fill pattern.
+static int run_batch_pack_case(hmx_test_resource_t *resource,
+                               const char *case_name, uint32_t batch_count,
+                               uint32_t source_offset,
+                               uint32_t source_batch_stride, uint32_t rows,
+                               uint32_t cols, uint32_t stride,
+                               uint32_t row_tiles, uint32_t col_tiles,
+                               uint32_t gap_tiles, uint32_t flags) {
+  hmx_test_arena_reset(resource);
+  uint32_t source_rows =
+      (flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED) ? cols : rows;
+  size_t source_count = source_offset +
+                        (size_t)(batch_count - 1u) * source_batch_stride +
+                        (size_t)source_rows * stride;
+  uint32_t grid_elements = row_tiles * col_tiles * HMX_TEST_TILE_ELEMENTS;
+  uint32_t dest_batch_stride =
+      grid_elements + gap_tiles * HMX_TEST_TILE_ELEMENTS;
+  size_t dest_size = (size_t)batch_count * dest_batch_stride * sizeof(_Float16);
+  size_t checked_size = dest_size + HMX_TEST_CANARY_BYTES;
+  _Float16 *buffer =
+      hmx_test_alloc(resource, source_count * sizeof(*buffer), 2048u);
+  _Float16 *actual = hmx_test_alloc(resource, checked_size, 2048u);
+  _Float16 *expected = hmx_test_alloc(resource, checked_size, 2048u);
+  if (!buffer || !actual || !expected) {
+    hmx_test_report_message("%s: VTCM arena exhausted\n", case_name);
+    return 1;
+  }
+
+  memset(buffer, 0x5a, source_count * sizeof(*buffer));
+  memset(actual, 0xa5, checked_size);
+  memset(expected, 0xa5, checked_size);
+  for (uint32_t batch = 0; batch < batch_count; ++batch) {
+    _Float16 *source = buffer + source_offset + batch * source_batch_stride;
+    for (uint32_t row = 0; row < rows; ++row) {
+      for (uint32_t col = 0; col < cols; ++col) {
+        _Float16 value = input_value(row + 3u * batch, col + batch);
+        if (flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED) {
+          source[col * stride + row] = value;
+        } else {
+          source[row * stride + col] = value;
+        }
+      }
+    }
+    hmx_test_pack_reference_flags(expected + (size_t)batch * dest_batch_stride,
+                                  source, stride, rows, cols, row_tiles,
+                                  col_tiles, flags);
+  }
+  iree_hexagon_hmx_pack_f16_batch(
+      actual, buffer + source_offset, batch_count, dest_batch_stride,
+      source_batch_stride, stride, rows, cols, row_tiles, col_tiles, flags);
+  return hmx_test_compare_bytes(case_name, actual, expected, checked_size);
+}
+
 int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -102,6 +160,39 @@ int main(int argc, char **argv) {
                                        32u, 32u, 32u, 1u, 1u);
   failures += run_transposed_pack_case(
       &resource, "pack_transposed_ragged_35x37", 35u, 37u, 39u, 3u, 3u);
+
+  const uint32_t kTransposed = IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED;
+  const uint32_t kColumnMajor = IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR;
+  // Unaligned single sources: 2-, 6- and 34-byte offsets, full and ragged.
+  failures += run_batch_pack_case(&resource, "pack_unaligned_2B_64x64", 1u, 1u,
+                                  0u, 64u, 64u, 64u, 2u, 2u, 0u, 0u);
+  failures += run_batch_pack_case(&resource, "pack_unaligned_6B_64x64", 1u, 3u,
+                                  0u, 64u, 64u, 64u, 2u, 2u, 0u, 0u);
+  failures += run_batch_pack_case(&resource, "pack_unaligned_34B_ragged_35x37",
+                                  1u, 17u, 0u, 35u, 37u, 41u, 2u, 2u, 0u, 0u);
+  // A ragged stride (33) with full tiles: formerly the scalar path.
+  failures += run_batch_pack_case(&resource, "pack_ragged_stride_64x64_s33", 1u,
+                                  0u, 0u, 64u, 33u, 33u, 2u, 2u, 0u, 0u);
+  failures +=
+      run_batch_pack_case(&resource, "pack_transposed_unaligned_6B", 1u, 3u, 0u,
+                          64u, 64u, 67u, 2u, 2u, 0u, kTransposed);
+  // N-major (column-major) grids, plain and transposed source.
+  failures += run_batch_pack_case(&resource, "pack_column_major_96x64", 1u, 0u,
+                                  0u, 96u, 64u, 64u, 3u, 2u, 0u, kColumnMajor);
+  failures +=
+      run_batch_pack_case(&resource, "pack_column_major_ragged_45x70", 1u, 5u,
+                          0u, 45u, 70u, 71u, 2u, 3u, 0u, kColumnMajor);
+  failures += run_batch_pack_case(
+      &resource, "pack_transposed_column_major_64x96", 1u, 0u, 0u, 64u, 96u,
+      64u, 2u, 3u, 0u, kTransposed | kColumnMajor);
+  // Ragged batches sharing one buffer: batch stride 33*33+1 elements leaves
+  // every batch but the first unaligned, as in ROO-2548.
+  failures +=
+      run_batch_pack_case(&resource, "pack_batch3_ragged_33x33", 3u, 0u,
+                          33u * 33u + 1u, 33u, 33u, 33u, 2u, 2u, 1u, 0u);
+  failures += run_batch_pack_case(
+      &resource, "pack_batch3_transposed_column_major", 3u, 1u, 65u * 33u, 33u,
+      65u, 33u, 2u, 3u, 0u, kTransposed | kColumnMajor);
 
   rc = hmx_test_resource_release(&resource);
   if (rc != 0) {

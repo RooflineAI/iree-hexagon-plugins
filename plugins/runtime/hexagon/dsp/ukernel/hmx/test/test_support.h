@@ -98,6 +98,19 @@ void hmx_test_pack_transposed_reference(_Float16 *dest, const _Float16 *source,
                                         uint32_t other_tiles);
 
 /**
+ * Scalar reference for iree_hexagon_hmx_pack_f16_batch with one batch:
+ * `flags` are the IREE_HEXAGON_HMX_PACK_* bits (transposed source, column-major
+ * tile grid). Zero-fills ragged regions and padding tiles.
+ */
+void hmx_test_pack_reference_flags(_Float16 *dest, const _Float16 *source,
+                                   uint32_t source_stride, uint32_t actual_rows,
+                                   uint32_t actual_cols, uint32_t row_tiles,
+                                   uint32_t col_tiles, uint32_t flags);
+
+/** Simulated processor cycles, for the timing reports of the perf test. */
+uint64_t hmx_test_pcycles(void);
+
+/**
  * Computes a scalar 32x32x32 f16 matmul reference. `accumulation_count`
  * models issuing the same HMX MMA repeatedly before reading the accumulator.
  */

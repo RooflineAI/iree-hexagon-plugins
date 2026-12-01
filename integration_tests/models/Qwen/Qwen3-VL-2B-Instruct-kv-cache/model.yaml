@@ -40,6 +40,10 @@ generation:
   - prompt: "Describe this image in one short sentence."
     max_new_tokens: 19
     image: ../../../inputs/keyboard-256.png
-    # vision_tolerances: the default (1%). The encoder's results were 0.72 /
-    # 0.13 / 0.26 / 0.40% relative L2 (embeddings, deepstack 0-2), the grid
-    # exact (2026-11-30).
+    # The encoder's results were 1.02 / 0.13 / 0.27 / 0.49% relative L2
+    # (embeddings, deepstack 0-2), the grid exact (2026-12-01), since #124
+    # (attention matmuls in f16; 0.72% before): above the default 1%.
+    vision_tolerances:
+      atol: 0.2
+      rtol: 0.05
+      relative_l2_percent: 1.1

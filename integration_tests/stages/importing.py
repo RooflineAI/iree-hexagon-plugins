@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.metadata
-import importlib.util
 import json
 import math
 from pathlib import Path
@@ -48,14 +47,21 @@ from torch._export.utils import (
 )
 
 from integration_tests.models.kv_cache import KvCacheLM
-from integration_tests.modeltree.spec import InputSpec, ModelSpec
+from integration_tests.modeltree.spec import (
+    GenerationTurnSpec,
+    InputSpec,
+    ModelSpec,
+    load_model_source,
+)
 from integration_tests.stages.artifacts import (
     GenerationReference,
     GenerationTurn,
     ImportedModel,
     ModuleCall,
+    VisionFunction,
 )
 from integration_tests.stages.encoding import IMPORT_SCOPE
+from integration_tests.tools.preprocess_vlm import preprocess
 
 _aten = torch.ops.aten
 
@@ -88,8 +94,9 @@ DEFAULT_DECOMPOSITIONS = [
     # size 1 rather than a matmul.
     _aten.linear.default,
     _aten.matmul.default,
-    _aten.split,
-    _aten.split_with_sizes.default,
+    # Not aten.split / split_with_sizes: torch-mlir lowers them to slices, also
+    # with data-dependent sizes, which torch's own decomposition turns into
+    # aten.as_strided that torch-mlir cannot convert.
     _aten.concat.default,
     # Attention: the math form rather than the fused CPU kernels, which have
     # no torch-mlir lowering. scaled_dot_product_attention itself decomposes
@@ -226,19 +233,6 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
     return table
 
 
-def _load_model_source(spec: ModelSpec) -> Any:
-    """The spec's `model.py`, as a Python module."""
-    source = spec.model_source
-    module_spec = importlib.util.spec_from_file_location(
-        f"hexagon_it_model_{spec.name.replace('/', '_').replace('-', '_')}", source
-    )
-    if module_spec is None or module_spec.loader is None:
-        raise ImportError(f"cannot load {source}")
-    module = importlib.util.module_from_spec(module_spec)
-    module_spec.loader.exec_module(module)
-    return module
-
-
 # Attention ops the exporter can emit instead of scaled_dot_product_attention.
 # Their decompositions are torch's f32 math kernel, so they would silently
 # bypass model_dtype_attention.
@@ -264,7 +258,7 @@ def check_attention_ops(program: torch.export.ExportedProgram) -> None:
 def load_model(spec: ModelSpec) -> torch.nn.Module:
     """Call `get_model()` from the spec's `model.py`."""
     source = spec.model_source
-    module = _load_model_source(spec)
+    module = load_model_source(spec)
     if not hasattr(module, "get_model"):
         raise ImportError(f"{source} does not define get_model()")
     model = module.get_model()
@@ -311,6 +305,32 @@ def _load_image(spec: ModelSpec, input_spec: InputSpec) -> torch.Tensor:
     return tensor.to(_TORCH_DTYPES[input_spec.dtype])
 
 
+def _load_vlm_image(spec: ModelSpec, input_spec: InputSpec) -> torch.Tensor:
+    """The image beside model.yaml as the entry's get_vlm_preprocessor()
+    prepares it for the vision encoder (see models/vlm_preprocessor.py)."""
+    from PIL import Image
+
+    assert input_spec.image is not None
+    path = spec.directory / input_spec.image
+    if not path.exists():
+        raise FileNotFoundError(f"{spec.name}: no such image {path}")
+    module = load_model_source(spec)
+    if not hasattr(module, "get_vlm_preprocessor"):
+        raise ImportError(
+            f"{spec.model_source} does not define get_vlm_preprocessor(), which "
+            "generator 'vlm_image' needs"
+        )
+    with Image.open(path) as image:
+        pixels = module.get_vlm_preprocessor().pixel_values(image)
+    tensor = torch.from_numpy(pixels)
+    if tuple(tensor.shape) != tuple(input_spec.shape):
+        raise ValueError(
+            f"{spec.name}: {path.name} prepares to {tuple(tensor.shape)}, but the "
+            f"spec says {tuple(input_spec.shape)}"
+        )
+    return tensor.to(_TORCH_DTYPES[input_spec.dtype])
+
+
 def label_map(model: torch.nn.Module) -> dict[int, str] | None:
     """The model's own id -> label mapping, if it has one."""
     id2label = getattr(getattr(model, "config", None), "id2label", None)
@@ -330,6 +350,8 @@ def generate_inputs(
         generator = torch.Generator().manual_seed(input_spec.seed)
         if input_spec.generator == "image":
             tensor = _load_image(spec, input_spec)
+        elif input_spec.generator == "vlm_image":
+            tensor = _load_vlm_image(spec, input_spec)
         elif input_spec.generator == "zeros":
             tensor = torch.zeros(input_spec.shape, dtype=dtype)
         elif input_spec.generator == "ones":
@@ -358,7 +380,7 @@ def generate_inputs(
             raise ValueError(
                 f"{spec.name}: unknown input generator {input_spec.generator!r} "
                 f"for dtype {input_spec.dtype!r}; known: "
-                f"normal, uniform, ones, zeros, image"
+                f"normal, uniform, ones, zeros, image, vlm_image"
             )
 
         tensors.append(tensor)
@@ -505,7 +527,8 @@ def _import_kv_cache(
     decompositions: list[Any] | None,
     externalize: bool,
 ) -> ImportedModel:
-    """Export `prefill` and `decode` as functions of one module.
+    """Export `prefill` and `decode`, and a VLM's `vision`, as functions of
+    one module.
 
     `inputs`, a prompt, only give the example arguments of the export. The
     cache becomes module state, initially zero. The functions are not checked
@@ -534,11 +557,19 @@ def _import_kv_cache(
     # The example prefill continues a sequence of one token, so that the
     # example lengths of input_ids and cache_position differ: equal sizes
     # would make the export give both one symbol.
-    prefill_args = (prompt, torch.arange(length + 1), torch.tensor([length - 1]))
+    # Whatever prefill takes after input_length, e.g. a VLM's image features.
+    extra_args, extra_shapes = model.example_prefill_inputs()
+    prefill_args = (
+        prompt,
+        torch.arange(length + 1),
+        torch.tensor([length - 1]),
+        *extra_args,
+    )
     prefill_shapes = {
         "input_ids": {1: model.block_seq_stride * block},
         "cache_position": {0: kv_len},
         "input_length": {},
+        **extra_shapes,
     }
     decode_shapes = {"input_ids": {}, "cache_position": {0: seq_len}}
 
@@ -551,13 +582,18 @@ def _import_kv_cache(
         "prefill": (prefill_args, prefill_shapes),
         "decode": (decode_args, decode_shapes),
     }
+    vision = next((t.vision for t in generation.turns if t.vision), None)
+    if vision is not None:
+        # The encoder takes one fixed image size: the image's own shape.
+        image = torch.from_numpy(np.load(vision.input_file))
+        functions[_VISION_FUNCTION] = ((image,), ({},))
 
     weights_archive = _externalize_weights(model, output_dir) if externalize else None
     builder = aot.FxProgramsBuilder(model)
     for name, (args, dynamic_shapes) in functions.items():
         # Non-strict: dynamo cannot trace through transformers' model code.
         builder.export_program(
-            getattr(KvCacheLM, name),
+            getattr(type(model), name),
             name=name,
             args=args,
             dynamic_shapes=dynamic_shapes,
@@ -625,7 +661,7 @@ def _generation_reference(
     from tokenizers import Tokenizer
 
     generation = spec.generation
-    module = _load_model_source(spec)
+    module = load_model_source(spec)
     if not hasattr(module, "get_tokenizer_json"):
         raise ImportError(
             f"{spec.model_source} does not define get_tokenizer_json(), which "
@@ -636,18 +672,44 @@ def _generation_reference(
     tokenizer = Tokenizer.from_file(str(tokenizer_json))
 
     prompts = []
+    # Per turn: the prompt as iree-run-llm gets it, and a VLM's vision
+    # function for a prompt with an image.
+    texts: list[str] = []
+    visions: list[VisionFunction | None] = []
+    # What prefill takes after input_length; the spec allows an image only in
+    # a generation of one prompt.
+    prefill_inputs: tuple[torch.Tensor, ...] = ()
     for turn, turn_spec in enumerate(generation, start=1):
-        prompt_ids = tokenizer.encode(
-            turn_spec.prompt, add_special_tokens=turn == 1
-        ).ids
+        text = turn_spec.prompt
+        vision = None
+        if turn_spec.image is not None:
+            text, prefill_inputs, vision = _image_inputs(
+                spec, turn_spec, output_dir, model
+            )
+        prompt_ids = tokenizer.encode(text, add_special_tokens=turn == 1).ids
         if not prompt_ids:
             raise ValueError(
                 f"{spec.name}: prompt {turn} {turn_spec.prompt!r} has no tokens"
             )
+        image_token_id = getattr(model, "image_token_id", None)
+        if vision is not None and image_token_id is not None:
+            # The graph does not check this: a mismatch repeats or skips image
+            # embeddings silently.
+            image_tokens = prompt_ids.count(image_token_id)
+            if image_tokens != prefill_inputs[0].shape[0]:
+                raise ValueError(
+                    f"{spec.name}: prompt {turn} has {image_tokens} image tokens, "
+                    f"but the image has {prefill_inputs[0].shape[0]} embeddings"
+                )
         prompts.append((prompt_ids, turn_spec.max_new_tokens))
+        texts.append(text)
+        visions.append(vision)
     try:
         results = model.generate_greedy(
-            prompts, min_prefill_blocks=_MIN_PREFILL_BLOCKS, pad_token_id=_PAD_TOKEN_ID
+            prompts,
+            min_prefill_blocks=_MIN_PREFILL_BLOCKS,
+            pad_token_id=_PAD_TOKEN_ID,
+            prefill_inputs=prefill_inputs,
         )
     except ValueError as err:
         raise ValueError(
@@ -662,7 +724,7 @@ def _generation_reference(
         (generated, logits),
     ) in enumerate(zip(generation, prompts, results, strict=True), start=1):
         prompt_file = output_dir / f"prompt_{turn}.txt"
-        prompt_file.write_text(turn_spec.prompt)
+        prompt_file.write_text(texts[turn - 1])
         prefill_logits_file = output_dir / f"generation_prefill_logits_{turn}.npy"
         np.save(prefill_logits_file, logits.detach().cpu().numpy())
         turns.append(
@@ -673,6 +735,7 @@ def _generation_reference(
                 prefill_length=len(prompt_ids) + (turn > 1),
                 generated=tuple(generated),
                 prefill_logits_file=prefill_logits_file,
+                vision=visions[turn - 1],
             )
         )
     reference = GenerationReference(
@@ -707,3 +770,53 @@ def _generation_reference(
                 f"{output_dir / 'generation_reference.json'}."
             )
     return reference
+
+
+# The exported vision encoder function of a VLM.
+_VISION_FUNCTION = "vision"
+
+
+def _image_inputs(
+    spec: ModelSpec,
+    turn_spec: GenerationTurnSpec,
+    output_dir: Path,
+    model: KvCacheLM,
+) -> tuple[str, tuple[torch.Tensor, ...], VisionFunction]:
+    """A VLM prompt's image: the prompt in the chat template with its
+    image placeholder expanded, the image features prefill takes, for the
+    reference, and the module's vision function that computes them on the
+    device, with the features as its reference outputs.
+
+    The image and prompt are prepared by tools/preprocess_vlm.py's
+    `preprocess`, as for a manual run, with the spec's
+    `get_vlm_preprocessor()` (see models/vlm_preprocessor.py). The features
+    come from the model's `vision` function run eagerly, so they are what the
+    exported one computes on the same pixels.
+    """
+    assert turn_spec.image is not None
+    if not hasattr(model, _VISION_FUNCTION):
+        raise TypeError(
+            f"{spec.name}: a prompt's 'image' needs a model with "
+            f"{_VISION_FUNCTION}() (a KvCacheVLM, models/vlm.py), which "
+            f"{type(model).__name__} has not"
+        )
+    inputs = preprocess(
+        spec,
+        spec.directory / turn_spec.image,
+        turn_spec.prompt,
+        "stretch",
+        output_dir,
+    )
+    prompt, image_file = inputs.prompt, inputs.image_file
+    features = getattr(model, _VISION_FUNCTION)(torch.from_numpy(inputs.pixels))
+    reference_files = []
+    for index, tensor in enumerate(features):
+        file = output_dir / f"vision_reference{index}.npy"
+        np.save(file, tensor.detach().cpu().numpy())
+        reference_files.append(file)
+    vision = VisionFunction(
+        input_file=image_file,
+        function=_VISION_FUNCTION,
+        reference_files=tuple(reference_files),
+    )
+    return prompt, features, vision

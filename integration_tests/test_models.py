@@ -203,7 +203,11 @@ def _run_generation(
     tracy_port: int | None,
     parameters: ParameterArchive | None,
 ) -> Outcome:
-    """Run and check a `KvCacheLM` module: token generation with iree-run-llm."""
+    """Run and check a `KvCacheLM` module: token generation with iree-run-llm.
+
+    For a VLM, the vision function's results are checked first, against the
+    eager ones within the prompt's `vision_tolerances`; then the generation.
+    """
     generation_reference = imported_model.generation
     assert generation_reference is not None
     if tracy_port is not None:
@@ -226,6 +230,26 @@ def _run_generation(
         print(f"  {key}: {value:.3f}s")
     if generation.exit_code != 0:
         return Outcome(Status.RUNTIME_FAILURE, generation.describe())
+    for turn_spec, turn in zip(
+        model_spec.generation, generation_reference.turns, strict=True
+    ):
+        vision = turn.vision
+        if vision is None:
+            continue
+        tolerances = turn_spec.vision_tolerances
+        try:
+            check_output_files(
+                reference_files=list(vision.reference_files),
+                actual_files=list(generation.vision_output_files),
+                atol=tolerances.atol,
+                rtol=tolerances.rtol,
+                max_relative_l2_percent=tolerances.relative_l2_percent,
+            )
+        except AccuracyError as err:
+            return Outcome(
+                Status.ACCURACY_FAILURE,
+                f"vision outputs: {err}\n{generation.describe()}",
+            )
     try:
         check_generation(
             reference=generation_reference,

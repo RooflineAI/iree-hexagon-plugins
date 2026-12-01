@@ -178,13 +178,13 @@ class KvCacheLM(torch.nn.Module):
             use_cache=True,
         ).logits
 
-    def _prefill_logits(
+    def _prefill_mask(
         self,
         input_ids: torch.Tensor,
         kv_length: int | torch.SymInt,
         input_length: torch.Tensor,
     ) -> torch.Tensor:
-        """`prefill`'s logits, see `prefill`."""
+        """`prefill`'s attention mask, [batch, 1, seq_len, kv_length]."""
         seq_len = input_ids.shape[-1]
         # For the export, which cannot know these relations of the two dims.
         torch._check(kv_length >= seq_len)
@@ -200,7 +200,38 @@ class KvCacheLM(torch.nn.Module):
         mask = torch.zeros(allowed.shape, dtype=self.model.dtype).masked_fill(
             ~allowed, torch.finfo(self.model.dtype).min
         )
-        return self._logits(input_ids, kv_length, mask[None, None])
+        return mask[None, None]
+
+    def _prefill_logits(
+        self,
+        input_ids: torch.Tensor,
+        kv_length: int | torch.SymInt,
+        input_length: torch.Tensor,
+        *prefill_inputs: torch.Tensor,
+    ) -> torch.Tensor:
+        """`prefill`'s logits, see `prefill`. A subclass whose `prefill` takes
+        more arguments after `input_length` (e.g. image features) gets them in
+        `prefill_inputs`; this class takes none."""
+        if prefill_inputs:
+            raise TypeError(f"{type(self).__name__}.prefill takes no extra inputs")
+        mask = self._prefill_mask(input_ids, kv_length, input_length)
+        return self._logits(input_ids, kv_length, mask)
+
+    def _decode_logits(
+        self, input_ids: torch.Tensor, kv_length: int | torch.SymInt
+    ) -> torch.Tensor:
+        """`decode`'s logits, see `decode`."""
+        # One new token sees every cached position.
+        mask = torch.zeros((input_ids.shape[0], 1, 1, 1), dtype=self.model.dtype)
+        return self._logits(input_ids, kv_length, mask)
+
+    def example_prefill_inputs(
+        self,
+    ) -> tuple[tuple[torch.Tensor, ...], dict[str, dict[int, Any]]]:
+        """Example values and dynamic shapes, by argument name, of the
+        arguments `prefill` takes after `input_length`, for the export. None
+        here; a subclass that adds some overrides this and `prefill`."""
+        return (), {}
 
     @torch.no_grad()
     def prefill(
@@ -217,9 +248,7 @@ class KvCacheLM(torch.nn.Module):
     def decode(
         self, input_ids: torch.Tensor, cache_position: torch.Tensor
     ) -> torch.Tensor:
-        # One new token sees every cached position.
-        mask = torch.zeros((input_ids.shape[0], 1, 1, 1), dtype=self.model.dtype)
-        logits = self._logits(input_ids, cache_position.shape[-1], mask)
+        logits = self._decode_logits(input_ids, cache_position.shape[-1])
         return torch.argmax(logits[0, 0])[None, None]
 
     @torch.no_grad()
@@ -228,6 +257,7 @@ class KvCacheLM(torch.nn.Module):
         turns: Sequence[tuple[Sequence[int], int]],
         min_prefill_blocks: int = 2,
         pad_token_id: int = 0,
+        prefill_inputs: tuple[torch.Tensor, ...] = (),
     ) -> list[tuple[list[GeneratedTokenInfo], torch.Tensor]]:
         """Greedy generation as iree-run-llm runs it, from an empty cache.
 
@@ -242,11 +272,19 @@ class KvCacheLM(torch.nn.Module):
         iree-run-llm's --ignore_eos, and a turn ends early only at
         `max_seq_len`.
 
+        `prefill_inputs` are the arguments `prefill` takes after
+        `input_length`, if it takes any (see `example_prefill_inputs`). They
+        belong to one prompt, so there must be one turn only then.
+
         Returns, per turn, one `GeneratedTokenInfo` per generated token, in
         order, and prefill's logits, `[1, padded length, vocab]` as `prefill`
         returns them. Raises `ValueError` if a padded prefill does not fit in
         `max_seq_len`.
         """
+        if prefill_inputs and len(turns) > 1:
+            raise ValueError(
+                f"prefill inputs support one turn only, got {len(turns)} turns"
+            )
         stride = self.block_seq_stride
         results: list[tuple[list[GeneratedTokenInfo], torch.Tensor]] = []
         # The number of tokens in the cache, and the one generated last.
@@ -272,6 +310,7 @@ class KvCacheLM(torch.nn.Module):
                     input_ids,
                     position + padded_length,
                     torch.tensor([len(tokens) - 1]),
+                    *prefill_inputs,
                 )
                 logits = prefill_logits[0, len(tokens) - 1]
                 position += len(tokens)
@@ -287,11 +326,8 @@ class KvCacheLM(torch.nn.Module):
                     )
                     if len(generated) == max_new_tokens or position >= self.max_seq_len:
                         break
-                    mask = torch.zeros((1, 1, 1, 1), dtype=self.model.dtype)
-                    logits = self._logits(
-                        torch.tensor([[generated[-1].selected_id]]),
-                        position + 1,
-                        mask,
+                    logits = self._decode_logits(
+                        torch.tensor([[generated[-1].selected_id]]), position + 1
                     )[0, 0]
                     position += 1
                 pending = generated[-1].selected_id

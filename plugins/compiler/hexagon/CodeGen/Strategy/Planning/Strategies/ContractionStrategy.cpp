@@ -170,8 +170,6 @@ bool isHmxLowerableMatmul(linalg::LinalgOp op) {
 FailureOr<std::optional<DispatchStrategy>>
 selectHmxStrategy(const PlanningContext &context,
                   const DispatchShape &dispatchShape) {
-  if (!context.options.enableHmxMatmul)
-    return std::optional<DispatchStrategy>{};
   auto linalgOp = dyn_cast_or_null<linalg::LinalgOp>(dispatchShape.root);
   if (!linalgOp || !isHmxCandidateContraction(linalgOp))
     return std::optional<DispatchStrategy>{};

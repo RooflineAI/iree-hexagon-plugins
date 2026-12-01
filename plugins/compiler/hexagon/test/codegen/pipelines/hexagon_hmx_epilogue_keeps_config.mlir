@@ -8,7 +8,6 @@
 // produced an 86 KB stack frame of register spills.
 
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(builtin.module(func.func(iree-hexagon-lower-executable-target)))))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-vtcm-tiling \
 // RUN:   --mlir-print-ir-after=iree-codegen-generic-vectorization \

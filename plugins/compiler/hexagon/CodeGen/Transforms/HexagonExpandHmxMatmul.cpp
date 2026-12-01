@@ -4,36 +4,32 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Expands the bufferized `iree_hexagon.hmx.matmul` into the real HMX op
-// sequence.
+// Expands the bufferized `iree_hexagon.hmx.matmul` into the HMX primitives.
+// Runs after bufferization and only expands: every data buffer (packed grids,
+// the read-out tile) was allocated, and aligned, before bufferization.
 //
-// After bufferization the op is a whole-K reduction for one 32x32 output tile,
-// operating on VTCM memrefs:
+// The op covers one 32x32 output tile, all of K:
 //
-//   hmx.matmul ins(%lhs : memref<1x(K/32)x16x32x2xf16>,
-//                  %rhs : memref<(K/32)x1x16x32x2xf16>)
-//              outs(%grid : memref<1x1x16x32x2xf16>)
-//   %acc = subview %grid[0, 0, 0, 0, 0] [1, 1, 16, 32, 2]
-//       : memref<1x1x16x32x2xf16> to memref<16x32x2xf16>
+//   hmx.matmul ins(%lhs : memref<1x(K/32)x16x32x2xf16, 1>,
+//                  %rhs : memref<(K/32)x1x16x32x2xf16, 1>)
+//              outs(%acc : memref<1x1x16x32x2xf16, 1>)
 //
-// The HMX accumulator is register state cleared/accumulated/read (no load), so
-// this expands to:
+// and becomes (the K tile of B is the first grid dim for a row-major B and
+// the second for an N-major one; a leading unit batch dim is dropped):
 //
-//   %cfg = hexagonmem.alloc {alignment = 2048} : memref<2048xi8, 1>
-//   hmx.acc.setup_read %cfg
-//   %acc_read = hexagonmem.alloc {alignment = 2048} : memref<16x32x2xf16, 1>
+//   %cfg = hexagonmem.alloc() <alignment = 2048> : memref<2048xi8, 1>
+//   hmx.acc.setup_read %cfg                       // once, at function entry
 //   %a0 = hmx.acc.zero
 //   %aK = scf.for %k = 0 to K step 32 iter_args(%it = %a0) {
-//     %lt = subview %lhs[0, %k, 0]      [16, 32, 2]
-//     %rt = subview %rhs[%k/2, 0, 0]    [16, 32, 2]
+//     %lt = subview %lhs[0, %k/32, 0, 0, 0] [1, 1, 16, 32, 2]
+//     %rt = subview %rhs[%k/32, 0, 0, 0, 0] [1, 1, 16, 32, 2]
 //     %n  = hmx.mma %lt, %rt, %it
 //     scf.yield %n
 //   }
-//   hmx.acc.read %aK, %acc_read
+//   hmx.acc.read %aK, subview(%acc)[16, 32, 2]
 //
-// The selected HMX pipeline must tile matmul to one output tile before this
-// pass. Expansion creates its own rank-reduced view for the accumulator write;
-// downstream consumers may use separate views that alias the same tile grid.
+// The 2 KB accumulator-read config is the one allocation this pass makes: it
+// is hardware read-out state, not data, and lives for the whole function.
 
 #include "hexagon/CodeGen/IR/HexagonOps.h"
 #include "hexagon/CodeGen/IR/HmxContracts.h"
@@ -44,9 +40,6 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/PatternMatch.h"
-#include "llvm/ADT/STLFunctionalExtras.h"
-
-#include <functional>
 
 namespace mlir::iree_compiler::hexagon::codegen {
 
@@ -61,11 +54,6 @@ namespace {
 // what `HexagonVerifyHmxRuntimeABIPass` requires of every buffer reaching the
 // runtime kernels.
 constexpr int64_t kHmxAccReadConfigBytes = 2048;
-
-static MemRefType getIdentityLayoutType(MemRefType type) {
-  return MemRefType::get(type.getShape(), type.getElementType(),
-                         MemRefLayoutAttrInterface{}, type.getMemorySpace());
-}
 
 /// Creates the physical accumulator-read tile for a singleton grid with
 /// `batchRank` leading unit batch dims.
@@ -132,79 +120,8 @@ struct HexagonExpandHmxMatmulPass final
                                                config);
     }
 
-    SmallVector<std::pair<MemRefType, Value>> accReadScratch;
-    auto getAccReadScratch = [&](MemRefType type) -> Value {
-      type = getIdentityLayoutType(type);
-      for (auto [scratchType, scratch] : accReadScratch) {
-        if (scratchType == type) {
-          return scratch;
-        }
-      }
-      Value scratch = createEntryAlloc(type, IREE::Hexagon::kHmxAlignment);
-      accReadScratch.push_back({type, scratch});
-      return scratch;
-    };
-
-    SmallVector<std::pair<Value, Value>> alignedPackedScratch;
-    std::function<FailureOr<Value>(Value)> getAlignedPackedScratch =
-        [&](Value original) -> FailureOr<Value> {
-      // Tiled HMX operands reach this pass through views of the packed tile
-      // grid. A view derives its base address from its source, so align the
-      // underlying allocation and keep the view: substituting a fresh buffer
-      // for the view itself would both lose the packed data and fail
-      // HexagonMem-to-LLVM lowering.
-      if (Value viewSource = IREE::Hexagon::getHmxMemRefViewSource(original)) {
-        if (failed(getAlignedPackedScratch(viewSource))) {
-          return failure();
-        }
-        return original;
-      }
-
-      for (auto [oldValue, scratch] : alignedPackedScratch) {
-        if (oldValue == original || scratch == original) {
-          return scratch;
-        }
-      }
-      // Any stronger alignment is good enough.
-      std::optional<int64_t> declared =
-          IREE::Hexagon::getDeclaredHmxAlignment(original);
-      if (declared && *declared != 0 &&
-          *declared % IREE::Hexagon::kHmxAlignment == 0) {
-        return original;
-      }
-
-      // Re-allocating is only sound for a buffer this pipeline allocated:
-      // replacing an allocation moves every writer with it, so whatever fills
-      // the packed grid follows. A buffer entering the function from outside --
-      // a block argument, a binding subspan, a global -- has its producer
-      // beyond this rewrite, and substituting a fresh allocation would silently
-      // drop its contents. Report those instead, so the missing alignment gets
-      // fixed where the buffer is created.
-      Operation *defOp = original.getDefiningOp();
-      if (!isa_and_nonnull<hexagonmem::AllocOp, memref::AllocOp,
-                           memref::AllocaOp>(defOp)) {
-        return emitError(original.getLoc())
-               << "HMX operand must be backed by an allocation this pass can "
-                  "align to "
-               << IREE::Hexagon::kHmxAlignment
-               << " bytes, but it comes from outside the function or from an "
-                  "operation with no alignment guarantee";
-      }
-
-      auto type = cast<MemRefType>(original.getType());
-      type = getIdentityLayoutType(type);
-      Value scratch = createEntryAlloc(type, IREE::Hexagon::kHmxAlignment);
-      original.replaceUsesWithIf(scratch, [&](OpOperand &) { return true; });
-      if (original.use_empty()) {
-        rewriter.eraseOp(defOp);
-      }
-      alignedPackedScratch.push_back({original, scratch});
-      return scratch;
-    };
-
     for (IREE::Hexagon::HmxMatmulOp op : matmuls) {
-      if (failed(expand(rewriter, op, getAccReadScratch,
-                        getAlignedPackedScratch))) {
+      if (failed(expand(rewriter, op))) {
         return signalPassFailure();
       }
     }
@@ -225,10 +142,7 @@ struct HexagonExpandHmxMatmulPass final
     }
   }
 
-  LogicalResult
-  expand(IRRewriter &rewriter, IREE::Hexagon::HmxMatmulOp op,
-         llvm::function_ref<Value(MemRefType)> getAccReadScratch,
-         llvm::function_ref<FailureOr<Value>(Value)> getAlignedPackedScratch) {
+  LogicalResult expand(IRRewriter &rewriter, IREE::Hexagon::HmxMatmulOp op) {
     Location loc = op.getLoc();
     Value originalAcc = op.getAcc();
     auto lhsTy = cast<MemRefType>(op.getLhs().getType());
@@ -251,14 +165,6 @@ struct HexagonExpandHmxMatmulPass final
                           "and N tile grids");
     }
 
-    // Alignment repair preserves the operand shapes, so the checks above hold
-    // for the returned buffers too.
-    FailureOr<Value> lhs = getAlignedPackedScratch(op.getLhs());
-    FailureOr<Value> rhs = getAlignedPackedScratch(op.getRhs());
-    if (failed(lhs) || failed(rhs)) {
-      return failure();
-    }
-
     // K comes from the number of activation K tiles.
     int64_t kTiles = lhsTy.getShape()[batchRank + 1];
     int64_t k = IREE::Hexagon::getHmxElementCapacity(kTiles);
@@ -270,23 +176,14 @@ struct HexagonExpandHmxMatmulPass final
                                        rewriter.getF32Type());
 
     rewriter.setInsertionPoint(op);
-    Value acc;
-    Value obsoleteAcc;
-    // A grid (rank 5, or rank 6 with a batch dim), or the rank-3 tile itself.
-    if (accTy.getRank() >= IREE::Hexagon::kHmxTileGridRank) {
-      FailureOr<Value> alignedGrid = getAlignedPackedScratch(originalAcc);
-      if (failed(alignedGrid)) {
-        return failure();
-      }
-      acc =
-          createAccumulatorReadSubview(rewriter, loc, *alignedGrid, batchRank);
-    } else {
-      obsoleteAcc = originalAcc;
-      acc = getAccReadScratch(accTy);
-      originalAcc.replaceUsesWithIf(acc, [&](OpOperand &use) {
-        return use.getOwner() != op.getOperation();
-      });
-    }
+    // The read-out goes straight into the accumulator buffer, which exists
+    // since bufferization: the one-tile grid's tile, or the rank-3 tile itself.
+    // Its alignment was set where it was allocated, and is proven by
+    // HexagonVerifyHmxRuntimeABIPass.
+    Value acc = accTy.getRank() >= IREE::Hexagon::kHmxTileGridRank
+                    ? createAccumulatorReadSubview(rewriter, loc, originalAcc,
+                                                   batchRank)
+                    : originalAcc;
 
     Value c0 = arith::ConstantIndexOp::create(rewriter, loc, 0);
     Value cK = arith::ConstantIndexOp::create(rewriter, loc, k);
@@ -345,15 +242,9 @@ struct HexagonExpandHmxMatmulPass final
                                           accTile);
     };
 
-    expandOneTile(rewriter, loc, *lhs, *rhs, acc);
+    expandOneTile(rewriter, loc, op.getLhs(), op.getRhs(), acc);
 
     rewriter.eraseOp(op);
-    if (obsoleteAcc && obsoleteAcc.use_empty()) {
-      if (Operation *defOp = obsoleteAcc.getDefiningOp();
-          isa_and_nonnull<hexagonmem::AllocOp, memref::AllocOp>(defOp)) {
-        rewriter.eraseOp(defOp);
-      }
-    }
     return success();
   }
 };

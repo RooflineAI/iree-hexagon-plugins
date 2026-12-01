@@ -65,8 +65,8 @@ def HexagonConvertMatmulToHmxPass :
                   "mlir::FunctionOpInterface"> {
   let summary = [{
       Convert eligible f16 linalg.matmul operations into tensor-level HMX ops.
-      Runs after VTCM tiling and before HMX tile-grid tiling. Inputs and output
-      must originate from Hexagon VTCM staging operations. Static, ragged, and
+      Runs after VTCM tiling, inside its loop nest, and before HMX tile-grid
+      tiling, so operands are slices of values staged into VTCM. Static, ragged, and
       bounded dynamic dimensions are padded to complete HMX tiles by the pack
       kernels. Results may be f16 or f32.
   }];
@@ -153,6 +153,20 @@ def HexagonLowerVTCMStagingPass :
   }];
 }
 
+def HexagonLowerAlignedVTCMAllocsPass :
+    InterfacePass<"iree-hexagon-lower-aligned-vtcm-allocs",
+                  "mlir::FunctionOpInterface"> {
+  let summary = "Lowers aligned VTCM memref.alloc to hexagonmem.alloc";
+  let description = [{
+    A static `memref.alloc` in VTCM (memory space 1) with an explicit
+    alignment becomes a `hexagonmem.alloc` with that alignment.
+    `ConvertToHexagonmem` lowers VTCM allocations too, but drops their
+    alignment; running this first keeps the alignment that bufferization gave
+    the allocation (2048 bytes for the HMX tile buffers). Allocations without
+    an explicit alignment are left to `ConvertToHexagonmem`.
+  }];
+}
+
 def HexagonPeelPass :
     InterfacePass<"iree-hexagon-peel", "mlir::FunctionOpInterface"> {
   let summary = "Pass to perform peeling on non-distributed loops.";
@@ -236,7 +250,7 @@ def HexagonTestHmxTileAndFusePass
     `iree_hexagon.hmx.tensor_unpack` with `tile-sizes` into an `scf.forall`,
     with upstream SCF tile-and-fuse, and fuses all of its producers that can
     be fused (the HMX matmul, then the packs). The tiling cleanup includes the
-    `extract_slice(vtcm_empty)` fold, so a matmul tiled to one output tile
+    pack and matmul canonicalizations, so a matmul tiled to one output tile
     reads out into a one-tile temporary. No pipeline runs this pass.
   }];
   let options = [ListOption<"tileSizes", "tile-sizes", "int64_t",

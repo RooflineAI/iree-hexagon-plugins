@@ -60,22 +60,39 @@ func.func @tile_and_fuse_chain(
 
 // -----
 
-// A slice of an empty VTCM value is an empty VTCM value, rank-reduced and
-// with dynamic sizes too.
-// CHECK-LABEL: func.func @fold_vtcm_empty_slices(
-// CHECK-SAME:    %[[SIZE:[^:]+]]: index
-// CHECK-DAG:   %[[TILE:.+]] = iree_hexagon.vtcm_empty() : tensor<16x32x2xf16>
-// CHECK-DAG:   %[[DYN:.+]] = iree_hexagon.vtcm_empty(%[[SIZE]]) : tensor<?x32xf32>
-// CHECK:       return %[[TILE]], %[[DYN]]
-func.func @fold_vtcm_empty_slices(%size: index, %row: index)
-    -> (tensor<16x32x2xf16>, tensor<?x32xf32>) {
+// Pack and matmul never read their init, so a slice of an empty VTCM value
+// as init becomes an empty VTCM value of the slice's type. A slice with any
+// other use stays a slice, so that a later insert back into its source keeps
+// working in place.
+// CHECK-LABEL: func.func @fold_empty_init_slices(
+// CHECK:       %[[GRID:.+]] = iree_hexagon.vtcm_empty() : tensor<4x4x16x32x2xf16>
+// CHECK:       %[[PACK_DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<1x2x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_pack {{.*}} outs(%[[PACK_DEST]]
+// CHECK:       %[[TILE:.+]] = iree_hexagon.vtcm_empty() : tensor<1x1x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_matmul {{.*}} outs(%[[TILE]]
+// CHECK:       %[[KEPT:.+]] = tensor.extract_slice %[[GRID]]
+// CHECK:       return {{.*}}, {{.*}}, %[[KEPT]]
+func.func @fold_empty_init_slices(%row: index, %source: tensor<32x64xf16>,
+    %lhs: tensor<1x2x16x32x2xf16>, %rhs: tensor<2x1x16x32x2xf16>)
+    -> (tensor<1x2x16x32x2xf16>, tensor<1x1x16x32x2xf16>,
+        tensor<1x1x16x32x2xf16>) {
   %grid = iree_hexagon.vtcm_empty() : tensor<4x4x16x32x2xf16>
+  %pack_dest = tensor.extract_slice %grid[%row, 0, 0, 0, 0] [1, 2, 16, 32, 2]
+      [1, 1, 1, 1, 1] : tensor<4x4x16x32x2xf16> to tensor<1x2x16x32x2xf16>
+  %packed = iree_hexagon.hmx.tensor_pack
+      ins(%source : tensor<32x64xf16>) outs(%pack_dest : tensor<1x2x16x32x2xf16>)
+      <grid_order = row_major, dim = 0> -> tensor<1x2x16x32x2xf16>
   %tile = tensor.extract_slice %grid[%row, 1, 0, 0, 0] [1, 1, 16, 32, 2]
-      [1, 1, 1, 1, 1] : tensor<4x4x16x32x2xf16> to tensor<16x32x2xf16>
-  %matrix = iree_hexagon.vtcm_empty() : tensor<128x128xf32>
-  %rows = tensor.extract_slice %matrix[%row, 32] [%size, 32] [1, 1]
-      : tensor<128x128xf32> to tensor<?x32xf32>
-  return %tile, %rows : tensor<16x32x2xf16>, tensor<?x32xf32>
+      [1, 1, 1, 1, 1] : tensor<4x4x16x32x2xf16> to tensor<1x1x16x32x2xf16>
+  %product = iree_hexagon.hmx.tensor_matmul
+      ins(%lhs, %rhs : tensor<1x2x16x32x2xf16>, tensor<2x1x16x32x2xf16>)
+      outs(%tile : tensor<1x1x16x32x2xf16>) <rhs_grid_order = row_major>
+      -> tensor<1x1x16x32x2xf16>
+  %kept = tensor.extract_slice %grid[%row, 2, 0, 0, 0] [1, 1, 16, 32, 2]
+      [1, 1, 1, 1, 1] : tensor<4x4x16x32x2xf16> to tensor<1x1x16x32x2xf16>
+  return %packed, %product, %kept
+      : tensor<1x2x16x32x2xf16>, tensor<1x1x16x32x2xf16>,
+        tensor<1x1x16x32x2xf16>
 }
 
 // -----

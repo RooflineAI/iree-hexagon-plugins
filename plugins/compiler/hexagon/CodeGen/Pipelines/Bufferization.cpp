@@ -6,10 +6,12 @@
 
 #include "hexagon/CodeGen/Pipelines/Bufferization.h"
 
+#include "hexagon/CodeGen/IR/HmxContracts.h"
 #include "hexagon/CodeGen/Passes.h"
 #include "hexagon/CodeGen/Pipelines/TranslationPipeline.h"
 #include "hexagon/Transforms/Transforms.h"
 #include "iree/compiler/Codegen/Common/Passes.h"
+#include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Transforms/Passes.h"
@@ -29,6 +31,36 @@ mlir::LogicalResult memrefCopyFn(mlir::OpBuilder &builder, mlir::Location loc,
   return mlir::success();
 }
 
+// Allocates the buffers bufferization creates. A VTCM buffer of HMX tiles
+// (a packed grid or a read-out tile: f16 with the [16, 32, 2] tile suffix) is
+// addressed by HMX instructions, so it gets the HMX base alignment here, where
+// it is created. Everything else gets bufferization's default allocation.
+mlir::FailureOr<mlir::Value> allocationFn(mlir::OpBuilder &builder,
+                                          mlir::Location loc,
+                                          mlir::MemRefType type,
+                                          mlir::ValueRange dynamicSizes,
+                                          unsigned alignment) {
+  if (auto storage = type.getMemorySpace();
+      storage && mlir::isa<IREE::HAL::DescriptorTypeAttr>(storage)) {
+    // A HAL descriptor memory space is a runtime binding, not an allocation
+    // target: allocate in the default space, as IREE's default does.
+    type = mlir::MemRefType::get(type.getShape(), type.getElementType(),
+                                 type.getLayout());
+  }
+  // Like IREE's default, other buffers get no explicit alignment, which keeps
+  // the VTCM allocator's own minimum.
+  bool isHmxTileBuffer = type.getMemorySpaceAsInt() == 1 &&
+                         type.getElementType().isF16() &&
+                         IREE::Hexagon::hasStaticHmxTileSuffix(type);
+  mlir::IntegerAttr alignmentAttr =
+      isHmxTileBuffer ? builder.getI64IntegerAttr(std::max<int64_t>(
+                            alignment, IREE::Hexagon::kHmxAlignment))
+                      : mlir::IntegerAttr();
+  return mlir::memref::AllocOp::create(builder, loc, type, dynamicSizes,
+                                       alignmentAttr)
+      .getResult();
+}
+
 } // namespace
 
 void addHexagonBufferizePasses(mlir::OpPassManager &funcPassManager,
@@ -37,7 +69,7 @@ void addHexagonBufferizePasses(mlir::OpPassManager &funcPassManager,
   // return allocations from within tiled loops. Their lifetime is managed by
   // the ownership-based deallocation pass below.
   mlir::iree_compiler::addIREEComprehensiveBufferizePasses(
-      funcPassManager, /*allocationFn*/ {}, memrefCopyFn,
+      funcPassManager, allocationFn, memrefCopyFn,
       mlir::iree_compiler::LoopAllocationMode::CallerManagesLifetime);
   // Convert dynamic memref.alloc ops to static ones before
   // ConvertToHexagonmemPass, which only accepts fully static VTCM memrefs.
@@ -60,6 +92,9 @@ void addHexagonBufferizePasses(mlir::OpPassManager &funcPassManager,
         HexagonPipelineVTCMTransfersPassOptions{
             isHexagonDoubleBufferingOfOuterTileLoopsEnabled()}));
   }
+  // ConvertToHexagonmem drops the alignment of the VTCM allocations it
+  // converts; lower the ones with an explicit alignment first.
+  funcPassManager.addPass(createHexagonLowerAlignedVTCMAllocsPass());
   funcPassManager.addPass(::mlir::hexagon::createConvertToHexagonmemPass());
 }
 

@@ -41,9 +41,11 @@ inline constexpr int64_t kHmxTileGridRank = 5;
 
 /// Base-address alignment, in bytes, that every HMX instruction requires of the
 /// VTCM buffers it addresses: packed tile grids, accumulator read-out tiles,
-/// and the accumulator-read config block. `HexagonExpandHmxMatmulPass` creates
-/// the allocations that must satisfy this, and `HexagonVerifyHmxRuntimeABIPass`
-/// rejects the ones it cannot prove, so the two must agree on a single value.
+/// and the accumulator-read config block. Bufferization allocates the HMX tile
+/// buffers with it (the Hexagon allocation function in
+/// Pipelines/Bufferization.cpp), `HexagonExpandHmxMatmulPass` allocates the
+/// config with it, and `HexagonVerifyHmxRuntimeABIPass` rejects any buffer it
+/// cannot prove, so they must agree on a single value.
 inline constexpr int64_t kHmxAlignment = 2048;
 
 /// Innermost three strides, in elements, of a contiguous physical [16, 32, 2]
@@ -159,10 +161,8 @@ bool isKnownHmxKernelCall(const HmxUnpackKernelCall &call);
 //===----------------------------------------------------------------------===//
 // Buffer placement contract.
 //
-// Where a VTCM buffer's base address comes from. Two passes reason about this:
-// `HexagonExpandHmxMatmulPass` has to *produce* HMX
-// operands whose base address is `kHmxAlignment`-aligned, and
-// `HexagonVerifyHmxRuntimeABIPass` has to *prove* that they are before raw
+// Where a VTCM buffer's base address comes from. Allocations set it when they
+// are created; `HexagonVerifyHmxRuntimeABIPass` has to *prove* it before raw
 // pointers are handed to the runtime kernels.
 //
 // Unlike the shape contracts above, these are not usable from an operation
@@ -175,22 +175,16 @@ bool isKnownHmxKernelCall(const HmxUnpackKernelCall &call);
 /// `memref.assume_alignment` (which is an alignment source, not a transparent
 /// view), block arguments, and operations this model does not cover.
 ///
-/// A view's base address is derived from its source, so every caller must
-/// follow the same chain: proving alignment means walking to the allocation,
-/// and repairing alignment means replacing that allocation rather than the
-/// view.
+/// A view's base address is derived from its source, so proving alignment
+/// means walking this chain to the allocation.
 Value getHmxMemRefViewSource(Value value);
-
-/// Walks `getHmxMemRefViewSource` to the buffer that actually owns the storage
-/// behind `value`. Returns `value` itself when it is not a view.
-Value getHmxAllocationBase(Value value);
 
 /// Returns the alignment guaranteed by an allocation-like operation
 /// (`memref.alloc`, `memref.alloca`, `hexagonmem.alloc`, or an explicit
 /// `memref.assume_alignment`). Returns nullopt when `value` is not defined by
 /// such an operation at all; an allocation that declares no alignment yields 0.
-/// This looks only at the defining operation; use `getHmxAllocationBase` first
-/// to see through views.
+/// This looks only at the defining operation; `getHmxMemRefViewSource` sees
+/// through views.
 std::optional<int64_t> getDeclaredHmxAlignment(Value value);
 
 /// Size in bytes of an element type the HMX runtime ABI can address, or 0 for
@@ -199,7 +193,7 @@ std::optional<int64_t> getDeclaredHmxAlignment(Value value);
 unsigned getHmxElementSizeBytes(Type elementType);
 
 /// Proves that the base address of `value` is a multiple of
-/// `requiredAlignment`. Follows the same view chain as `getHmxAllocationBase`,
+/// `requiredAlignment`. Follows the `getHmxMemRefViewSource` view chain,
 /// additionally accounting for the byte offset that a `memref.subview` adds;
 /// dynamic offsets are proven through the integer-divisibility analysis carried
 /// by `solver`, and anything unproven fails closed.

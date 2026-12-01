@@ -28,39 +28,6 @@ static OpFoldResult multiplyByHmxTileSize(OpBuilder &builder, Location loc,
                                                d0 * kHmxLogicalTileSize, value);
 }
 
-/// Clips a logical HMX tile to the remaining extent of `tensor` at `offset`.
-/// Physical HMX tiles are always 32x32, but a logical unpack destination is not
-/// padded and its boundary slice must remain in bounds.
-static OpFoldResult getClippedHmxTileSize(OpBuilder &builder, Location loc,
-                                          Value tensor, unsigned dim,
-                                          OpFoldResult offset) {
-  auto type = cast<RankedTensorType>(tensor.getType());
-  int64_t staticSize = type.getDimSize(dim);
-  if (!ShapedType::isDynamic(staticSize) &&
-      staticSize % kHmxLogicalTileSize == 0) {
-    return builder.getIndexAttr(kHmxLogicalTileSize);
-  }
-
-  AffineExpr d0, d1;
-  bindDims(builder.getContext(), d0, d1);
-  AffineMap minMap = AffineMap::get(
-      2, 0,
-      {getAffineConstantExpr(kHmxLogicalTileSize, builder.getContext()),
-       d0 - d1},
-      builder.getContext());
-  return affine::makeComposedFoldedAffineMin(
-      builder, loc, minMap,
-      {tensor::getMixedSize(builder, loc, tensor, dim), offset});
-}
-
-static SmallVector<OpFoldResult>
-getClippedHmxTileSizes(OpBuilder &builder, Location loc, Value tensor,
-                       ArrayRef<OpFoldResult> offsets) {
-  assert(offsets.size() == 2 && "expected a rank-2 logical tile");
-  return {getClippedHmxTileSize(builder, loc, tensor, 0, offsets[0]),
-          getClippedHmxTileSize(builder, loc, tensor, 1, offsets[1])};
-}
-
 /// Conservatively proves that an offset is aligned to a logical HMX tile.
 /// TilingInterface hooks have no pipeline DataFlowSolver to query, so this
 /// recognizes the small set of expressions emitted by the tiling pipeline.
@@ -308,13 +275,19 @@ bool takesWholeTiles(RankedTensorType type, int64_t outerRank,
 /// When the grid has exactly ceil(extent / 32) tiles over a static extent, no
 /// tile starts past the extent, so only the size of the last tile is clipped
 /// (and nothing is when the extent is a multiple of 32).
+///
+/// Otherwise the grid is an upper bound (a dynamic extent, as in the last,
+/// partial VTCM tile), and tiles past the extent cover nothing: their size is
+/// 0 and their start is clamped to the last multiple of 32 within the extent,
+/// so the slice stays in bounds and its start stays a provable multiple of 32
+/// (the HMX kernels need the destination row start aligned).
 std::pair<OpFoldResult, OpFoldResult>
 getClippedLogicalRange(OpBuilder &builder, Location loc, Value matrix,
                        unsigned dim, int64_t gridTiles, OpFoldResult tileOffset,
                        OpFoldResult tileSize) {
   MLIRContext *context = builder.getContext();
-  AffineExpr d0, d1;
-  bindDims(context, d0, d1);
+  AffineExpr d0, d1, d2;
+  bindDims(context, d0, d1, d2);
   OpFoldResult start = multiplyByHmxTileSize(builder, loc, tileOffset);
   OpFoldResult size = multiplyByHmxTileSize(builder, loc, tileSize);
   int64_t extent = cast<RankedTensorType>(matrix.getType()).getDimSize(dim);
@@ -324,16 +297,28 @@ getClippedLogicalRange(OpBuilder &builder, Location loc, Value matrix,
     return {start, size};
   }
   OpFoldResult mixedExtent = tensor::getMixedSize(builder, loc, matrix, dim);
-  if (!exactGrid) {
-    start = affine::makeComposedFoldedAffineMin(
-        builder, loc, AffineMap::get(2, 0, {d0, d1}, context),
-        {start, mixedExtent});
+  if (exactGrid) {
+    return {start,
+            affine::makeComposedFoldedAffineMin(
+                builder, loc, AffineMap::get(3, 0, {d0, d1 - d2}, context),
+                {size, mixedExtent, start})};
   }
-  size = affine::makeComposedFoldedAffineMin(
+  // The size is a min whose results include the tile size, so value bounds
+  // still see the 32-row bound the HMX ops require.
+  OpFoldResult remaining = affine::makeComposedFoldedAffineMax(
       builder, loc,
-      AffineMap::get(3, 0, {d0, d1 - getAffineDimExpr(2, context)}, context),
-      {size, mixedExtent, start});
-  return {start, size};
+      AffineMap::get(2, 0, {builder.getAffineConstantExpr(0), d0 - d1},
+                     context),
+      {mixedExtent, start});
+  OpFoldResult clampedStart = affine::makeComposedFoldedAffineMin(
+      builder, loc,
+      AffineMap::get(
+          2, 0, {d0, d1.floorDiv(kHmxLogicalTileSize) * kHmxLogicalTileSize},
+          context),
+      {start, mixedExtent});
+  size = affine::makeComposedFoldedAffineMin(
+      builder, loc, AffineMap::get(2, 0, {d0, d1}, context), {size, remaining});
+  return {clampedStart, size};
 }
 
 } // namespace
@@ -618,15 +603,9 @@ void getUnpackDestRange(OpBuilder &builder, Location loc, Value dest,
                         SmallVector<OpFoldResult> &destSizes) {
   destOffsets.assign(offsets.begin(), offsets.begin() + batchRank);
   destSizes.assign(sizes.begin(), sizes.begin() + batchRank);
-  if (isSingleUnbatchedTile(batchRank, sizes)) {
-    // One output tile: clipped to at most 32x32.
-    SmallVector<OpFoldResult> logical = {
-        multiplyByHmxTileSize(builder, loc, offsets[0]),
-        multiplyByHmxTileSize(builder, loc, offsets[1])};
-    destOffsets = logical;
-    destSizes = getClippedHmxTileSizes(builder, loc, dest, logical);
-    return;
-  }
+  // A grid may have more tiles than a dynamic destination needs (it is sized
+  // by an upper bound), so tiles past the destination's end take an empty,
+  // in-bounds slice.
   auto rows = getClippedLogicalRange(builder, loc, dest, batchRank, mTiles,
                                      offsets[batchRank], sizes[batchRank]);
   auto cols =

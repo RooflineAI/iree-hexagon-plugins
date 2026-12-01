@@ -46,7 +46,10 @@ struct HexagonTestHmxTileAndFusePass final
     RewritePatternSet cleanup(context);
     tensor::ExtractSliceOp::getCanonicalizationPatterns(cleanup, context);
     tensor::populateMergeConsecutiveInsertExtractSlicePatterns(cleanup);
-    IREE::Hexagon::populateFoldVTCMEmptySlicePatterns(cleanup);
+    IREE::Hexagon::TensorHmxPackOp::getCanonicalizationPatterns(cleanup,
+                                                                context);
+    IREE::Hexagon::TensorHmxMatmulOp::getCanonicalizationPatterns(cleanup,
+                                                                  context);
     FrozenRewritePatternSet frozenCleanup(std::move(cleanup));
 
     IRRewriter rewriter(context);
@@ -70,8 +73,7 @@ struct HexagonTestHmxTileAndFusePass final
         rewriter.replaceAllUsesWith(original, replacement);
       }
     }
-    // Fold the slices of empty VTCM values that the tiling left outside the
-    // loops too.
+    // Apply the same cleanup to what the tiling left outside the loops.
     if (failed(applyPatternsGreedily(funcOp, frozenCleanup))) {
       return signalPassFailure();
     }

@@ -14,6 +14,31 @@
 // RUN:   --mlir-print-ir-after=iree-codegen-generic-vectorization \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 
+// RUN: iree-opt \
+// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(builtin.module(func.func(iree-hexagon-lower-executable-target)))))' \
+// RUN:   --mlir-print-ir-after=iree-hexagon-lower-aligned-vtcm-allocs \
+// RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=BUFFERS
+
+// The same dispatch's HMX buffers after bufferization. The packed operands are
+// allocated once per VTCM tile, 2048-aligned, outside the output-tile loop.
+// The matmul result is one 2 KB tile that the unpack reads out; there is no
+// full-size grid for it and no copy into or out of it.
+// BUFFERS-LABEL: IR Dump After HexagonLowerAlignedVTCMAllocsPass
+// BUFFERS:       %[[LHS:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<1x8x16x32x2xf16, 1>
+// BUFFERS:       iree_hexagon.hmx.pack {{.*}} outs(%[[LHS]] :
+// BUFFERS:       %[[RHS:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<8x64x16x32x2xf16, 1>
+// BUFFERS:       iree_hexagon.hmx.pack {{.*}} outs(%[[RHS]] :
+// BUFFERS:       %[[TILE:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<1x1x16x32x2xf16, 1>
+// BUFFERS-NOT:   hexagonmem.alloc
+// BUFFERS:       scf.for
+// BUFFERS-NOT:   iree_hexagon.hmx.pack
+// BUFFERS:         iree_hexagon.hmx.matmul {{.*}} outs(%[[TILE]] :
+// BUFFERS-NOT:     memref.copy
+// BUFFERS:         %[[READ:.+]] = memref.subview %[[TILE]]
+// BUFFERS-NOT:     memref.copy
+// BUFFERS:         iree_hexagon.hmx.unpack ins(%[[READ]] :
+
 // CHECK-LABEL: IR Dump After HexagonVTCMTilingPass
 // CHECK: func.func @hmx_m1_epilogue_dispatch
 // CHECK: linalg.generic

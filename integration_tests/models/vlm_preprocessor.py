@@ -79,7 +79,7 @@ class Qwen3VLProcessor:
     IMAGE_PAD = "<|image_pad|>"
 
     def __init__(
-        self, side: int, model_id: str, revision: str, fit: Fit = "stretch"
+        self, side: int, model_id: str, revision: str, fit: Fit = "pad"
     ) -> None:
         # The PIL backend: the default one needs torchvision.
         from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import (

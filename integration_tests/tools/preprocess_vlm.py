@@ -48,7 +48,7 @@ class VlmInputs:
 
 
 def preprocess(
-    spec: ModelSpec, image: Path, prompt: str, fit: Fit, output_dir: Path
+    spec: ModelSpec, image: Path, prompt: str, fit: Fit | None, output_dir: Path
 ) -> VlmInputs:
     """Write image.npy and prompt.txt for `spec`'s VLM to `output_dir`.
     Parameters are documented below in argparse
@@ -61,7 +61,11 @@ def preprocess(
         )
     if not image.exists():
         raise FileNotFoundError(f"{spec.name}: no such image {image}")
-    processor = module.get_vlm_preprocessor(fit)
+    processor = (
+        module.get_vlm_preprocessor()
+        if fit is None
+        else module.get_vlm_preprocessor(fit)
+    )
     with Image.open(image) as opened:
         expanded, pixels = processor.process(opened, processor.chat_prompt(prompt))
 
@@ -92,9 +96,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--fit",
         choices=FITS,
-        default="stretch",
         help="how a non-square image becomes the encoder's square size: "
-        "stretch it, or keep its aspect ratio and pad (default: %(default)s)",
+        "stretch it, or keep its aspect ratio and pad (default: the model's, "
+        "pad for Qwen3-VL)",
     )
     parser.add_argument("-o", "--output_dir", required=True, type=Path)
     args = parser.parse_args(argv)

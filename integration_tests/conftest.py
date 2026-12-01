@@ -137,10 +137,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption(
         "--prefetch-depth",
         type=int,
-        default=2,
+        default=4,
         help=(
             "how many compiles the host imports and compiles ahead of the test "
-            "on the device (default: 2). Each holds a model's MLIR, module and "
+            "on the device (default: 4). Each holds a model's MLIR, module and "
             "weights on disk."
         ),
     )

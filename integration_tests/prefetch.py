@@ -171,7 +171,7 @@ class Prefetcher:
         iree_encode_parameters: pathlib.Path,
         lld: pathlib.Path | None,
         tmp_path_factory: pytest.TempPathFactory,
-        depth: int = 2,
+        depth: int,
         keep_outputs: bool = False,
     ) -> None:
         self._iree_compile = iree_compile

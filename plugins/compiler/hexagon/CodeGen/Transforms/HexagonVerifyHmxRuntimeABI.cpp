@@ -27,18 +27,13 @@ namespace mlir::iree_compiler::hexagon::codegen {
 
 namespace {
 
-// TODO: Think about a better way to setup these constants other than hardcoded
-// values.
-// The kernels dereference f16 rows as 64-byte half vectors and f32 rows as
-// 128-byte HVX vectors. Packed and config buffers go through HMX instructions,
-// whose base-address requirement is `IREE::Hexagon::kHmxAlignment`.
-constexpr int64_t kHalfVectorAlignment = 64;
-constexpr int64_t kHvxAlignment = 128;
-
 // These checks verify the ABI between bufferized HMX IR and the DSP runtime
 // kernels. They are required for correctness, not merely optimization hints:
-// the kernels use VTCM-only HMX/HVX instructions, issue aligned vector loads,
-// and interpret packed buffers using fixed tile shapes and implicit strides.
+// the kernels use VTCM-only HMX/HVX instructions, address packed buffers with
+// fixed tile shapes and implicit strides, and HMX instructions need packed and
+// config buffers `IREE::Hexagon::kHmxAlignment`-aligned. Row-major buffers
+// (pack sources, unpack destinations) need only their element's alignment: the
+// batch kernels read and write rows at any address.
 // They run before the conversion to LLVM, which passes the buffers to the
 // kernels as bare pointers: there, the element type, memory space, layout, and
 // alignment information would no longer be available.
@@ -50,21 +45,6 @@ bool hasUnitInnerStride(MemRefType type) {
   int64_t offset;
   return succeeded(type.getStridesAndOffset(strides, offset)) &&
          !strides.empty() && strides.back() == 1;
-}
-
-// The operation verifiers already establish that every buffer this is applied
-// to is rank-2, so only the stride relationship is checked here.
-bool hasRowMajorLayout(MemRefType type) {
-  SmallVector<int64_t> strides;
-  int64_t offset;
-  if (failed(type.getStridesAndOffset(strides, offset)) ||
-      strides.back() != 1) {
-    return false;
-  }
-  int64_t rowStride = strides.front();
-  int64_t columns = type.getDimSize(1);
-  return ShapedType::isDynamic(rowStride) || ShapedType::isDynamic(columns) ||
-         rowStride >= columns;
 }
 
 // A rank-5 tile grid with an identity layout satisfies this by construction, so
@@ -142,26 +122,6 @@ FailureOr<int64_t> getDimensionUpperBound(Value value, int64_t dim) {
   return upperBound;
 }
 
-LogicalResult verifyDynamicDimensionFits(Operation *op, Value value,
-                                         int64_t dim, int64_t maximum,
-                                         StringRef role) {
-  auto type = cast<ShapedType>(value.getType());
-  if (!type.isDynamicDim(dim)) {
-    return success();
-  }
-  FailureOr<int64_t> upperBound = getDimensionUpperBound(value, dim);
-  if (failed(upperBound)) {
-    return op->emitOpError() << "could not prove an upper bound for " << role
-                             << " dimension " << dim;
-  }
-  if (*upperBound > maximum) {
-    return op->emitOpError()
-           << role << " dimension " << dim << " has upper bound " << *upperBound
-           << ", exceeding the supported maximum " << maximum;
-  }
-  return success();
-}
-
 // Checks the kernel call that lowers `op` against the kernel's contract
 // (HmxKernelContracts.h). Dynamic matrix extents are replaced by their proven
 // upper bounds; anything else the call needs and the types do not give fails.
@@ -205,142 +165,52 @@ LogicalResult verifyUnpackKernelContract(IREE::Hexagon::HmxUnpackOp op) {
                               &IREE::Hexagon::checkHmxUnpackKernelCall);
 }
 
-// Whether the op is lowered to the single-matrix kernels, whose rows must be
-// vector aligned; the batch kernels take rows at any address.
-bool usesSingleMatrixKernel(IREE::Hexagon::HmxPackOp op) {
-  return cast<MemRefType>(op.getSource().getType()).getRank() == 2 &&
-         op.getGridOrder() == IREE::Hexagon::HmxGridOrder::RowMajor;
-}
-
-bool usesSingleMatrixKernel(IREE::Hexagon::HmxUnpackOp op) {
-  return cast<MemRefType>(op.getDest().getType()).getRank() == 2 &&
-         op.getMode() == IREE::Hexagon::HmxReadoutMode::Accumulate;
-}
-
-LogicalResult verifyDynamicGridCoverage(Operation *op, Value grid, Value matrix,
-                                        bool transpose, StringRef role) {
-  auto gridType = cast<MemRefType>(grid.getType());
-  // The op verifier guarantees positive static physical grid dimensions.
-  int64_t rowCapacity =
-      IREE::Hexagon::getHmxElementCapacity(gridType.getDimSize(0));
-  int64_t columnCapacity =
-      IREE::Hexagon::getHmxElementCapacity(gridType.getDimSize(1));
-  if (failed(verifyDynamicDimensionFits(op, matrix, transpose ? 1 : 0,
-                                        rowCapacity, role)) ||
-      failed(verifyDynamicDimensionFits(op, matrix, transpose ? 0 : 1,
-                                        columnCapacity, role))) {
-    return failure();
-  }
-  return success();
-}
-
+// The pack kernel reads source rows at any element address (f16), and writes
+// a 2048-aligned, contiguous tile grid; the rest is its argument contract,
+// which also requires the grid to cover the source's proven extents.
 LogicalResult verifyPackRuntimePreconditions(IREE::Hexagon::HmxPackOp op,
                                              DataFlowSolver &solver) {
-  if (!usesSingleMatrixKernel(op)) {
-    // The batch kernel needs a VTCM source at any address and an aligned,
-    // contiguous grid; the rest is its argument contract.
-    if (failed(verifyRuntimeBufferPlacementAndAlignment(
-            op, op.getSource(), "source", /*requiredAlignment=*/2, solver)) ||
-        failed(verifyRuntimeBufferPlacementAndAlignment(
-            op, op.getDest(), "destination", IREE::Hexagon::kHmxAlignment,
-            solver))) {
-      return failure();
-    }
-    if (!cast<MemRefType>(op.getDest().getType()).getLayout().isIdentity()) {
-      return op.emitOpError(
-                 "destination must be a contiguous [..., 16, 32, 2] tile grid"),
-             failure();
-    }
-    return verifyPackKernelContract(op);
-  }
   if (failed(verifyRuntimeBufferPlacementAndAlignment(
-          op, op.getSource(), "source", kHalfVectorAlignment, solver)) ||
+          op, op.getSource(), "source", /*requiredAlignment=*/2, solver)) ||
       failed(verifyRuntimeBufferPlacementAndAlignment(
           op, op.getDest(), "destination", IREE::Hexagon::kHmxAlignment,
           solver))) {
     return failure();
   }
-  auto sourceType = cast<MemRefType>(op.getSource().getType());
-  auto destType = cast<MemRefType>(op.getDest().getType());
-  if (!hasRowMajorLayout(sourceType)) {
-    return op.emitOpError(
-               "source must have a non-overlapping row-major layout"),
-           failure();
-  }
-  if (!destType.getLayout().isIdentity()) {
+  if (!cast<MemRefType>(op.getDest().getType()).getLayout().isIdentity()) {
     return op.emitOpError(
                "destination must be a contiguous [..., 16, 32, 2] tile grid"),
            failure();
   }
-  if (failed(verifyDynamicGridCoverage(op, op.getDest(), op.getSource(),
-                                       op.getDim() == 1, "source"))) {
-    return failure();
-  }
   return verifyPackKernelContract(op);
 }
 
+// The unpack kernels read a 2048-aligned, contiguous read-out grid (or one
+// tile of it), and write destination rows at any element address; the rest is
+// their argument contract, which also requires the grid to cover the
+// destination's proven extents.
 LogicalResult verifyUnpackRuntimePreconditions(IREE::Hexagon::HmxUnpackOp op,
                                                DataFlowSolver &solver) {
   auto sourceType = cast<MemRefType>(op.getSource().getType());
   auto destType = cast<MemRefType>(op.getDest().getType());
-  if (!usesSingleMatrixKernel(op)) {
-    // The batch kernels need a VTCM destination at any element address and an
-    // aligned, contiguous grid; the rest is their argument contract.
-    int64_t elementBytes =
-        IREE::Hexagon::getHmxElementSizeBytes(destType.getElementType());
-    if (failed(verifyRuntimeBufferPlacementAndAlignment(
-            op, op.getSource(), "source", IREE::Hexagon::kHmxAlignment,
-            solver)) ||
-        failed(verifyRuntimeBufferPlacementAndAlignment(
-            op, op.getDest(), "destination", elementBytes, solver))) {
-      return failure();
-    }
-    bool sourceIsTile = sourceType.getRank() == IREE::Hexagon::kHmxTileRank;
-    if (sourceIsTile ? !hasContiguousTileSuffixLayout(sourceType)
-                     : !sourceType.getLayout().isIdentity()) {
-      return op.emitOpError(
-                 "source must use a contiguous [..., 16, 32, 2] tile layout"),
-             failure();
-    }
-    return verifyUnpackKernelContract(op);
-  }
-  int64_t destAlignment =
-      destType.getElementType().isF16() ? kHalfVectorAlignment : kHvxAlignment;
+  int64_t elementBytes =
+      IREE::Hexagon::getHmxElementSizeBytes(destType.getElementType());
   if (failed(verifyRuntimeBufferPlacementAndAlignment(
           op, op.getSource(), "source", IREE::Hexagon::kHmxAlignment,
           solver)) ||
       failed(verifyRuntimeBufferPlacementAndAlignment(
-          op, op.getDest(), "destination", destAlignment, solver))) {
+          op, op.getDest(), "destination", elementBytes, solver))) {
     return failure();
   }
   // A grid must be fully contiguous, which for the verified [..., 16, 32, 2]
   // shape already implies the per-tile strides. A rank-3 tile is a subview of
   // one, so only its innermost strides can be required.
-  bool sourceIsGrid = IREE::Hexagon::isHmxTileGrid(sourceType);
-  if (sourceIsGrid ? !sourceType.getLayout().isIdentity()
-                   : !hasContiguousTileSuffixLayout(sourceType)) {
+  bool sourceIsTile = sourceType.getRank() == IREE::Hexagon::kHmxTileRank;
+  if (sourceIsTile ? !hasContiguousTileSuffixLayout(sourceType)
+                   : !sourceType.getLayout().isIdentity()) {
     return op.emitOpError(
                "source must use a contiguous [..., 16, 32, 2] tile layout"),
            failure();
-  }
-  if (!hasRowMajorLayout(destType)) {
-    return op.emitOpError(
-               "destination must have a non-overlapping row-major layout"),
-           failure();
-  }
-  if (sourceIsGrid) {
-    if (failed(verifyDynamicGridCoverage(op, op.getSource(), op.getDest(),
-                                         false, "source"))) {
-      return failure();
-    }
-    return verifyUnpackKernelContract(op);
-  }
-  for (unsigned dim : {0u, 1u}) {
-    if (failed(verifyDynamicDimensionFits(op, op.getDest(), dim,
-                                          IREE::Hexagon::kHmxLogicalTileSize,
-                                          "rank-3 unpack destination"))) {
-      return failure();
-    }
   }
   return verifyUnpackKernelContract(op);
 }

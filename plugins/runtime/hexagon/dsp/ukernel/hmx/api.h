@@ -64,29 +64,6 @@ void iree_hexagon_hmx_unpack_f16_to_f16_batch(
     uint32_t dest_stride, uint32_t actual_rows, uint32_t actual_cols,
     uint32_t row_tiles, uint32_t col_tiles, uint32_t mode);
 
-// Single-matrix entry points the compiler calls today. Each is the batch
-// kernel above with one batch: pack_f16 without flags, pack_transposed_f16
-// with IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED (rows = interleave, cols =
-// other), and the unpacks in accumulate mode.
-void iree_hexagon_hmx_pack_f16(_Float16 *dest, const _Float16 *source,
-                               uint32_t source_stride, uint32_t actual_rows,
-                               uint32_t actual_cols, uint32_t row_tiles,
-                               uint32_t col_tiles);
-void iree_hexagon_hmx_pack_transposed_f16(
-    _Float16 *dest, const _Float16 *source, uint32_t source_stride,
-    uint32_t actual_interleave, uint32_t actual_other,
-    uint32_t interleave_tiles, uint32_t other_tiles);
-void iree_hexagon_hmx_unpack_acc_f16_to_f32(float *dest, const _Float16 *source,
-                                            uint32_t dest_stride,
-                                            uint32_t actual_rows,
-                                            uint32_t actual_cols,
-                                            uint32_t row_tiles,
-                                            uint32_t col_tiles);
-void iree_hexagon_hmx_unpack_acc_f16_to_f16(
-    _Float16 *dest, const _Float16 *source, uint32_t dest_stride,
-    uint32_t actual_rows, uint32_t actual_cols, uint32_t row_tiles,
-    uint32_t col_tiles);
-
 // Issues one 32x32x32 f16 HMX multiply-accumulate. No intentionally large stack
 // allocation is used; compiler-generated spills are not included.
 void iree_hexagon_hmx_mma_f16(const _Float16 *activation,

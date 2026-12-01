@@ -10,22 +10,25 @@
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-verify-hmx-runtime-abi,iree-hexagon-convert-to-llvm{target-data-layout=e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048},canonicalize,cse)' \
 // RUN:   %s | FileCheck %s
 
-// The pack/unpack calls take (dest, src, stride, actual_rows, actual_cols,
-// row_tiles, col_tiles): tile counts from the padded grid, actual dims from the
-// (possibly ragged) staged buffer.
+// The pack and unpack calls go to the batch kernels and take (dest, src,
+// batch_count, dest_batch_stride, src_batch_stride, stride, actual_rows,
+// actual_cols, row_tiles, col_tiles, flags | mode): tile counts from the padded
+// grid, actual dims from the (possibly ragged) row-major buffer. An unbatched
+// op is one batch with zero batch strides.
 // The operands in this focused unit test are function arguments and therefore
 // have no allocation provenance. These assumptions model the alignment
 // guarantees that allocations carry in the full lowering pipeline.
 // CHECK-LABEL: llvm.func internal @lower_layout_ops(
 // CHECK-SAME:    %{{[^:]+}}: !llvm.ptr, %[[SRC_BASE:[^:]+]]: !llvm.ptr, %[[SRC_OFFSET:[^:]+]]: i32,
 // CHECK-DAG:     %[[C16:.+]] = llvm.mlir.constant(16 : i32) : i32
+// CHECK-DAG:     %[[C0:.+]] = llvm.mlir.constant(0 : i32) : i32
 // CHECK-DAG:     %[[C1:.+]] = llvm.mlir.constant(1 : i32) : i32
 // CHECK-DAG:     %[[C32:.+]] = llvm.mlir.constant(32 : i32) : i32
 // CHECK-DAG:     %[[C512:.+]] = llvm.mlir.constant(512 : i32) : i32
 // CHECK:         %[[SRC:.+]] = llvm.getelementptr %[[SRC_BASE]][%[[SRC_OFFSET]]] : (!llvm.ptr, i32) -> !llvm.ptr, f16
 // CHECK:         %[[DST:.+]] = llvm.getelementptr %{{.+}}[%{{.+}}] : (!llvm.ptr, i32) -> !llvm.ptr, f32
-// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16(%{{.+}}, %[[SRC]], %[[C512]], %[[C32]], %[[C512]], %[[C1]], %[[C16]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32) -> ()
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_acc_f16_to_f32(%[[DST]], %{{.+}}, %[[C512]], %[[C32]], %[[C32]], %[[C1]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16_batch(%{{.+}}, %[[SRC]], %[[C1]], %[[C0]], %[[C0]], %[[C512]], %[[C32]], %[[C512]], %[[C1]], %[[C16]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32_batch(%[[DST]], %{{.+}}, %[[C1]], %[[C0]], %[[C0]], %[[C512]], %[[C32]], %[[C32]], %[[C1]], %[[C1]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 // CHECK-NOT:     llvm.ptrtoint
 func.func private @lower_layout_ops(
     %src: memref<32x512xf16, strided<[512, 1], offset: ?>, 1>,
@@ -48,7 +51,7 @@ func.func private @lower_layout_ops(
 // This mirrors the normal pipeline: alignment comes from the allocations and
 // the dynamically selected 32x32 tile, without memref.assume_alignment.
 // CHECK-LABEL: llvm.func @lower_aligned_tiled_unpack(
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_acc_f16_to_f32(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32_batch(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 #pipeline_layout = #hal.pipeline.layout<constants = 2, bindings = []>
 func.func @lower_aligned_tiled_unpack() {
   %row_tile = hal.interface.constant.load layout(#pipeline_layout) ordinal(0) : index
@@ -76,7 +79,7 @@ func.func @lower_aligned_tiled_unpack() {
 // CHECK:         %[[REQUESTED:.+]] = llvm.load %{{.+}} : !llvm.ptr -> i32
 // CHECK:         %[[ROWS:.+]] = llvm.intr.smin(%[[REQUESTED]], %{{.+}}) : (i32, i32) -> i32
 // CHECK-NOT:     llvm.trunc
-// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16(%{{.+}}, %{{.+}}, %{{.+}}, %[[ROWS]], %{{.+}}, %{{.+}}, %{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16_batch(%{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %[[ROWS]], %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 #pipeline_layout = #hal.pipeline.layout<constants = 2, bindings = []>
 func.func @lower_bounded_dynamic_pack() {
   %requested_rows = hal.interface.constant.load layout(#pipeline_layout) ordinal(0) : index
@@ -97,7 +100,7 @@ func.func @lower_bounded_dynamic_pack() {
 // A dynamic boundary tile remains legal for rank-3 unpack when its extent is
 // provably no larger than the one 32x32 physical tile.
 // CHECK-LABEL: llvm.func @lower_bounded_dynamic_rank3_unpack(
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_acc_f16_to_f32(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32_batch(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 #pipeline_layout = #hal.pipeline.layout<constants = 2, bindings = []>
 func.func @lower_bounded_dynamic_rank3_unpack() {
   %requested_cols = hal.interface.constant.load layout(#pipeline_layout) ordinal(0) : index
@@ -115,17 +118,17 @@ func.func @lower_bounded_dynamic_rank3_unpack() {
 
 // -----
 
-// A transpose-b operand pack (`dim = 1`, source stored N x K) lowers to the
-// transposed runtime packer, which fuses the 32x32 transpose into the pack. The
-// call takes (dest, src, stride, actual_interleave=K=src dim1, actual_other=N=src
-// dim0, interleave_tiles=k=dest dim0, other_tiles=n=dest dim1).
+// A transpose-b operand pack (`dim = 1`, source stored N x K) sets the
+// transposed-source flag (1): the kernel fuses the 32x32 transpose into the
+// pack. Rows are the interleaved axis, K = source dim 1, and columns N = source
+// dim 0; the tile counts are dest dims 0 and 1.
 // CHECK-LABEL: llvm.func internal @lower_transposed_pack(
+// CHECK-DAG:     %[[C0:.+]] = llvm.mlir.constant(0 : i32) : i32
 // CHECK-DAG:     %[[C1:.+]] = llvm.mlir.constant(1 : i32) : i32
 // CHECK-DAG:     %[[C16:.+]] = llvm.mlir.constant(16 : i32) : i32
 // CHECK-DAG:     %[[C32:.+]] = llvm.mlir.constant(32 : i32) : i32
 // CHECK-DAG:     %[[C512:.+]] = llvm.mlir.constant(512 : i32) : i32
-// CHECK:         llvm.call @iree_hexagon_hmx_pack_transposed_f16(%{{.+}}, %{{.+}}, %[[C512]], %[[C512]], %[[C32]], %[[C16]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32) -> ()
-// CHECK-NOT:     llvm.call @iree_hexagon_hmx_pack_f16(
+// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16_batch(%{{.+}}, %{{.+}}, %[[C1]], %[[C0]], %[[C0]], %[[C512]], %[[C512]], %[[C32]], %[[C16]], %[[C1]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 func.func private @lower_transposed_pack(
     %src: memref<32x512xf16, strided<[512, 1], offset: ?>, 1>,
     %packed: memref<16x1x16x32x2xf16, 1>) {
@@ -142,7 +145,7 @@ func.func private @lower_transposed_pack(
 // tile is f16, so the lowering selects the non-widening runtime unpack
 // (de-interleave only) instead of the f16->f32 (widen + add) variant.
 // CHECK-LABEL: llvm.func internal @lower_unpack_f16_dest(
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_acc_f16_to_f16(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f16_batch(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 func.func private @lower_unpack_f16_dest(
     %acc: memref<1x1x16x32x2xf16, 1>,
     %dst: memref<32x32xf16, strided<[512, 1], offset: ?>, 1>) {
@@ -164,7 +167,9 @@ func.func private @lower_unpack_f16_dest(
 // CHECK-DAG:     %[[C128:.+]] = llvm.mlir.constant(128 : i32) : i32
 // CHECK-DAG:     %[[C3:.+]] = llvm.mlir.constant(3 : i32) : i32
 // CHECK-DAG:     %[[C2:.+]] = llvm.mlir.constant(2 : i32) : i32
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_acc_f16_to_f32(%{{.+}}, %{{.+}}, %[[C128]], %[[C64]], %[[C96]], %[[C2]], %[[C3]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32) -> ()
+// CHECK-DAG:     %[[C1:.+]] = llvm.mlir.constant(1 : i32) : i32
+// CHECK-DAG:     %[[C0:.+]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32_batch(%{{.+}}, %{{.+}}, %[[C1]], %[[C0]], %[[C0]], %[[C128]], %[[C64]], %[[C96]], %[[C2]], %[[C3]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 // CHECK-NOT:     llvm.br
 func.func private @lower_unpack_grid(
     %acc: memref<2x3x16x32x2xf16, 1>,
@@ -174,6 +179,71 @@ func.func private @lower_unpack_grid(
   iree_hexagon.hmx.unpack ins(%acc_aligned : memref<2x3x16x32x2xf16, 1>)
       outs(%dst_aligned : memref<64x96xf32, strided<[128, 1], offset: ?>, 1>)
       <mode = accumulate>
+  return
+}
+
+// -----
+
+// A batched pack of an N-major weight grid: three batches of a [K=40][N=33]
+// source at any f16 address (batch stride 1320 = 40 * 33 elements), packed
+// into column-major grids
+// (flags 2) whose batches are 2 * 2 tiles = 4096 elements apart.
+// CHECK-LABEL: llvm.func internal @lower_batched_column_major_pack(
+// CHECK-DAG:     %[[C2:.+]] = llvm.mlir.constant(2 : i32) : i32
+// CHECK-DAG:     %[[C3:.+]] = llvm.mlir.constant(3 : i32) : i32
+// CHECK-DAG:     %[[C33:.+]] = llvm.mlir.constant(33 : i32) : i32
+// CHECK-DAG:     %[[C40:.+]] = llvm.mlir.constant(40 : i32) : i32
+// CHECK-DAG:     %[[C1320:.+]] = llvm.mlir.constant(1320 : i32) : i32
+// CHECK-DAG:     %[[C4096:.+]] = llvm.mlir.constant(4096 : i32) : i32
+// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16_batch(%{{.+}}, %{{.+}}, %[[C3]], %[[C4096]], %[[C1320]], %[[C33]], %[[C40]], %[[C33]], %[[C2]], %[[C2]], %[[C2]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+func.func private @lower_batched_column_major_pack(
+    %src: memref<3x40x33xf16, strided<[1320, 33, 1], offset: ?>, 1>,
+    %packed: memref<3x2x2x16x32x2xf16, 1>) {
+  %src_aligned = memref.assume_alignment %src, 2 : memref<3x40x33xf16, strided<[1320, 33, 1], offset: ?>, 1>
+  %packed_aligned = memref.assume_alignment %packed, 2048 : memref<3x2x2x16x32x2xf16, 1>
+  iree_hexagon.hmx.pack ins(%src_aligned : memref<3x40x33xf16, strided<[1320, 33, 1], offset: ?>, 1>)
+      outs(%packed_aligned : memref<3x2x2x16x32x2xf16, 1>) <grid_order = column_major, dim = 0>
+  return
+}
+
+// -----
+
+// A batched unpack into a ragged f32 destination at any f32 address, in
+// overwrite mode (1): three batches, 33 x 33 each, with batch stride
+// 1089 = 33 * 33 and read-out grids 2 * 2 tiles = 4096 elements apart.
+// CHECK-LABEL: llvm.func internal @lower_batched_overwrite_unpack(
+// CHECK-DAG:     %[[C1:.+]] = llvm.mlir.constant(1 : i32) : i32
+// CHECK-DAG:     %[[C2:.+]] = llvm.mlir.constant(2 : i32) : i32
+// CHECK-DAG:     %[[C3:.+]] = llvm.mlir.constant(3 : i32) : i32
+// CHECK-DAG:     %[[C33:.+]] = llvm.mlir.constant(33 : i32) : i32
+// CHECK-DAG:     %[[C1089:.+]] = llvm.mlir.constant(1089 : i32) : i32
+// CHECK-DAG:     %[[C4096:.+]] = llvm.mlir.constant(4096 : i32) : i32
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32_batch(%{{.+}}, %{{.+}}, %[[C3]], %[[C1089]], %[[C4096]], %[[C33]], %[[C33]], %[[C33]], %[[C2]], %[[C2]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+func.func private @lower_batched_overwrite_unpack(
+    %acc: memref<3x2x2x16x32x2xf16, 1>,
+    %dst: memref<3x33x33xf32, strided<[1089, 33, 1], offset: ?>, 1>) {
+  %acc_aligned = memref.assume_alignment %acc, 2048 : memref<3x2x2x16x32x2xf16, 1>
+  %dst_aligned = memref.assume_alignment %dst, 4 : memref<3x33x33xf32, strided<[1089, 33, 1], offset: ?>, 1>
+  iree_hexagon.hmx.unpack ins(%acc_aligned : memref<3x2x2x16x32x2xf16, 1>)
+      outs(%dst_aligned : memref<3x33x33xf32, strided<[1089, 33, 1], offset: ?>, 1>)
+      <mode = overwrite>
+  return
+}
+
+// -----
+
+// Narrow is overwrite (1) into an f16 destination.
+// CHECK-LABEL: llvm.func internal @lower_narrow_unpack(
+// CHECK-DAG:     %[[C1:.+]] = llvm.mlir.constant(1 : i32) : i32
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f16_batch(%{{.+}}, %{{.+}}, %[[C1]], %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %[[C1]], %[[C1]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+func.func private @lower_narrow_unpack(
+    %acc: memref<16x32x2xf16, 1>,
+    %dst: memref<32x32xf16, strided<[40, 1], offset: ?>, 1>) {
+  %acc_aligned = memref.assume_alignment %acc, 2048 : memref<16x32x2xf16, 1>
+  %dst_aligned = memref.assume_alignment %dst, 2 : memref<32x32xf16, strided<[40, 1], offset: ?>, 1>
+  iree_hexagon.hmx.unpack ins(%acc_aligned : memref<16x32x2xf16, 1>)
+      outs(%dst_aligned : memref<32x32xf16, strided<[40, 1], offset: ?>, 1>)
+      <mode = narrow>
   return
 }
 

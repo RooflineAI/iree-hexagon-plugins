@@ -164,11 +164,22 @@ SmallVector<int64_t> getHmxTileCandidates(int64_t extent, int64_t hmxTile) {
   return candidates;
 }
 
+/// Every divisor of `extent`: the batch tiles of an HMX matmul. The HMX ops
+/// take any number of whole batches per VTCM tile, and their kernels take the
+/// batches' slices at any element address. Only a partial last batch tile is
+/// excluded: the HMX conversion needs a static batch extent.
+SmallVector<int64_t> getDivisors(int64_t extent) {
+  SmallVector<int64_t> divisors;
+  for (int64_t tile = 1; tile <= extent; ++tile) {
+    if (extent % tile == 0)
+      divisors.push_back(tile);
+  }
+  return divisors;
+}
+
 /// Returns VTCM tile sizes for an HMX matmul root, or std::nullopt if `op` is
-/// not a contraction with one M, N and K dimension each and no batch
-/// dimension, or if a loop has no upper bound in `loopUpperBounds`. Batch
-/// matmuls keep hexagon-mlir's tiles: with a unit batch tile, HMX lowering
-/// vectorizes the accumulator fill at the whole M x N tile.
+/// not a contraction with one M, N and K dimension each and at most one batch
+/// dimension, or if a loop has no upper bound in `loopUpperBounds`.
 ///
 /// A dynamic loop is sized by its upper bound: M and N tiles are HMX-aligned
 /// divisors of their upper bounds (a dynamic extent leaves a partial last
@@ -191,7 +202,7 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
       linalg::inferContractionDims(op);
   if (failed(dimensions) || dimensions->m.size() != 1 ||
       dimensions->n.size() != 1 || dimensions->k.empty() ||
-      !dimensions->batch.empty())
+      dimensions->batch.size() > 1)
     return std::nullopt;
   SmallVector<int64_t> ranges(loopUpperBounds);
   if (llvm::any_of(ranges, ShapedType::isDynamic))
@@ -199,6 +210,9 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
 
   unsigned m = dimensions->m.front();
   unsigned n = dimensions->n.front();
+  std::optional<unsigned> batch;
+  if (!dimensions->batch.empty())
+    batch = dimensions->batch.front();
   SmallVector<int64_t> tiles(ranges);
 
   // The planning budget is halved for double buffering; this search counts
@@ -215,45 +229,55 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
   // to compare against other tiles in order:
   // in_budget, memory_traffic, num_tiles, N
   std::tuple<bool, int64_t, int64_t, int64_t> bestRank;
-  for (int64_t mTile : getHmxTileCandidates(ranges[m], context.target.hmxM)) {
-    for (int64_t nTile : getHmxTileCandidates(ranges[n], context.target.hmxN)) {
-      tiles[m] = mTile;
-      tiles[n] = nTile;
-      int64_t numTiles = 1;
-      // collect metrict to compare against other tiles
-      // num tiles
-      for (auto [range, tile] : llvm::zip_equal(ranges, tiles))
-        numTiles *= range / tile;
-      int64_t vtcmBytes = 0, trafficBytes = 0;
-      // memory footprint and traffic
-      for (auto [map, type] :
-           llvm::zip_equal(op.getIndexingMapsArray(), op->getOperandTypes())) {
-        int64_t bytes = *::mlir::hexagon::getElementSizeInBytes(type);
-        for (AffineExpr expression : map.getResults()) {
-          if (auto dim = dyn_cast<AffineDimExpr>(expression))
-            bytes *= tiles[dim.getPosition()];
+  // A dynamic batch extent is sized by its upper bound like M and N, but a
+  // partial batch tile cannot be padded, so it is tiled to 1.
+  SmallVector<int64_t> batchTiles{1};
+  if (batch && ShapedType::isStatic(op.getStaticLoopRanges()[*batch]))
+    batchTiles = getDivisors(ranges[*batch]);
+  for (int64_t batchTile : batchTiles) {
+    if (batch)
+      tiles[*batch] = batchTile;
+    for (int64_t mTile : getHmxTileCandidates(ranges[m], context.target.hmxM)) {
+      for (int64_t nTile :
+           getHmxTileCandidates(ranges[n], context.target.hmxN)) {
+        tiles[m] = mTile;
+        tiles[n] = nTile;
+        int64_t numTiles = 1;
+        // collect metrict to compare against other tiles
+        // num tiles
+        for (auto [range, tile] : llvm::zip_equal(ranges, tiles))
+          numTiles *= range / tile;
+        int64_t vtcmBytes = 0, trafficBytes = 0;
+        // memory footprint and traffic
+        for (auto [map, type] : llvm::zip_equal(op.getIndexingMapsArray(),
+                                                op->getOperandTypes())) {
+          int64_t bytes = *::mlir::hexagon::getElementSizeInBytes(type);
+          for (AffineExpr expression : map.getResults()) {
+            if (auto dim = dyn_cast<AffineDimExpr>(expression))
+              bytes *= tiles[dim.getPosition()];
+          }
+          // The operand's tile is the same in every iteration if every
+          // dimension it reads is untiled.
+          bool invariant =
+              llvm::all_of(map.getResults(), [&](AffineExpr expression) {
+                auto dim = dyn_cast<AffineDimExpr>(expression);
+                return !dim ||
+                       tiles[dim.getPosition()] == ranges[dim.getPosition()];
+              });
+          // count invariant tiles only once
+          vtcmBytes += (doubleBuffering && !invariant) ? 2 * bytes : bytes;
+          trafficBytes += invariant ? bytes : bytes * numTiles;
         }
-        // The operand's tile is the same in every iteration if every
-        // dimension it reads is untiled.
-        bool invariant =
-            llvm::all_of(map.getResults(), [&](AffineExpr expression) {
-              auto dim = dyn_cast<AffineDimExpr>(expression);
-              return !dim ||
-                     tiles[dim.getPosition()] == ranges[dim.getPosition()];
-            });
-        // count invariant tiles only once
-        vtcmBytes += (doubleBuffering && !invariant) ? 2 * bytes : bytes;
-        trafficBytes += invariant ? bytes : bytes * numTiles;
+        if (vtcmBytes > kMaxBudgetOverrun * budgetBytes)
+          continue; // too large
+        // Ties in traffic prefer fewer tiles, then the larger N.
+        auto rank = std::make_tuple(vtcmBytes > budgetBytes, trafficBytes,
+                                    numTiles, -nTile);
+        if (best && rank >= bestRank)
+          continue;
+        best = tiles;
+        bestRank = rank;
       }
-      if (vtcmBytes > kMaxBudgetOverrun * budgetBytes)
-        continue; // too large
-      // Ties in traffic prefer fewer tiles, then the larger N.
-      auto rank = std::make_tuple(vtcmBytes > budgetBytes, trafficBytes,
-                                  numTiles, -nTile);
-      if (best && rank >= bestRank)
-        continue;
-      best = tiles;
-      bestRank = rank;
     }
   }
   return best;

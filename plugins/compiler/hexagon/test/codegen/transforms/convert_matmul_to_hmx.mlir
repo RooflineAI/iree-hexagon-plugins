@@ -58,17 +58,20 @@ func.func @convert_f16_output(
 
 // -----
 
-// A unit batch is rank-reduced before conversion. This also covers provenance
-// through a rank-reducing extract_slice and a user-defined transpose-b map.
+// A batch matmul keeps its batch: every HMX op takes it as its leading
+// dimension. A user-defined transpose-b map gives the RHS pack `dim = 1`,
+// counted after the batch.
 
 // CHECK-LABEL: func.func @convert_unit_batch_transpose_b(
-// CHECK:       %[[LHS_2D:.+]] = tensor.extract_slice {{.*}} to tensor<32x64xf16>
-// CHECK:       %[[RHS_2D:.+]] = tensor.extract_slice {{.*}} to tensor<32x64xf16>
-// CHECK:       iree_hexagon.hmx.tensor_pack ins(%[[LHS_2D]] : tensor<32x64xf16>) {{.*}} <grid_order = row_major, dim = 0>
-// CHECK:       iree_hexagon.hmx.tensor_pack ins(%[[RHS_2D]] : tensor<32x64xf16>) {{.*}} <grid_order = row_major, dim = 1>
+// CHECK-SAME:    %[[LHS:[^:]+]]: tensor<1x32x64xf16>, %[[RHS:[^:]+]]: tensor<1x32x64xf16>
+// CHECK:       %[[LHS_VTCM:.+]] = iree_hexagon.stage_to_vtcm %[[LHS]]
+// CHECK:       %[[RHS_VTCM:.+]] = iree_hexagon.stage_to_vtcm %[[RHS]]
+// CHECK:       iree_hexagon.hmx.tensor_pack ins(%[[LHS_VTCM]] : tensor<1x32x64xf16>) {{.*}} <grid_order = row_major, dim = 0> -> tensor<1x1x2x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_pack ins(%[[RHS_VTCM]] : tensor<1x32x64xf16>) {{.*}} <grid_order = row_major, dim = 1> -> tensor<1x2x1x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_matmul {{.*}} -> tensor<1x1x1x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%{{.+}} : tensor<1x32x32xf32>)
 // CHECK-NOT:   linalg.batch_matmul
 // CHECK-NOT:   linalg.matmul
-// CHECK:       tensor.insert_slice {{.*}} into tensor<1x32x32xf32>
 func.func @convert_unit_batch_transpose_b(
     %lhs: tensor<1x32x64xf16>, %rhs: tensor<1x32x64xf16>)
     -> tensor<1x32x32xf32> {
@@ -365,16 +368,15 @@ func.func @do_not_convert_f64_output(
 
 // -----
 
-// Only the unit batch dimension may be rank-reduced. A unit M dimension must
-// survive, otherwise the contraction becomes a linalg.vecmat that is not
-// HMX-eligible and is left behind with a lowering config written for the
-// batch_matmul (gemma-4-E2B-it-assistant, main$async_dispatch_136).
+// A unit M dimension of a batch matmul survives conversion: it is padded to
+// one tile like in a plain matmul (gemma-4-E2B-it-assistant,
+// main$async_dispatch_136).
 
 // CHECK-LABEL: func.func @convert_unit_batch_unit_m(
-// CHECK:       iree_hexagon.hmx.tensor_pack {{.*}} -> tensor<1x2x16x32x2xf16>
-// CHECK:       iree_hexagon.hmx.tensor_pack {{.*}} -> tensor<2x3x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_pack {{.*}} -> tensor<1x1x2x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_pack {{.*}} -> tensor<1x2x3x16x32x2xf16>
 // CHECK:       iree_hexagon.hmx.tensor_matmul
-// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} tensor<1x96xf32>
+// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} tensor<1x1x96xf32>
 // CHECK-NOT:   linalg.vecmat
 // CHECK-NOT:   linalg.batch_matmul
 func.func @convert_unit_batch_unit_m(
@@ -435,4 +437,75 @@ func.func @convert_unit_n(
       ins(%lhs_vtcm, %rhs_vtcm : tensor<64x64xf16>, tensor<64x1xf16>)
       outs(%filled : tensor<64x1xf32>) -> tensor<64x1xf32>
   return %result : tensor<64x1xf32>
+}
+
+// -----
+
+// Several ragged batches share one VTCM tile (ROO-2548): one pack per operand
+// covers all three batches, and the unpack is tiled over [batch, M tiles,
+// N tiles].
+
+// CHECK-DAG:   #[[$BATCHED_CONFIG:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0], hmx = [1, 1, 1]>
+// CHECK-LABEL: func.func @convert_ragged_batches(
+// CHECK:       %[[A:.+]] = iree_hexagon.hmx.tensor_pack ins(%{{.+}} : tensor<3x33x40xf16>) outs(%{{.+}} : tensor<3x2x2x16x32x2xf16>) <grid_order = row_major, dim = 0>
+// CHECK:       %[[B:.+]] = iree_hexagon.hmx.tensor_pack ins(%{{.+}} : tensor<3x40x35xf16>) outs(%{{.+}} : tensor<3x2x2x16x32x2xf16>) <grid_order = row_major, dim = 0>
+// CHECK:       %[[C:.+]] = iree_hexagon.hmx.tensor_matmul ins(%[[A]], %[[B]] : {{.*}}) outs(%{{.+}} : tensor<3x2x2x16x32x2xf16>)
+// CHECK:       iree_hexagon.hmx.tensor_unpack ins(%[[C]] : tensor<3x2x2x16x32x2xf16>) outs(%{{.+}} : tensor<3x33x35xf32>) <mode = accumulate> {lowering_config = #[[$BATCHED_CONFIG]]}
+func.func @convert_ragged_batches(
+    %lhs: tensor<3x33x40xf16>, %rhs: tensor<3x40x35xf16>)
+    -> tensor<3x33x35xf32> {
+  %c0 = arith.constant 0.0 : f32
+  %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<3x33x40xf16>
+  %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<3x40x35xf16>
+  %init = iree_hexagon.vtcm_empty() : tensor<3x33x35xf32>
+  %filled = linalg.fill ins(%c0 : f32) outs(%init : tensor<3x33x35xf32>)
+      -> tensor<3x33x35xf32>
+  %result = linalg.batch_matmul
+      ins(%lhs_vtcm, %rhs_vtcm : tensor<3x33x40xf16>, tensor<3x40x35xf16>)
+      outs(%filled : tensor<3x33x35xf32>) -> tensor<3x33x35xf32>
+  return %result : tensor<3x33x35xf32>
+}
+
+// -----
+
+// A KV-cache decode attention matmul (Qwen3-0.6B, decode dispatch 27): K is the
+// dynamic cache length, which VTCM tiling sizes with a `tensor.dim` of the
+// loaded cache. Its bound (128) is only visible once that `tensor.dim` is
+// resolved to the binding's dynamic size.
+
+#pipeline_layout = #hal.pipeline.layout<constants = 1, bindings = [#hal.pipeline.binding<storage_buffer, ReadOnly>, #hal.pipeline.binding<storage_buffer, ReadOnly>]>
+// CHECK-LABEL: func.func @convert_batched_dynamic_k_through_load(
+// CHECK:       iree_hexagon.hmx.tensor_pack {{.*}} -> tensor<8x1x4x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_pack {{.*}} -> tensor<8x4x4x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_matmul {{.*}} -> tensor<8x1x4x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%{{.+}} : tensor<8x2x128xf32>)
+func.func @convert_batched_dynamic_k_through_load() -> tensor<8x2x128xf32> {
+  %c0 = arith.constant 0 : index
+  %c2 = arith.constant 2 : index
+  %zero = arith.constant 0.0 : f32
+  %raw = hal.interface.constant.load layout(#pipeline_layout) ordinal(0) : i32
+  %raw_k = arith.index_castui %raw : i32 to index
+  %k = util.assume.int %raw_k<umin = 1, umax = 128> : index
+  %lhs_buffer = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0) flags(ReadOnly)
+      : memref<8x2x?xf16, #hal.descriptor_type<storage_buffer>>{%k}
+  %rhs_buffer = hal.interface.binding.subspan layout(#pipeline_layout) binding(1) alignment(64) offset(%c0) flags(ReadOnly)
+      : memref<8x?x128xf16, #hal.descriptor_type<storage_buffer>>{%k}
+  %lhs = iree_codegen.load_from_buffer %lhs_buffer
+      : memref<8x2x?xf16, #hal.descriptor_type<storage_buffer>> -> tensor<8x2x?xf16>
+  %rhs = iree_codegen.load_from_buffer %rhs_buffer
+      : memref<8x?x128xf16, #hal.descriptor_type<storage_buffer>> -> tensor<8x?x128xf16>
+  %lhs_k = tensor.dim %lhs, %c2 : tensor<8x2x?xf16>
+  %lhs_slice = tensor.extract_slice %lhs[0, 0, 0] [8, 2, %lhs_k] [1, 1, 1]
+      : tensor<8x2x?xf16> to tensor<8x2x?xf16>
+  %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs_slice : tensor<8x2x?xf16>
+  %rhs_slice = tensor.extract_slice %rhs[0, 0, 0] [8, %lhs_k, 128] [1, 1, 1]
+      : tensor<8x?x128xf16> to tensor<8x?x128xf16>
+  %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs_slice : tensor<8x?x128xf16>
+  %init = iree_hexagon.vtcm_empty() : tensor<8x2x128xf32>
+  %filled = linalg.fill ins(%zero : f32) outs(%init : tensor<8x2x128xf32>)
+      -> tensor<8x2x128xf32>
+  %result = linalg.batch_matmul
+      ins(%lhs_vtcm, %rhs_vtcm : tensor<8x2x?xf16>, tensor<8x?x128xf16>)
+      outs(%filled : tensor<8x2x128xf32>) -> tensor<8x2x128xf32>
+  return %result : tensor<8x2x128xf32>
 }

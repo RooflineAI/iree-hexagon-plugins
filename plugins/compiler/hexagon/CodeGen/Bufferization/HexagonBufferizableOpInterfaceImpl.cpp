@@ -31,9 +31,11 @@ struct HmxDpsOpInterface
     if (!dpsOp.isDpsInit(&opOperand)) {
       return true;
     }
-    // Pack and matmul fully overwrite their destinations. Unpack adds the HMX
-    // product to the original matmul initializer and therefore reads it.
-    return isa<TensorHmxUnpackOp>(op);
+    // Pack and matmul fully overwrite their destinations: a matmul's init only
+    // provides storage for the read-out grid. An unpack reads its destination
+    // only in accumulate mode, where the read-out is added to it.
+    auto unpack = dyn_cast<TensorHmxUnpackOp>(op);
+    return unpack && unpack.getMode() == HmxReadoutMode::Accumulate;
   }
 
   LogicalResult bufferize(Operation *op, RewriterBase &rewriter,
@@ -65,9 +67,13 @@ struct HmxDpsOpInterface
     // The init is the last operand; the tensor result aliases its buffer.
     Value initBuffer = bufferOperands.back();
 
+    // The buffer op has the same inherent properties (layout, mode) as the
+    // tensor op. They are not in `getAttrs()`, so copy them explicitly: a
+    // dropped mode would silently default to accumulate.
     OperationState newState(op->getLoc(), BufferOpTy::getOperationName());
     newState.addOperands(bufferOperands);
-    newState.addAttributes(op->getAttrs());
+    newState.propertiesAttr = op->getPropertiesAsAttribute();
+    newState.addAttributes(llvm::to_vector(op->getDiscardableAttrs()));
     rewriter.create(newState);
 
     replaceOpWithBufferizedValues(rewriter, op, initBuffer);

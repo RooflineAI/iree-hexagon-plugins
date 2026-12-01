@@ -7,6 +7,7 @@
 #ifndef IREE_HEXAGON_CODEGEN_IR_HMXCONTRACTS_H_
 #define IREE_HEXAGON_CODEGEN_IR_HMXCONTRACTS_H_
 
+#include "hexagon/CodeGen/IR/HexagonAttrs.h"
 #include "hexagon/CodeGen/IR/HmxKernelContracts.h"
 
 #include "mlir/Analysis/DataFlowFramework.h"
@@ -96,25 +97,64 @@ LogicalResult verifyHmxF16Tile(Operation *op, ShapedType type, StringRef role,
 LogicalResult verifyHmxSingleF16Tile(Operation *op, ShapedType type,
                                      StringRef role, bool allowSingletonGrid);
 
-/// Verifies the shape and element-type contract shared by tensor and buffer HMX
-/// pack operations. Dynamic logical dimensions are accepted; proving that they
-/// fit the static physical grid is deferred to the runtime-lowering boundary.
-LogicalResult verifyHmxPackContract(Operation *op, ShapedType sourceType,
-                                    ShapedType destType, int64_t dim);
+/// Number of leading batch dimensions (0 or 1) of an HMX operand whose
+/// unbatched rank is `unbatchedRank`; -1 when the rank is neither.
+int64_t getHmxBatchRank(ShapedType type, int64_t unbatchedRank);
 
-/// Verifies the shape, element-type, and M/K/N grid relationships of an HMX
-/// matmul. When `allowSingleTileAccumulator` is true, `accType` may be the
-/// rank-3 physical accumulator tile used by the buffer form.
+/// Verifies the shape and element-type contract shared by tensor and buffer HMX
+/// pack operations: an f16 source [B?, rows, cols] (`dim` 0) or
+/// [B?, cols, rows] (`dim` 1), and an f16 grid [B?, g0, g1, 16, 32, 2] whose
+/// outer dims are (row tiles, col tiles) in `row_major` order and (col tiles,
+/// row tiles) in `column_major` order, with matching batch and static grid
+/// dims that cover the static source extents. Dynamic source extents are
+/// checked at the runtime-lowering boundary.
+LogicalResult verifyHmxPackContract(Operation *op, ShapedType sourceType,
+                                    ShapedType destType, int64_t dim,
+                                    HmxGridOrder gridOrder);
+
+/// Verifies an HMX matmul: f16 grids lhs [B?, M_t, K_t, ...] (row-major A),
+/// rhs [B?, K_t, N_t, ...] or [B?, N_t, K_t, ...] (`rhsGridOrder`), acc
+/// [B?, M_t, N_t, ...], with matching batch and tile counts. When
+/// `allowSingleTileAccumulator` is true, `accType` may be the rank-3
+/// read-out tile of the buffer form, for singleton M and N grids.
 LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
                                       ShapedType rhsType, ShapedType accType,
+                                      HmxGridOrder rhsGridOrder,
                                       bool allowSingleTileAccumulator);
 
-/// Verifies the shape and element-type contract shared by tensor and buffer HMX
-/// unpack operations. Dynamic logical dimensions are accepted; proving that
-/// they fit the static physical grid is deferred to the runtime-lowering
-/// boundary.
+/// Verifies an HMX unpack: an f16 read-out grid [B?, M_t, N_t, 16, 32, 2] (or
+/// one rank-3 tile) and a destination [B?, M, N] whose element type `mode`
+/// allows: f16 or f32 for `accumulate`, f32 for `overwrite`, f16 for
+/// `narrow`.
 LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
-                                      ShapedType destType, int64_t dim);
+                                      ShapedType destType, HmxReadoutMode mode);
+
+/// Verifies that every buffer operand of an HMX buffer op lives in VTCM
+/// (memory space 1), which HMX and the kernels address directly.
+LogicalResult verifyHmxBufferInVTCM(Operation *op, Value buffer,
+                                    StringRef role);
+
+/// The pack-kernel call that lowers an `hmx.pack` of these buffers. Unknown
+/// values (dynamic sizes or strides) are kUnknownHmxKernelArgument, except
+/// that `rows` / `cols` overrides the matrix extents when given (an upper
+/// bound proven elsewhere).
+HmxPackKernelCall getHmxPackKernelCall(MemRefType sourceType,
+                                       MemRefType destType, int64_t dim,
+                                       HmxGridOrder gridOrder,
+                                       std::optional<int64_t> rows = {},
+                                       std::optional<int64_t> cols = {});
+
+/// The unpack-kernel call that lowers an `hmx.unpack` of these buffers, in the
+/// same conventions. A rank-3 source is a 1x1 grid.
+HmxUnpackKernelCall getHmxUnpackKernelCall(MemRefType sourceType,
+                                           MemRefType destType,
+                                           HmxReadoutMode mode,
+                                           std::optional<int64_t> rows = {},
+                                           std::optional<int64_t> cols = {});
+
+/// Whether every argument of the call is known.
+bool isKnownHmxKernelCall(const HmxPackKernelCall &call);
+bool isKnownHmxKernelCall(const HmxUnpackKernelCall &call);
 
 //===----------------------------------------------------------------------===//
 // Buffer placement contract.

@@ -27,7 +27,7 @@ func.func @expand_multi_k() {
   %acc = hexagonmem.alloc() <alignment = 2048> : memref<16x32x2xf16, 1>
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<1x16x16x32x2xf16, 1>, memref<16x1x16x32x2xf16, 1>)
-      outs(%acc : memref<16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <rhs_grid_order = row_major>
   return
 }
 
@@ -48,7 +48,7 @@ func.func @expand_single_k() {
   %acc = hexagonmem.alloc() <alignment = 2048> : memref<16x32x2xf16, 1>
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>)
-      outs(%acc : memref<16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <rhs_grid_order = row_major>
   return
 }
 
@@ -84,13 +84,13 @@ func.func @expand_bufferized_singleton_grid(
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<1x4x16x32x2xf16, 1>,
                        memref<4x1x16x32x2xf16, 1>)
-      outs(%acc_grid : memref<1x1x16x32x2xf16, 1>)
+      outs(%acc_grid : memref<1x1x16x32x2xf16, 1>) <rhs_grid_order = row_major>
   iree_hexagon.hmx.unpack
       ins(%acc_tile_0 : memref<16x32x2xf16, strided<[64, 2, 1], offset: 0>, 1>)
-      outs(%dest_0 : memref<32x32xf32, 1>) <dim = 0>
+      outs(%dest_0 : memref<32x32xf32, 1>) <mode = accumulate>
   iree_hexagon.hmx.unpack
       ins(%acc_tile_1 : memref<16x32x2xf16, strided<[64, 2, 1], offset: 0>, 1>)
-      outs(%dest_1 : memref<32x32xf32, 1>) <dim = 0>
+      outs(%dest_1 : memref<32x32xf32, 1>) <mode = accumulate>
   return
 }
 
@@ -110,7 +110,7 @@ func.func @expand_singleton_grid_without_consumer() {
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<1x4x16x32x2xf16, 1>,
                        memref<4x1x16x32x2xf16, 1>)
-      outs(%acc_grid : memref<1x1x16x32x2xf16, 1>)
+      outs(%acc_grid : memref<1x1x16x32x2xf16, 1>) <rhs_grid_order = row_major>
   return
 }
 
@@ -136,7 +136,7 @@ func.func @expand_with_nested_consumer(
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<1x4x16x32x2xf16, 1>,
                        memref<4x1x16x32x2xf16, 1>)
-      outs(%acc_grid : memref<1x1x16x32x2xf16, 1>)
+      outs(%acc_grid : memref<1x1x16x32x2xf16, 1>) <rhs_grid_order = row_major>
   scf.if %condition {
     %acc_tile = memref.subview %acc_grid[0, 0, 0, 0, 0]
         [1, 1, 16, 32, 2] [1, 1, 1, 1, 1]
@@ -144,7 +144,7 @@ func.func @expand_with_nested_consumer(
         to memref<16x32x2xf16, strided<[64, 2, 1], offset: 0>, 1>
     iree_hexagon.hmx.unpack
         ins(%acc_tile : memref<16x32x2xf16, strided<[64, 2, 1], offset: 0>, 1>)
-        outs(%dest : memref<32x32xf32, 1>) <dim = 0>
+        outs(%dest : memref<32x32xf32, 1>) <mode = accumulate>
   }
   return
 }
@@ -180,6 +180,26 @@ func.func @expand_tiled_subviews() {
       ins(%lhs, %rhs
           : memref<1x16x16x32x2xf16, strided<[16384, 1024, 64, 2, 1], offset: ?>, 1>,
             memref<16x1x16x32x2xf16, strided<[16384, 1024, 64, 2, 1], offset: ?>, 1>)
-      outs(%acc : memref<16x32x2xf16, strided<[64, 2, 1], offset: ?>, 1>)
+      outs(%acc : memref<16x32x2xf16, strided<[64, 2, 1], offset: ?>, 1>) <rhs_grid_order = row_major>
+  return
+}
+
+// -----
+
+// An N-major (column-major) B grid is [N_tiles, K_tiles]: the K loop walks
+// its second grid dim. A unit batch dim is dropped from the MMA tiles.
+// CHECK-LABEL: func.func @expand_batched_column_major_rhs(
+// CHECK:       scf.for %[[K:[a-z0-9_]+]] =
+// CHECK:         %[[KTILE:.+]] = arith.divui %[[K]], %{{.+}} : index
+// CHECK:         %[[LHS_TILE:.+]] = memref.subview %{{.+}}[0, 0, %[[KTILE]], 0, 0, 0] [1, 1, 1, 16, 32, 2] [1, 1, 1, 1, 1, 1] : memref<1x1x4x16x32x2xf16, 1> to memref<1x1x16x32x2xf16, strided<{{.+}}>, 1>
+// CHECK:         %[[RHS_TILE:.+]] = memref.subview %{{.+}}[0, 0, %[[KTILE]], 0, 0, 0] [1, 1, 1, 16, 32, 2] [1, 1, 1, 1, 1, 1] : memref<1x1x4x16x32x2xf16, 1> to memref<1x1x16x32x2xf16, strided<{{.+}}>, 1>
+// CHECK:         iree_hexagon.hmx.mma %[[LHS_TILE]], %[[RHS_TILE]]
+func.func @expand_batched_column_major_rhs() {
+  %lhs = hexagonmem.alloc() <alignment = 2048> : memref<1x1x4x16x32x2xf16, 1>
+  %rhs = hexagonmem.alloc() <alignment = 2048> : memref<1x1x4x16x32x2xf16, 1>
+  %acc = hexagonmem.alloc() <alignment = 2048> : memref<1x1x1x16x32x2xf16, 1>
+  iree_hexagon.hmx.matmul
+      ins(%lhs, %rhs : memref<1x1x4x16x32x2xf16, 1>, memref<1x1x4x16x32x2xf16, 1>)
+      outs(%acc : memref<1x1x1x16x32x2xf16, 1>) <rhs_grid_order = column_major>
   return
 }

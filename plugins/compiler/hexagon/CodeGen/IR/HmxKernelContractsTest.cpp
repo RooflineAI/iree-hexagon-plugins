@@ -90,6 +90,12 @@ TEST(HmxKernelContracts, PackUnknownFlag) {
   EXPECT_THAT(packError(call), HasSubstr("pack flags (4)"));
 }
 
+TEST(HmxKernelContracts, PackStridedRows) {
+  HmxPackKernelCall call = validPack();
+  call.sourceElementStride = 2;
+  EXPECT_THAT(packError(call), HasSubstr("source rows must be contiguous"));
+}
+
 TEST(HmxKernelContracts, PackEmptyBatchOrGrid) {
   HmxPackKernelCall call = validPack();
   call.batchCount = 0;
@@ -137,6 +143,13 @@ TEST(HmxKernelContracts, UnpackGridDoesNotCover) {
   HmxUnpackKernelCall call = validUnpack();
   call.actualCols = 65;
   EXPECT_THAT(unpackError(call), HasSubstr("column tiles (2) do not cover"));
+}
+
+TEST(HmxKernelContracts, UnpackStridedRows) {
+  HmxUnpackKernelCall call = validUnpack();
+  call.destElementStride = 0;
+  EXPECT_THAT(unpackError(call),
+              HasSubstr("destination rows must be contiguous"));
 }
 
 TEST(HmxKernelContracts, UnpackRowsOverlap) {

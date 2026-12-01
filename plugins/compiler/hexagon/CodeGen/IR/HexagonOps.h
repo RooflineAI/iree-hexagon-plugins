@@ -15,6 +15,7 @@
 #include "mlir/Bytecode/BytecodeOpInterface.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Dialect.h"
+#include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/OpDefinition.h"
 #include "mlir/IR/OpImplementation.h"
 #include "mlir/Interfaces/DestinationStyleOpInterface.h"
@@ -31,5 +32,20 @@ class IREEHexagonDialect;
 
 #define GET_OP_CLASSES
 #include "hexagon/CodeGen/IR/HexagonOps.h.inc"
+
+namespace mlir {
+class RewritePatternSet;
+} // namespace mlir
+
+namespace mlir::iree_compiler::IREE::Hexagon {
+
+/// Adds the fold `tensor.extract_slice(iree_hexagon.vtcm_empty)` ->
+/// `iree_hexagon.vtcm_empty` of the slice's type: a slice of an empty VTCM
+/// value is an empty VTCM value. Tiling an HMX matmul to one output tile then
+/// leaves a one-tile (2 KB) read-out temporary instead of a slice of the
+/// whole read-out grid.
+void populateFoldVTCMEmptySlicePatterns(RewritePatternSet &patterns);
+
+} // namespace mlir::iree_compiler::IREE::Hexagon
 
 #endif // IREE_HEXAGON_CODEGEN_IR_HEXAGONOPS_H

@@ -61,36 +61,6 @@ getClippedHmxTileSizes(OpBuilder &builder, Location loc, Value tensor,
           getClippedHmxTileSize(builder, loc, tensor, 1, offsets[1])};
 }
 
-/// Returns whether a rank-5 slice contains exactly one physical HMX tile.
-static bool isSingleFullHmxTileSlice(RankedTensorType type,
-                                     ArrayRef<OpFoldResult> offsets,
-                                     ArrayRef<OpFoldResult> sizes) {
-  // The op verifiers guarantee the element type and physical tile suffix.
-  if (type.getRank() != 5 || offsets.size() != 5 || sizes.size() != 5) {
-    return false;
-  }
-
-  for (unsigned dim : {0u, 1u}) {
-    auto size = getConstantIntValue(sizes[dim]);
-    if (!size || *size != 1) {
-      return false;
-    }
-  }
-
-  // The trailing dimensions encode one indivisible physical HMX tile. The
-  // fusion mappings project them away, so they must describe the full tile at
-  // zero offset for the mapping to be exact.
-  for (unsigned dim = 2; dim < 5; ++dim) {
-    int64_t dimSize = type.getDimSize(dim);
-    auto offset = getConstantIntValue(offsets[dim]);
-    auto size = getConstantIntValue(sizes[dim]);
-    if (!offset || *offset != 0 || !size || *size != dimSize) {
-      return false;
-    }
-  }
-  return true;
-}
-
 /// Conservatively proves that an offset is aligned to a logical HMX tile.
 /// TilingInterface hooks have no pipeline DataFlowSolver to query, so this
 /// recognizes the small set of expressions emitted by the tiling pipeline.
@@ -212,27 +182,32 @@ static bool isExactLogicalHmxTileSize(int64_t extent, OpFoldResult offset,
 /// With aligned extents every tile is a full 32x32 tile and no clipping is
 /// required. Ragged destinations still tile and still fuse in the producer
 /// direction, where the hook runs on the untiled op.
-static bool hasTileAlignedLogicalDest(RankedTensorType destType) {
-  if (destType.getRank() != 2) {
+static bool hasTileAlignedLogicalDest(RankedTensorType destType,
+                                      int64_t batchRank) {
+  if (destType.getRank() != batchRank + 2) {
     return false;
   }
-  return llvm::all_of(destType.getShape(), [](int64_t extent) {
-    return !ShapedType::isDynamic(extent) && extent % kHmxLogicalTileSize == 0;
-  });
+  return llvm::all_of(destType.getShape().drop_front(batchRank),
+                      [](int64_t extent) {
+                        return !ShapedType::isDynamic(extent) &&
+                               extent % kHmxLogicalTileSize == 0;
+                      });
 }
 
 /// Checks the subset of logical result tiles that maps to exactly one physical
 /// tile. Dynamic/ragged result tiles are still supported by ordinary tiling;
 /// consumer fusion is rejected unless this mapping can be proven exactly.
 static bool isSingleLogicalHmxResultTile(RankedTensorType resultType,
+                                         int64_t batchRank,
                                          ArrayRef<OpFoldResult> offsets,
                                          ArrayRef<OpFoldResult> sizes) {
-  if (resultType.getRank() != 2 || offsets.size() != 2 || sizes.size() != 2) {
+  if (resultType.getRank() != batchRank + 2 || offsets.size() != 2 ||
+      sizes.size() != 2) {
     return false;
   }
   for (unsigned dim : {0u, 1u}) {
-    if (!isExactLogicalHmxTileSize(resultType.getDimSize(dim), offsets[dim],
-                                   sizes[dim])) {
+    if (!isExactLogicalHmxTileSize(resultType.getDimSize(batchRank + dim),
+                                   offsets[dim], sizes[dim])) {
       return false;
     }
   }
@@ -242,168 +217,345 @@ static bool isSingleLogicalHmxResultTile(RankedTensorType resultType,
 // These methods implement TilingInterface. See
 // mlir/Interfaces/TilingInterface.td for the generic method contracts; the
 // comments below describe the HMX-specific iteration and tile mappings.
+//
+// Every iteration domain is an outer tile grid, in tiles: [B?, d0, d1], all
+// parallel. The trailing [16, 32, 2] dims of a packed value are one physical
+// tile and are never split.
 
-/// Uses the accumulator's (M tiles, N tiles) grid as the iteration domain.
-SmallVector<Range> TensorHmxMatmulOp::getIterationDomain(OpBuilder &builder) {
-  // The verifier guarantees a positive static rank-5 accumulator tile grid.
-  Location loc = getLoc();
+namespace {
+
+/// Number of leading batch dims of a packed grid (rank 5 or 6).
+int64_t getGridBatchRank(Value grid) {
+  return cast<RankedTensorType>(grid.getType()).getRank() - kHmxTileGridRank;
+}
+
+/// An iteration domain over the outer dims [0, batchRank + 2) of `grid`.
+SmallVector<Range> getOuterGridDomain(OpBuilder &builder, Location loc,
+                                      Value grid, int64_t batchRank) {
   OpFoldResult zero = builder.getIndexAttr(0);
   OpFoldResult one = builder.getIndexAttr(1);
-  return {
-      Range{zero, tensor::getMixedSize(builder, loc, getAcc(), 0), one},
-      Range{zero, tensor::getMixedSize(builder, loc, getAcc(), 1), one},
-  };
+  SmallVector<Range> domain;
+  for (int64_t dim = 0; dim < batchRank + 2; ++dim) {
+    domain.push_back(
+        Range{zero, tensor::getMixedSize(builder, loc, grid, dim), one});
+  }
+  return domain;
 }
 
-/// Exposes M and N tile traversal as parallel TilingInterface iterators.
+/// Offsets, sizes and strides of the grid slice [outer..., 16, 32, 2] at the
+/// outer coordinates `offsets` / `sizes`.
+void getGridSlice(OpBuilder &builder, Location loc, Value grid,
+                  ArrayRef<OpFoldResult> outerOffsets,
+                  ArrayRef<OpFoldResult> outerSizes,
+                  SmallVector<OpFoldResult> &offsets,
+                  SmallVector<OpFoldResult> &sizes,
+                  SmallVector<OpFoldResult> &strides) {
+  int64_t rank = cast<RankedTensorType>(grid.getType()).getRank();
+  offsets.assign(outerOffsets.begin(), outerOffsets.end());
+  sizes.assign(outerSizes.begin(), outerSizes.end());
+  for (int64_t dim = outerOffsets.size(); dim < rank; ++dim) {
+    offsets.push_back(builder.getIndexAttr(0));
+    sizes.push_back(tensor::getMixedSize(builder, loc, grid, dim));
+  }
+  strides.assign(rank, builder.getIndexAttr(1));
+}
+
+Value extractGridSlice(OpBuilder &builder, Location loc, Value grid,
+                       ArrayRef<OpFoldResult> outerOffsets,
+                       ArrayRef<OpFoldResult> outerSizes) {
+  SmallVector<OpFoldResult> offsets, sizes, strides;
+  getGridSlice(builder, loc, grid, outerOffsets, outerSizes, offsets, sizes,
+               strides);
+  return tensor::ExtractSliceOp::create(builder, loc, grid, offsets, sizes,
+                                        strides)
+      .getResult();
+}
+
+/// Whether a slice of a packed grid takes whole physical tiles: every dim
+/// from `outerRank` on is complete, at offset 0.
+bool takesWholeTiles(RankedTensorType type, int64_t outerRank,
+                     ArrayRef<OpFoldResult> offsets,
+                     ArrayRef<OpFoldResult> sizes) {
+  if (offsets.size() != static_cast<size_t>(type.getRank()) ||
+      sizes.size() != offsets.size()) {
+    return false;
+  }
+  for (int64_t dim = outerRank; dim < type.getRank(); ++dim) {
+    std::optional<int64_t> offset = getConstantIntValue(offsets[dim]);
+    std::optional<int64_t> size = getConstantIntValue(sizes[dim]);
+    if (!offset || *offset != 0 || !size || *size != type.getDimSize(dim)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// The logical [start, start + size) of a matrix dim of `matrix` covered by
+/// the grid tiles [tileOffset, tileOffset + tileSize), clipped to the matrix.
+/// When the grid has exactly ceil(extent / 32) tiles over a static extent, no
+/// tile starts past the extent, so only the size of the last tile is clipped
+/// (and nothing is when the extent is a multiple of 32).
+std::pair<OpFoldResult, OpFoldResult>
+getClippedLogicalRange(OpBuilder &builder, Location loc, Value matrix,
+                       unsigned dim, int64_t gridTiles, OpFoldResult tileOffset,
+                       OpFoldResult tileSize) {
+  MLIRContext *context = builder.getContext();
+  AffineExpr d0, d1;
+  bindDims(context, d0, d1);
+  OpFoldResult start = multiplyByHmxTileSize(builder, loc, tileOffset);
+  OpFoldResult size = multiplyByHmxTileSize(builder, loc, tileSize);
+  int64_t extent = cast<RankedTensorType>(matrix.getType()).getDimSize(dim);
+  bool exactGrid =
+      !ShapedType::isDynamic(extent) && getHmxTileCount(extent) == gridTiles;
+  if (exactGrid && extent % kHmxLogicalTileSize == 0) {
+    return {start, size};
+  }
+  OpFoldResult mixedExtent = tensor::getMixedSize(builder, loc, matrix, dim);
+  if (!exactGrid) {
+    start = affine::makeComposedFoldedAffineMin(
+        builder, loc, AffineMap::get(2, 0, {d0, d1}, context),
+        {start, mixedExtent});
+  }
+  size = affine::makeComposedFoldedAffineMin(
+      builder, loc,
+      AffineMap::get(3, 0, {d0, d1 - getAffineDimExpr(2, context)}, context),
+      {size, mixedExtent, start});
+  return {start, size};
+}
+
+} // namespace
+
+//===----------------------------------------------------------------------===//
+// TensorHmxMatmulOp
+//===----------------------------------------------------------------------===//
+
+/// The read-out grid's [B?, M_tiles, N_tiles]. K is not a loop of the op: it
+/// is accumulated whole inside each iteration (see the op description).
+SmallVector<Range> TensorHmxMatmulOp::getIterationDomain(OpBuilder &builder) {
+  return getOuterGridDomain(builder, getLoc(), getAcc(),
+                            getGridBatchRank(getAcc()));
+}
+
 SmallVector<utils::IteratorType> TensorHmxMatmulOp::getLoopIteratorTypes() {
-  return {utils::IteratorType::parallel, utils::IteratorType::parallel};
+  return SmallVector<utils::IteratorType>(getGridBatchRank(getAcc()) + 2,
+                                          utils::IteratorType::parallel);
 }
 
-/// Allows consumer fusion only when it requests one complete physical tile.
+/// Consumer fusion takes any block of whole read-out tiles.
 bool TensorHmxMatmulOp::isOpFusableWithConsumerSlice(
     unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
     ArrayRef<OpFoldResult> sizes) {
-  if (resultNumber != 0 || offsets.size() != 5 || sizes.size() != 5) {
-    return false;
-  }
-  auto resultType =
-      cast<RankedTensorType>(getOperation()->getResult(resultNumber).getType());
-  return isSingleFullHmxTileSlice(resultType, offsets, sizes);
+  auto resultType = cast<RankedTensorType>(getResult().getType());
+  return resultNumber == 0 &&
+         takesWholeTiles(resultType, getGridBatchRank(getAcc()) + 2, offsets,
+                         sizes);
 }
 
-/// Materializes one output-grid tile while retaining the complete K tile grid.
+/// A block [B?, M, N] of output tiles reads the matching A rows of tiles and B
+/// columns of tiles over all of K. The slices are reported, so the producers
+/// of A and B (packs) can be fused; whether to fuse them is the caller's
+/// choice (a pack fused into a loop over the other operand's tiles packs the
+/// same tiles again in every iteration).
 FailureOr<TilingResult>
 TensorHmxMatmulOp::getTiledImplementation(OpBuilder &builder,
                                           ArrayRef<OpFoldResult> offsets,
                                           ArrayRef<OpFoldResult> sizes) {
-  if (offsets.size() != 2 || sizes.size() != 2) {
+  int64_t batchRank = getGridBatchRank(getAcc());
+  if (offsets.size() != static_cast<size_t>(batchRank + 2) ||
+      sizes.size() != offsets.size()) {
     return failure();
   }
-
   Location loc = getLoc();
-  auto accType = cast<RankedTensorType>(getAcc().getType());
-
-  if (auto mTileSize = getConstantIntValue(sizes[0]);
-      !mTileSize || *mTileSize != 1) {
-    return failure();
-  }
-  if (auto nTileSize = getConstantIntValue(sizes[1]);
-      !nTileSize || *nTileSize != 1) {
-    return failure();
-  }
-
   OpFoldResult zero = builder.getIndexAttr(0);
-  OpFoldResult one = builder.getIndexAttr(1);
-  SmallVector<OpFoldResult> strides(5, one);
+  ArrayRef<OpFoldResult> batchOffsets = offsets.take_front(batchRank);
+  ArrayRef<OpFoldResult> batchSizes = sizes.take_front(batchRank);
+  OpFoldResult mOffset = offsets[batchRank], nOffset = offsets[batchRank + 1];
+  OpFoldResult mSize = sizes[batchRank], nSize = sizes[batchRank + 1];
+  OpFoldResult kTiles =
+      tensor::getMixedSize(builder, loc, getLhs(), batchRank + 1);
 
-  OpFoldResult kTiles = tensor::getMixedSize(builder, loc, getLhs(), 1);
-  // The verifier pins the trailing [16, 32, 2] physical tile on all three
-  // operands, but each slice reads its extents from its own operand so the
-  // sizes stay tied to the value being sliced.
-  auto innerTileSizes = [&](Value operand) {
-    return SmallVector<OpFoldResult>{
-        tensor::getMixedSize(builder, loc, operand, 2),
-        tensor::getMixedSize(builder, loc, operand, 3),
-        tensor::getMixedSize(builder, loc, operand, 4)};
+  auto withBatch = [&](ArrayRef<OpFoldResult> batch, OpFoldResult a,
+                       OpFoldResult b) {
+    SmallVector<OpFoldResult> result(batch);
+    result.append({a, b});
+    return result;
   };
-
-  SmallVector<OpFoldResult> lhsSizes = {one, kTiles};
-  llvm::append_range(lhsSizes, innerTileSizes(getLhs()));
-  auto lhsSlice = tensor::ExtractSliceOp::create(
-      builder, loc, getLhs(),
-      SmallVector<OpFoldResult>{offsets[0], zero, zero, zero, zero}, lhsSizes,
-      strides);
-
-  SmallVector<OpFoldResult> rhsSizes = {kTiles, one};
-  llvm::append_range(rhsSizes, innerTileSizes(getRhs()));
-  auto rhsSlice = tensor::ExtractSliceOp::create(
-      builder, loc, getRhs(),
-      SmallVector<OpFoldResult>{zero, offsets[1], zero, zero, zero}, rhsSizes,
-      strides);
-
-  auto accTileType = RankedTensorType::get(
-      {1, 1, kHmxTileRows, kHmxTileColumns, kHmxTileInterleave},
-      accType.getElementType());
-  SmallVector<OpFoldResult> accSizes = {one, one};
-  llvm::append_range(accSizes, innerTileSizes(getAcc()));
-  auto accSlice = tensor::ExtractSliceOp::create(
-      builder, loc, accTileType, getAcc(),
-      SmallVector<OpFoldResult>{offsets[0], offsets[1], zero, zero, zero},
-      accSizes, strides);
+  Value lhsSlice = extractGridSlice(builder, loc, getLhs(),
+                                    withBatch(batchOffsets, mOffset, zero),
+                                    withBatch(batchSizes, mSize, kTiles));
+  bool rhsRowMajor = getRhsGridOrder() == HmxGridOrder::RowMajor;
+  Value rhsSlice =
+      extractGridSlice(builder, loc, getRhs(),
+                       rhsRowMajor ? withBatch(batchOffsets, zero, nOffset)
+                                   : withBatch(batchOffsets, nOffset, zero),
+                       rhsRowMajor ? withBatch(batchSizes, kTiles, nSize)
+                                   : withBatch(batchSizes, nSize, kTiles));
+  Value accSlice = extractGridSlice(builder, loc, getAcc(), offsets, sizes);
 
   auto tiledOp =
-      TensorHmxMatmulOp::create(builder, loc, accTileType, lhsSlice.getResult(),
-                                rhsSlice.getResult(), accSlice.getResult());
-
-  // No slices are reported to the fusion driver. `generatedSlices` seeds the
-  // producer-fusion worklist in `scf::tileConsumerAndFuseProducersUsingSCF`,
-  // and the producers here are the `hmx.tensor_pack` ops: an LHS panel is
-  // reused by every N tile and an RHS panel by every M tile, so pulling them
-  // into this loop would re-pack the same panel once per output tile. The
-  // packs are deliberately hoisted and only sliced inside the loop.
-
+      TensorHmxMatmulOp::create(builder, loc, accSlice.getType(), lhsSlice,
+                                rhsSlice, accSlice, getRhsGridOrder());
   return TilingResult{
       {tiledOp},
       SmallVector<Value>(tiledOp->getResults()),
-      {},
+      {lhsSlice.getDefiningOp(), rhsSlice.getDefiningOp(),
+       accSlice.getDefiningOp()},
   };
 }
 
-/// Maps an (M, N) iteration tile to the packed rank-5 result coordinates.
 LogicalResult TensorHmxMatmulOp::getResultTilePosition(
     OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
     ArrayRef<OpFoldResult> sizes, SmallVector<OpFoldResult> &resultOffsets,
     SmallVector<OpFoldResult> &resultSizes) {
-  if (resultNumber != 0 || offsets.size() != 2 || sizes.size() != 2) {
+  if (resultNumber != 0) {
     return failure();
   }
-  OpFoldResult zero = builder.getIndexAttr(0);
-  OpFoldResult one = builder.getIndexAttr(1);
-  resultOffsets = {offsets[0], offsets[1], zero, zero, zero};
-  resultSizes = {one, one, builder.getIndexAttr(kHmxTileRows),
-                 builder.getIndexAttr(kHmxTileColumns),
-                 builder.getIndexAttr(kHmxTileInterleave)};
+  SmallVector<OpFoldResult> strides;
+  getGridSlice(builder, getLoc(), getAcc(), offsets, sizes, resultOffsets,
+               resultSizes, strides);
   return success();
 }
 
-/// Implements consumer fusion by mapping a result tile to an iteration tile.
 FailureOr<TilingResult> TensorHmxMatmulOp::generateResultTileValue(
     OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
     ArrayRef<OpFoldResult> sizes) {
-  SmallVector<OpFoldResult> iterDomainOffsets;
-  SmallVector<OpFoldResult> iterDomainSizes;
+  SmallVector<OpFoldResult> iterOffsets, iterSizes;
   if (failed(getIterationDomainTileFromResultTile(
-          builder, resultNumber, offsets, sizes, iterDomainOffsets,
-          iterDomainSizes))) {
+          builder, resultNumber, offsets, sizes, iterOffsets, iterSizes))) {
     return failure();
   }
-  return getTiledImplementation(builder, iterDomainOffsets, iterDomainSizes);
+  return getTiledImplementation(builder, iterOffsets, iterSizes);
 }
 
-/// Projects a complete packed result tile onto the (M, N) iteration grid.
+/// A result slice of whole tiles maps to its outer coordinates.
 LogicalResult TensorHmxMatmulOp::getIterationDomainTileFromResultTile(
     OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
     ArrayRef<OpFoldResult> sizes,
     SmallVectorImpl<OpFoldResult> &iterDomainOffsets,
     SmallVectorImpl<OpFoldResult> &iterDomainSizes) {
-  if (resultNumber != 0) {
+  int64_t outerRank = getGridBatchRank(getAcc()) + 2;
+  if (resultNumber != 0 ||
+      !takesWholeTiles(cast<RankedTensorType>(getResult().getType()), outerRank,
+                       offsets, sizes)) {
     return failure();
   }
-  auto resultType =
-      cast<RankedTensorType>(getOperation()->getResult(resultNumber).getType());
-  if (!isSingleFullHmxTileSlice(resultType, offsets, sizes)) {
-    return failure();
-  }
-
-  iterDomainOffsets.clear();
-  iterDomainOffsets.append({offsets[0], offsets[1]});
-  iterDomainSizes.clear();
-  iterDomainSizes.append({sizes[0], sizes[1]});
+  iterDomainOffsets.assign(offsets.begin(), offsets.begin() + outerRank);
+  iterDomainSizes.assign(sizes.begin(), sizes.begin() + outerRank);
   return success();
 }
 
-/// Uses the packed source's (M tiles, N tiles) grid as the iteration domain.
+//===----------------------------------------------------------------------===//
+// TensorHmxPackOp
+//===----------------------------------------------------------------------===//
+
+/// The destination grid's [B?, grid dim 0, grid dim 1].
+SmallVector<Range> TensorHmxPackOp::getIterationDomain(OpBuilder &builder) {
+  return getOuterGridDomain(builder, getLoc(), getDest(),
+                            getGridBatchRank(getDest()));
+}
+
+SmallVector<utils::IteratorType> TensorHmxPackOp::getLoopIteratorTypes() {
+  return SmallVector<utils::IteratorType>(getGridBatchRank(getDest()) + 2,
+                                          utils::IteratorType::parallel);
+}
+
+/// A block of grid tiles packs the rows and columns of the source those tiles
+/// cover, clipped to the source.
+FailureOr<TilingResult>
+TensorHmxPackOp::getTiledImplementation(OpBuilder &builder,
+                                        ArrayRef<OpFoldResult> offsets,
+                                        ArrayRef<OpFoldResult> sizes) {
+  int64_t batchRank = getGridBatchRank(getDest());
+  if (offsets.size() != static_cast<size_t>(batchRank + 2) ||
+      sizes.size() != offsets.size()) {
+    return failure();
+  }
+  Location loc = getLoc();
+  auto destType = cast<RankedTensorType>(getDest().getType());
+  bool rowMajor = getGridOrder() == HmxGridOrder::RowMajor;
+  // Grid dims holding the row tiles and the column tiles.
+  int64_t rowGridDim = batchRank + (rowMajor ? 0 : 1);
+  int64_t colGridDim = batchRank + (rowMajor ? 1 : 0);
+  // Source dims holding the logical rows and columns.
+  unsigned rowSourceDim = batchRank + getDim();
+  unsigned colSourceDim = batchRank + 1 - getDim();
+
+  auto rows = getClippedLogicalRange(builder, loc, getSource(), rowSourceDim,
+                                     destType.getDimSize(rowGridDim),
+                                     offsets[rowGridDim], sizes[rowGridDim]);
+  auto cols = getClippedLogicalRange(builder, loc, getSource(), colSourceDim,
+                                     destType.getDimSize(colGridDim),
+                                     offsets[colGridDim], sizes[colGridDim]);
+  SmallVector<OpFoldResult> sourceOffsets(offsets.take_front(batchRank));
+  SmallVector<OpFoldResult> sourceSizes(sizes.take_front(batchRank));
+  sourceOffsets.resize(batchRank + 2);
+  sourceSizes.resize(batchRank + 2);
+  sourceOffsets[rowSourceDim] = rows.first;
+  sourceSizes[rowSourceDim] = rows.second;
+  sourceOffsets[colSourceDim] = cols.first;
+  sourceSizes[colSourceDim] = cols.second;
+  auto sourceSlice = tensor::ExtractSliceOp::create(
+      builder, loc, getSource(), sourceOffsets, sourceSizes,
+      SmallVector<OpFoldResult>(batchRank + 2, builder.getIndexAttr(1)));
+  Value destSlice = extractGridSlice(builder, loc, getDest(), offsets, sizes);
+
+  auto tiledOp = TensorHmxPackOp::create(builder, loc, destSlice.getType(),
+                                         sourceSlice.getResult(), destSlice,
+                                         getDimAttr(), getGridOrder());
+  return TilingResult{
+      {tiledOp},
+      SmallVector<Value>(tiledOp->getResults()),
+      {sourceSlice, destSlice.getDefiningOp()},
+  };
+}
+
+LogicalResult TensorHmxPackOp::getResultTilePosition(
+    OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes, SmallVector<OpFoldResult> &resultOffsets,
+    SmallVector<OpFoldResult> &resultSizes) {
+  if (resultNumber != 0) {
+    return failure();
+  }
+  SmallVector<OpFoldResult> strides;
+  getGridSlice(builder, getLoc(), getDest(), offsets, sizes, resultOffsets,
+               resultSizes, strides);
+  return success();
+}
+
+/// A result slice of whole tiles maps to its outer coordinates, which is what
+/// producer fusion into a matmul loop asks for.
+LogicalResult TensorHmxPackOp::getIterationDomainTileFromResultTile(
+    OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes,
+    SmallVectorImpl<OpFoldResult> &iterDomainOffsets,
+    SmallVectorImpl<OpFoldResult> &iterDomainSizes) {
+  int64_t outerRank = getGridBatchRank(getDest()) + 2;
+  if (resultNumber != 0 ||
+      !takesWholeTiles(cast<RankedTensorType>(getResult().getType()), outerRank,
+                       offsets, sizes)) {
+    return failure();
+  }
+  iterDomainOffsets.assign(offsets.begin(), offsets.begin() + outerRank);
+  iterDomainSizes.assign(sizes.begin(), sizes.begin() + outerRank);
+  return success();
+}
+
+FailureOr<TilingResult> TensorHmxPackOp::generateResultTileValue(
+    OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes) {
+  SmallVector<OpFoldResult> iterOffsets, iterSizes;
+  if (failed(getIterationDomainTileFromResultTile(
+          builder, resultNumber, offsets, sizes, iterOffsets, iterSizes))) {
+    return failure();
+  }
+  return getTiledImplementation(builder, iterOffsets, iterSizes);
+}
+
+//===----------------------------------------------------------------------===//
+// TensorHmxUnpackOp
+//===----------------------------------------------------------------------===//
+
+/// The source grid's [B?, M_tiles, N_tiles].
 ///
 /// A rank-3 source is a single terminal physical tile with no outer grid left
 /// to traverse, so it reports an empty domain. The TilingInterface has no way
@@ -413,28 +565,76 @@ LogicalResult TensorHmxMatmulOp::getIterationDomainTileFromResultTile(
 /// nest.
 SmallVector<Range> TensorHmxUnpackOp::getIterationDomain(OpBuilder &builder) {
   auto sourceType = cast<RankedTensorType>(getSource().getType());
-  if (sourceType.getRank() != 5) {
+  if (sourceType.getRank() == kHmxTileRank) {
     return {};
   }
-
-  Location loc = getLoc();
-  OpFoldResult zero = builder.getIndexAttr(0);
-  OpFoldResult one = builder.getIndexAttr(1);
-  return {
-      Range{zero, tensor::getMixedSize(builder, loc, getSource(), 0), one},
-      Range{zero, tensor::getMixedSize(builder, loc, getSource(), 1), one},
-  };
+  return getOuterGridDomain(builder, getLoc(), getSource(),
+                            getGridBatchRank(getSource()));
 }
 
-/// Exposes M and N tile traversal as parallel TilingInterface iterators.
-/// Stays in lockstep with `getIterationDomain`: a rank-3 terminal tile has an
-/// empty domain and therefore no iterators.
+/// Stays in lockstep with `getIterationDomain`.
 SmallVector<utils::IteratorType> TensorHmxUnpackOp::getLoopIteratorTypes() {
-  if (cast<RankedTensorType>(getSource().getType()).getRank() != 5) {
+  auto sourceType = cast<RankedTensorType>(getSource().getType());
+  if (sourceType.getRank() == kHmxTileRank) {
     return {};
   }
-  return {utils::IteratorType::parallel, utils::IteratorType::parallel};
+  return SmallVector<utils::IteratorType>(getGridBatchRank(getSource()) + 2,
+                                          utils::IteratorType::parallel);
 }
+
+namespace {
+
+/// Whether an iteration tile is one unbatched output tile, which unpacks from
+/// a rank-3 source tile.
+bool isSingleUnbatchedTile(int64_t batchRank, ArrayRef<OpFoldResult> sizes) {
+  return batchRank == 0 && llvm::all_of(sizes, [](OpFoldResult size) {
+           return isConstantIntValue(size, 1);
+         });
+}
+
+/// The destination range for the iteration tile `offsets` / `sizes` of an
+/// unpack: the batch tile, and the logical rows and columns of the output
+/// tiles, clipped to the destination.
+void getUnpackDestRange(OpBuilder &builder, Location loc, Value dest,
+                        int64_t batchRank, int64_t mTiles, int64_t nTiles,
+                        ArrayRef<OpFoldResult> offsets,
+                        ArrayRef<OpFoldResult> sizes,
+                        SmallVector<OpFoldResult> &destOffsets,
+                        SmallVector<OpFoldResult> &destSizes) {
+  destOffsets.assign(offsets.begin(), offsets.begin() + batchRank);
+  destSizes.assign(sizes.begin(), sizes.begin() + batchRank);
+  if (isSingleUnbatchedTile(batchRank, sizes)) {
+    // One output tile: clipped to at most 32x32.
+    SmallVector<OpFoldResult> logical = {
+        multiplyByHmxTileSize(builder, loc, offsets[0]),
+        multiplyByHmxTileSize(builder, loc, offsets[1])};
+    destOffsets = logical;
+    destSizes = getClippedHmxTileSizes(builder, loc, dest, logical);
+    return;
+  }
+  auto rows = getClippedLogicalRange(builder, loc, dest, batchRank, mTiles,
+                                     offsets[batchRank], sizes[batchRank]);
+  auto cols =
+      getClippedLogicalRange(builder, loc, dest, batchRank + 1, nTiles,
+                             offsets[batchRank + 1], sizes[batchRank + 1]);
+  destOffsets.append({rows.first, cols.first});
+  destSizes.append({rows.second, cols.second});
+}
+
+Value extractUnpackDestSlice(OpBuilder &builder, Location loc, Value dest,
+                             int64_t batchRank, int64_t mTiles, int64_t nTiles,
+                             ArrayRef<OpFoldResult> offsets,
+                             ArrayRef<OpFoldResult> sizes) {
+  SmallVector<OpFoldResult> destOffsets, destSizes;
+  getUnpackDestRange(builder, loc, dest, batchRank, mTiles, nTiles, offsets,
+                     sizes, destOffsets, destSizes);
+  return tensor::ExtractSliceOp::create(
+             builder, loc, dest, destOffsets, destSizes,
+             SmallVector<OpFoldResult>(batchRank + 2, builder.getIndexAttr(1)))
+      .getResult();
+}
+
+} // namespace
 
 /// Allows producer fusion only through complete physical source tiles.
 bool TensorHmxUnpackOp::isOpFusableWithProducerSlices(
@@ -450,72 +650,57 @@ bool TensorHmxUnpackOp::isOpFusableWithProducerSlices(
   if (operandNumbers.size() != 1 || operandNumbers[0] != 0) {
     return false;
   }
-  if (!hasTileAlignedLogicalDest(cast<RankedTensorType>(getDest().getType()))) {
+  auto sourceType = cast<RankedTensorType>(getSource().getType());
+  if (sourceType.getRank() == kHmxTileRank) {
     return false;
   }
-  return isSingleFullHmxTileSlice(cast<RankedTensorType>(getSource().getType()),
-                                  allOffsets[0], allSizes[0]);
+  int64_t batchRank = getGridBatchRank(getSource());
+  auto destType = cast<RankedTensorType>(getDest().getType());
+  if (!hasTileAlignedLogicalDest(destType, batchRank)) {
+    return false;
+  }
+  return takesWholeTiles(sourceType, batchRank + 2, allOffsets[0], allSizes[0]);
 }
 
-/// Materializes one packed source tile and its corresponding, possibly partial,
-/// logical destination tile.
+/// Materializes the source tiles and the corresponding, possibly partial,
+/// logical destination. One unbatched output tile reads a rank-3 source tile.
 FailureOr<TilingResult>
 TensorHmxUnpackOp::getTiledImplementation(OpBuilder &builder,
                                           ArrayRef<OpFoldResult> offsets,
                                           ArrayRef<OpFoldResult> sizes) {
-  if (offsets.size() != 2 || sizes.size() != 2) {
-    return failure();
-  }
-
   auto sourceType = cast<RankedTensorType>(getSource().getType());
-  // Only a rank-5 source has an outer grid that can be tiled further. The
-  // verifier also permits a terminal rank-3 physical tile.
-  if (sourceType.getRank() != 5) {
+  // Only a grid source has an outer grid that can be tiled.
+  if (sourceType.getRank() == kHmxTileRank) {
     return failure();
   }
-  if (auto mTileSize = getConstantIntValue(sizes[0]);
-      !mTileSize || *mTileSize != 1) {
+  int64_t batchRank = getGridBatchRank(getSource());
+  if (offsets.size() != static_cast<size_t>(batchRank + 2) ||
+      sizes.size() != offsets.size()) {
     return failure();
   }
-  if (auto nTileSize = getConstantIntValue(sizes[1]);
-      !nTileSize || *nTileSize != 1) {
-    return failure();
-  }
-
   Location loc = getLoc();
-  OpFoldResult zero = builder.getIndexAttr(0);
-  OpFoldResult one = builder.getIndexAttr(1);
-  SmallVector<OpFoldResult> sourceStrides(5, one);
-
-  OpFoldResult innerRows = tensor::getMixedSize(builder, loc, getSource(), 2);
-  OpFoldResult innerCols = tensor::getMixedSize(builder, loc, getSource(), 3);
-  OpFoldResult innerSpatial =
-      tensor::getMixedSize(builder, loc, getSource(), 4);
-  auto sourceTileType =
-      RankedTensorType::get({kHmxTileRows, kHmxTileColumns, kHmxTileInterleave},
-                            sourceType.getElementType());
-  auto sourceSlice = tensor::ExtractSliceOp::create(
-      builder, loc, sourceTileType, getSource(),
-      SmallVector<OpFoldResult>{offsets[0], offsets[1], zero, zero, zero},
-      SmallVector<OpFoldResult>{one, one, innerRows, innerCols, innerSpatial},
-      sourceStrides);
-
-  OpFoldResult logicalMOffset = multiplyByHmxTileSize(builder, loc, offsets[0]);
-  OpFoldResult logicalNOffset = multiplyByHmxTileSize(builder, loc, offsets[1]);
-  SmallVector<OpFoldResult> destOffsets = {logicalMOffset, logicalNOffset};
-  SmallVector<OpFoldResult> destSizes =
-      getClippedHmxTileSizes(builder, loc, getDest(), destOffsets);
-  SmallVector<OpFoldResult> destStrides(2, one);
-  auto destSlice = tensor::ExtractSliceOp::create(
-      builder, loc, getDest(), destOffsets, destSizes, destStrides);
-
+  Value sourceSlice;
+  if (isSingleUnbatchedTile(batchRank, sizes)) {
+    SmallVector<OpFoldResult> sliceOffsets, sliceSizes, strides;
+    getGridSlice(builder, loc, getSource(), offsets, sizes, sliceOffsets,
+                 sliceSizes, strides);
+    auto tileType = RankedTensorType::get(
+        {kHmxTileRows, kHmxTileColumns, kHmxTileInterleave},
+        sourceType.getElementType());
+    sourceSlice = tensor::ExtractSliceOp::create(
+        builder, loc, tileType, getSource(), sliceOffsets, sliceSizes, strides);
+  } else {
+    sourceSlice = extractGridSlice(builder, loc, getSource(), offsets, sizes);
+  }
+  Value destSlice = extractUnpackDestSlice(
+      builder, loc, getDest(), batchRank, sourceType.getDimSize(batchRank),
+      sourceType.getDimSize(batchRank + 1), offsets, sizes);
   auto tiledOp = TensorHmxUnpackOp::create(builder, loc, destSlice.getType(),
-                                           sourceSlice.getResult(),
-                                           destSlice.getResult(), getDimAttr());
+                                           sourceSlice, destSlice, getMode());
   return TilingResult{
       {tiledOp},
       SmallVector<Value>(tiledOp->getResults()),
-      {sourceSlice, destSlice},
+      {sourceSlice.getDefiningOp(), destSlice.getDefiningOp()},
   };
 }
 
@@ -525,102 +710,87 @@ TensorHmxUnpackOp::getTiledImplementationFromOperandTiles(
     OpBuilder &builder, ArrayRef<unsigned> operandNumbers,
     ArrayRef<SmallVector<OpFoldResult>> allOffsets,
     ArrayRef<SmallVector<OpFoldResult>> allSizes) {
-  SmallVector<OpFoldResult> iterDomainOffsets;
-  SmallVector<OpFoldResult> iterDomainSizes;
-  if (failed(getIterationDomainTileFromOperandTiles(
-          builder, operandNumbers, allOffsets, allSizes, iterDomainOffsets,
-          iterDomainSizes))) {
+  SmallVector<OpFoldResult> iterOffsets, iterSizes;
+  if (failed(getIterationDomainTileFromOperandTiles(builder, operandNumbers,
+                                                    allOffsets, allSizes,
+                                                    iterOffsets, iterSizes))) {
     return failure();
   }
-
-  Location loc = getLoc();
-  OpFoldResult logicalMOffset =
-      multiplyByHmxTileSize(builder, loc, iterDomainOffsets[0]);
-  OpFoldResult logicalNOffset =
-      multiplyByHmxTileSize(builder, loc, iterDomainOffsets[1]);
-  SmallVector<OpFoldResult> destOffsets = {logicalMOffset, logicalNOffset};
-  SmallVector<OpFoldResult> destSizes =
-      getClippedHmxTileSizes(builder, loc, getDest(), destOffsets);
-  OpFoldResult one = builder.getIndexAttr(1);
-  SmallVector<OpFoldResult> destStrides(2, one);
-  auto destSlice = tensor::ExtractSliceOp::create(
-      builder, loc, getDest(), destOffsets, destSizes, destStrides);
-
-  Type resultType = destSlice.getType();
+  auto sourceType = cast<RankedTensorType>(getSource().getType());
+  int64_t batchRank = getGridBatchRank(getSource());
+  Value destSlice = extractUnpackDestSlice(
+      builder, getLoc(), getDest(), batchRank, sourceType.getDimSize(batchRank),
+      sourceType.getDimSize(batchRank + 1), iterOffsets, iterSizes);
   // Keep the original source operand here. The SCF consumer-fusion utility
   // replaces this operand with the already-computed producer tile after this
   // hook returns.
   auto tiledOp =
-      TensorHmxUnpackOp::create(builder, loc, resultType, getSource(),
-                                destSlice.getResult(), getDimAttr());
+      TensorHmxUnpackOp::create(builder, getLoc(), destSlice.getType(),
+                                getSource(), destSlice, getMode());
   return TilingResult{
       {tiledOp},
       SmallVector<Value>(tiledOp->getResults()),
-      {destSlice},
+      {destSlice.getDefiningOp()},
   };
 }
 
-/// Projects a complete packed source tile onto the (M, N) iteration grid.
+/// Projects complete packed source tiles onto the outer grid.
 LogicalResult TensorHmxUnpackOp::getIterationDomainTileFromOperandTiles(
     OpBuilder &builder, ArrayRef<unsigned> operandNumbers,
     ArrayRef<SmallVector<OpFoldResult>> allOffsets,
     ArrayRef<SmallVector<OpFoldResult>> allSizes,
     SmallVectorImpl<OpFoldResult> &iterDomainOffsets,
     SmallVectorImpl<OpFoldResult> &iterDomainSizes) {
-  if (operandNumbers.size() != allOffsets.size() ||
-      operandNumbers.size() != allSizes.size()) {
+  if (!isOpFusableWithProducerSlices(operandNumbers, allOffsets, allSizes)) {
     return failure();
   }
-  // The packed source is the only operand that can carry a fused producer
-  // tile, so a well-formed request names exactly one slice of operand 0.
-  if (operandNumbers.size() != 1 || operandNumbers[0] != 0) {
-    return failure();
-  }
-  if (!hasTileAlignedLogicalDest(cast<RankedTensorType>(getDest().getType()))) {
-    return failure();
-  }
-
-  auto sourceType = cast<RankedTensorType>(getSource().getType());
-  if (!isSingleFullHmxTileSlice(sourceType, allOffsets[0], allSizes[0])) {
-    return failure();
-  }
-
-  iterDomainOffsets.assign({allOffsets[0][0], allOffsets[0][1]});
-  iterDomainSizes.assign({allSizes[0][0], allSizes[0][1]});
+  int64_t outerRank = getGridBatchRank(getSource()) + 2;
+  iterDomainOffsets.assign(allOffsets[0].begin(),
+                           allOffsets[0].begin() + outerRank);
+  iterDomainSizes.assign(allSizes[0].begin(), allSizes[0].begin() + outerRank);
   return success();
 }
 
-/// Maps an (M, N) iteration tile to its in-bounds logical result coordinates.
+/// Maps an iteration tile to its in-bounds logical result coordinates.
 LogicalResult TensorHmxUnpackOp::getResultTilePosition(
     OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
     ArrayRef<OpFoldResult> sizes, SmallVector<OpFoldResult> &resultOffsets,
     SmallVector<OpFoldResult> &resultSizes) {
-  if (resultNumber != 0 || offsets.size() != 2 || sizes.size() != 2) {
+  auto sourceType = cast<RankedTensorType>(getSource().getType());
+  if (resultNumber != 0 || sourceType.getRank() == kHmxTileRank) {
     return failure();
   }
-
-  // The verifier ties the result to the rank-2 destination, so the extents are
-  // read from the `dest` operand rather than from this op's own result.
-  Location loc = getLoc();
-  resultOffsets = {multiplyByHmxTileSize(builder, loc, offsets[0]),
-                   multiplyByHmxTileSize(builder, loc, offsets[1])};
-  resultSizes = getClippedHmxTileSizes(builder, loc, getDest(), resultOffsets);
+  int64_t batchRank = getGridBatchRank(getSource());
+  if (offsets.size() != static_cast<size_t>(batchRank + 2)) {
+    return failure();
+  }
+  // The verifier ties the result to the destination, so the extents are read
+  // from the `dest` operand rather than from this op's own result.
+  getUnpackDestRange(builder, getLoc(), getDest(), batchRank,
+                     sourceType.getDimSize(batchRank),
+                     sourceType.getDimSize(batchRank + 1), offsets, sizes,
+                     resultOffsets, resultSizes);
   return success();
 }
 
-/// Maps a logical result tile back to the packed source tile grid.
+/// Maps a logical result tile of exactly one output tile per batch back to
+/// the source grid (consumer fusion of an unpack's result).
 FailureOr<TilingResult> TensorHmxUnpackOp::generateResultTileValue(
     OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
     ArrayRef<OpFoldResult> sizes) {
-  if (resultNumber != 0 || offsets.size() != 2 || sizes.size() != 2) {
+  auto sourceType = cast<RankedTensorType>(getSource().getType());
+  if (resultNumber != 0 || sourceType.getRank() == kHmxTileRank) {
     return failure();
   }
-
+  int64_t batchRank = getGridBatchRank(getSource());
   auto resultType = cast<RankedTensorType>(getResult().getType());
-  if (!isSingleLogicalHmxResultTile(resultType, offsets, sizes)) {
+  if (offsets.size() != static_cast<size_t>(batchRank + 2) ||
+      sizes.size() != offsets.size() ||
+      !isSingleLogicalHmxResultTile(resultType, batchRank,
+                                    offsets.drop_front(batchRank),
+                                    sizes.drop_front(batchRank))) {
     return failure();
   }
-
   Location loc = getLoc();
   AffineExpr d0;
   bindDims(builder.getContext(), d0);
@@ -628,12 +798,12 @@ FailureOr<TilingResult> TensorHmxUnpackOp::generateResultTileValue(
     return affine::makeComposedFoldedAffineApply(
         builder, loc, d0.floorDiv(kHmxLogicalTileSize), value);
   };
-
-  SmallVector<OpFoldResult> iterDomainOffsets = {toTileOffset(offsets[0]),
-                                                 toTileOffset(offsets[1])};
-  SmallVector<OpFoldResult> iterDomainSizes = {builder.getIndexAttr(1),
-                                               builder.getIndexAttr(1)};
-  return getTiledImplementation(builder, iterDomainOffsets, iterDomainSizes);
+  SmallVector<OpFoldResult> iterOffsets(offsets.take_front(batchRank));
+  SmallVector<OpFoldResult> iterSizes(sizes.take_front(batchRank));
+  iterOffsets.append(
+      {toTileOffset(offsets[batchRank]), toTileOffset(offsets[batchRank + 1])});
+  iterSizes.append({builder.getIndexAttr(1), builder.getIndexAttr(1)});
+  return getTiledImplementation(builder, iterOffsets, iterSizes);
 }
 
 // Inner-tile alignment hints describe linalg pack/unpack dimensions. HMX
@@ -645,6 +815,18 @@ FailureOr<TilingResult> TensorHmxMatmulOp::getTiledImplementation(
 }
 
 FailureOr<TilingResult> TensorHmxMatmulOp::generateResultTileValue(
+    OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes, ArrayRef<InnerTileAlignment>) {
+  return generateResultTileValue(builder, resultNumber, offsets, sizes);
+}
+
+FailureOr<TilingResult> TensorHmxPackOp::getTiledImplementation(
+    OpBuilder &builder, ArrayRef<OpFoldResult> offsets,
+    ArrayRef<OpFoldResult> sizes, ArrayRef<InnerTileAlignment>) {
+  return getTiledImplementation(builder, offsets, sizes);
+}
+
+FailureOr<TilingResult> TensorHmxPackOp::generateResultTileValue(
     OpBuilder &builder, unsigned resultNumber, ArrayRef<OpFoldResult> offsets,
     ArrayRef<OpFoldResult> sizes, ArrayRef<InnerTileAlignment>) {
   return generateResultTileValue(builder, resultNumber, offsets, sizes);

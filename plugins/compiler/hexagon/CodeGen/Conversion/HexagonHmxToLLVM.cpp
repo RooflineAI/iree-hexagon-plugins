@@ -101,6 +101,13 @@ struct ConvertPackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxPackOp> {
   LogicalResult
   matchAndRewrite(IREE::Hexagon::HmxPackOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    // Only the single-matrix, row-major form has a lowering so far; it calls
+    // the single-matrix kernels.
+    if (cast<MemRefType>(op.getSource().getType()).getRank() != 2 ||
+        op.getGridOrder() != IREE::Hexagon::HmxGridOrder::RowMajor) {
+      return op.emitOpError("a batched or column-major HMX pack has no "
+                            "runtime lowering yet");
+    }
     Location loc = op.getLoc();
     Buffer source(op.getSource(), adaptor.getSource());
     Buffer dest(op.getDest(), adaptor.getDest());
@@ -133,6 +140,13 @@ struct ConvertUnpackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxUnpackOp> {
   LogicalResult
   matchAndRewrite(IREE::Hexagon::HmxUnpackOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    // Only the single-matrix, accumulate form has a lowering so far; it calls
+    // the single-matrix kernels.
+    if (cast<MemRefType>(op.getDest().getType()).getRank() != 2 ||
+        op.getMode() != IREE::Hexagon::HmxReadoutMode::Accumulate) {
+      return op.emitOpError("a batched, overwrite or narrow HMX unpack has no "
+                            "runtime lowering yet");
+    }
     Location loc = op.getLoc();
     Buffer source(op.getSource(), adaptor.getSource());
     Buffer dest(op.getDest(), adaptor.getDest());

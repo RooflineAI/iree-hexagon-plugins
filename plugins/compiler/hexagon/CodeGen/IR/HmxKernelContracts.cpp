@@ -84,6 +84,7 @@ checkHmxPackKernelCall(const HmxPackKernelCall &call) {
         std::pair{"destination batch stride", call.destBatchStride},
         std::pair{"source batch stride", call.sourceBatchStride},
         std::pair{"source stride", call.sourceStride},
+        std::pair{"source element stride", call.sourceElementStride},
         std::pair{"rows", call.actualRows},
         std::pair{"columns", call.actualCols},
         std::pair{"row tiles", call.rowTiles},
@@ -100,6 +101,10 @@ checkHmxPackKernelCall(const HmxPackKernelCall &call) {
   if ((call.flags & ~int64_t{IREE_HEXAGON_HMX_PACK_VALID_FLAGS}) != 0) {
     return "pack flags (" + std::to_string(call.flags) +
            ") have bits other than SOURCE_TRANSPOSED and GRID_COLUMN_MAJOR";
+  }
+  if (call.sourceElementStride != 1) {
+    return "source rows must be contiguous (element stride " +
+           std::to_string(call.sourceElementStride) + ")";
   }
   if (std::optional<std::string> error =
           checkGrid(call.batchCount, call.actualRows, call.actualCols,
@@ -118,6 +123,7 @@ checkHmxUnpackKernelCall(const HmxUnpackKernelCall &call) {
         std::pair{"destination batch stride", call.destBatchStride},
         std::pair{"source batch stride", call.sourceBatchStride},
         std::pair{"destination stride", call.destStride},
+        std::pair{"destination element stride", call.destElementStride},
         std::pair{"rows", call.actualRows},
         std::pair{"columns", call.actualCols},
         std::pair{"row tiles", call.rowTiles},
@@ -135,6 +141,10 @@ checkHmxUnpackKernelCall(const HmxUnpackKernelCall &call) {
       call.mode != IREE_HEXAGON_HMX_UNPACK_OVERWRITE) {
     return "unpack mode (" + std::to_string(call.mode) +
            ") is neither ACCUMULATE nor OVERWRITE";
+  }
+  if (call.destElementStride != 1) {
+    return "destination rows must be contiguous (element stride " +
+           std::to_string(call.destElementStride) + ")";
   }
   if (std::optional<std::string> error =
           checkGrid(call.batchCount, call.actualRows, call.actualCols,

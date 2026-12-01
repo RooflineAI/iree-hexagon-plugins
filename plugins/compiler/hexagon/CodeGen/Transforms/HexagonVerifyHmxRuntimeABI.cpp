@@ -123,12 +123,12 @@ FailureOr<int64_t> getViewExtentBound(Value value, int64_t dim) {
   return failure();
 }
 
-LogicalResult verifyDynamicDimensionFits(Operation *op, Value value,
-                                         int64_t dim, int64_t maximum,
-                                         StringRef role) {
+// An upper bound of dimension `dim` of the memref `value`: its static size,
+// or the tighter of the value-bounds analysis and the view-extent bound.
+FailureOr<int64_t> getDimensionUpperBound(Value value, int64_t dim) {
   auto type = cast<ShapedType>(value.getType());
   if (!type.isDynamicDim(dim)) {
-    return success();
+    return type.getDimSize(dim);
   }
   FailureOr<int64_t> upperBound =
       ValueBoundsConstraintSet::computeConstantBound(
@@ -139,6 +139,17 @@ LogicalResult verifyDynamicDimensionFits(Operation *op, Value value,
     upperBound =
         succeeded(upperBound) ? std::min(*upperBound, *extent) : *extent;
   }
+  return upperBound;
+}
+
+LogicalResult verifyDynamicDimensionFits(Operation *op, Value value,
+                                         int64_t dim, int64_t maximum,
+                                         StringRef role) {
+  auto type = cast<ShapedType>(value.getType());
+  if (!type.isDynamicDim(dim)) {
+    return success();
+  }
+  FailureOr<int64_t> upperBound = getDimensionUpperBound(value, dim);
   if (failed(upperBound)) {
     return op->emitOpError() << "could not prove an upper bound for " << role
                              << " dimension " << dim;
@@ -149,6 +160,61 @@ LogicalResult verifyDynamicDimensionFits(Operation *op, Value value,
            << ", exceeding the supported maximum " << maximum;
   }
   return success();
+}
+
+// Checks the kernel call that lowers `op` against the kernel's contract
+// (HmxKernelContracts.h). Dynamic matrix extents are replaced by their proven
+// upper bounds; anything else the call needs and the types do not give fails.
+template <typename CallT>
+LogicalResult
+verifyKernelContract(Operation *op, const CallT &call,
+                     std::optional<std::string> (*check)(const CallT &)) {
+  if (std::optional<std::string> error = check(call)) {
+    return op->emitOpError() << "violates the HMX kernel contract: " << *error;
+  }
+  return success();
+}
+
+std::optional<int64_t> boundOrUnknown(Value value, int64_t dim) {
+  FailureOr<int64_t> bound = getDimensionUpperBound(value, dim);
+  return succeeded(bound) ? *bound : IREE::Hexagon::kUnknownHmxKernelArgument;
+}
+
+LogicalResult verifyPackKernelContract(IREE::Hexagon::HmxPackOp op) {
+  auto sourceType = cast<MemRefType>(op.getSource().getType());
+  int64_t batchRank = sourceType.getRank() - 2;
+  int64_t dim = op.getDim();
+  return verifyKernelContract(
+      op,
+      IREE::Hexagon::getHmxPackKernelCall(
+          sourceType, cast<MemRefType>(op.getDest().getType()), dim,
+          op.getGridOrder(), boundOrUnknown(op.getSource(), batchRank + dim),
+          boundOrUnknown(op.getSource(), batchRank + 1 - dim)),
+      &IREE::Hexagon::checkHmxPackKernelCall);
+}
+
+LogicalResult verifyUnpackKernelContract(IREE::Hexagon::HmxUnpackOp op) {
+  auto destType = cast<MemRefType>(op.getDest().getType());
+  int64_t batchRank = destType.getRank() - 2;
+  return verifyKernelContract(op,
+                              IREE::Hexagon::getHmxUnpackKernelCall(
+                                  cast<MemRefType>(op.getSource().getType()),
+                                  destType, op.getMode(),
+                                  boundOrUnknown(op.getDest(), batchRank),
+                                  boundOrUnknown(op.getDest(), batchRank + 1)),
+                              &IREE::Hexagon::checkHmxUnpackKernelCall);
+}
+
+// Whether the op is lowered to the single-matrix kernels, whose rows must be
+// vector aligned; the batch kernels take rows at any address.
+bool usesSingleMatrixKernel(IREE::Hexagon::HmxPackOp op) {
+  return cast<MemRefType>(op.getSource().getType()).getRank() == 2 &&
+         op.getGridOrder() == IREE::Hexagon::HmxGridOrder::RowMajor;
+}
+
+bool usesSingleMatrixKernel(IREE::Hexagon::HmxUnpackOp op) {
+  return cast<MemRefType>(op.getDest().getType()).getRank() == 2 &&
+         op.getMode() == IREE::Hexagon::HmxReadoutMode::Accumulate;
 }
 
 LogicalResult verifyDynamicGridCoverage(Operation *op, Value grid, Value matrix,
@@ -170,6 +236,23 @@ LogicalResult verifyDynamicGridCoverage(Operation *op, Value grid, Value matrix,
 
 LogicalResult verifyPackRuntimePreconditions(IREE::Hexagon::HmxPackOp op,
                                              DataFlowSolver &solver) {
+  if (!usesSingleMatrixKernel(op)) {
+    // The batch kernel needs a VTCM source at any address and an aligned,
+    // contiguous grid; the rest is its argument contract.
+    if (failed(verifyRuntimeBufferPlacementAndAlignment(
+            op, op.getSource(), "source", /*requiredAlignment=*/2, solver)) ||
+        failed(verifyRuntimeBufferPlacementAndAlignment(
+            op, op.getDest(), "destination", IREE::Hexagon::kHmxAlignment,
+            solver))) {
+      return failure();
+    }
+    if (!cast<MemRefType>(op.getDest().getType()).getLayout().isIdentity()) {
+      return op.emitOpError(
+                 "destination must be a contiguous [..., 16, 32, 2] tile grid"),
+             failure();
+    }
+    return verifyPackKernelContract(op);
+  }
   if (failed(verifyRuntimeBufferPlacementAndAlignment(
           op, op.getSource(), "source", kHalfVectorAlignment, solver)) ||
       failed(verifyRuntimeBufferPlacementAndAlignment(
@@ -189,14 +272,38 @@ LogicalResult verifyPackRuntimePreconditions(IREE::Hexagon::HmxPackOp op,
                "destination must be a contiguous [..., 16, 32, 2] tile grid"),
            failure();
   }
-  return verifyDynamicGridCoverage(op, op.getDest(), op.getSource(),
-                                   op.getDim() == 1, "source");
+  if (failed(verifyDynamicGridCoverage(op, op.getDest(), op.getSource(),
+                                       op.getDim() == 1, "source"))) {
+    return failure();
+  }
+  return verifyPackKernelContract(op);
 }
 
 LogicalResult verifyUnpackRuntimePreconditions(IREE::Hexagon::HmxUnpackOp op,
                                                DataFlowSolver &solver) {
   auto sourceType = cast<MemRefType>(op.getSource().getType());
   auto destType = cast<MemRefType>(op.getDest().getType());
+  if (!usesSingleMatrixKernel(op)) {
+    // The batch kernels need a VTCM destination at any element address and an
+    // aligned, contiguous grid; the rest is their argument contract.
+    int64_t elementBytes =
+        IREE::Hexagon::getHmxElementSizeBytes(destType.getElementType());
+    if (failed(verifyRuntimeBufferPlacementAndAlignment(
+            op, op.getSource(), "source", IREE::Hexagon::kHmxAlignment,
+            solver)) ||
+        failed(verifyRuntimeBufferPlacementAndAlignment(
+            op, op.getDest(), "destination", elementBytes, solver))) {
+      return failure();
+    }
+    bool sourceIsTile = sourceType.getRank() == IREE::Hexagon::kHmxTileRank;
+    if (sourceIsTile ? !hasContiguousTileSuffixLayout(sourceType)
+                     : !sourceType.getLayout().isIdentity()) {
+      return op.emitOpError(
+                 "source must use a contiguous [..., 16, 32, 2] tile layout"),
+             failure();
+    }
+    return verifyUnpackKernelContract(op);
+  }
   int64_t destAlignment =
       destType.getElementType().isF16() ? kHalfVectorAlignment : kHvxAlignment;
   if (failed(verifyRuntimeBufferPlacementAndAlignment(
@@ -222,8 +329,11 @@ LogicalResult verifyUnpackRuntimePreconditions(IREE::Hexagon::HmxUnpackOp op,
            failure();
   }
   if (sourceIsGrid) {
-    return verifyDynamicGridCoverage(op, op.getSource(), op.getDest(), false,
-                                     "source");
+    if (failed(verifyDynamicGridCoverage(op, op.getSource(), op.getDest(),
+                                         false, "source"))) {
+      return failure();
+    }
+    return verifyUnpackKernelContract(op);
   }
   for (unsigned dim : {0u, 1u}) {
     if (failed(verifyDynamicDimensionFits(op, op.getDest(), dim,
@@ -232,7 +342,7 @@ LogicalResult verifyUnpackRuntimePreconditions(IREE::Hexagon::HmxUnpackOp op,
       return failure();
     }
   }
-  return success();
+  return verifyUnpackKernelContract(op);
 }
 
 LogicalResult

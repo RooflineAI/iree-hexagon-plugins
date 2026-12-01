@@ -37,9 +37,9 @@ func.func private @lower_layout_ops(
   %acc_aligned = memref.assume_alignment %acc, 2048 : memref<16x32x2xf16, 1>
   %dst_aligned = memref.assume_alignment %dst, 128 : memref<32x32xf32, strided<[512, 1], offset: ?>, 1>
   iree_hexagon.hmx.pack ins(%src_aligned : memref<32x512xf16, strided<[512, 1], offset: ?>, 1>)
-      outs(%packed_aligned : memref<1x16x16x32x2xf16, 1>) <dim = 0>
+      outs(%packed_aligned : memref<1x16x16x32x2xf16, 1>) <grid_order = row_major, dim = 0>
   iree_hexagon.hmx.unpack ins(%acc_aligned : memref<16x32x2xf16, 1>)
-      outs(%dst_aligned : memref<32x32xf32, strided<[512, 1], offset: ?>, 1>) <dim = 0>
+      outs(%dst_aligned : memref<32x32xf32, strided<[512, 1], offset: ?>, 1>) <mode = accumulate>
   return
 }
 
@@ -64,7 +64,7 @@ func.func @lower_aligned_tiled_unpack() {
       : memref<512x512xf32, 1> to memref<32x32xf32, strided<[512, 1], offset: ?>, 1>
   iree_hexagon.hmx.unpack ins(%acc_tile : memref<16x32x2xf16, strided<[64, 2, 1], offset: ?>, 1>)
       outs(%dst_tile : memref<32x32xf32, strided<[512, 1], offset: ?>, 1>)
-      <dim = 0>
+      <mode = accumulate>
   return
 }
 
@@ -88,7 +88,7 @@ func.func @lower_bounded_dynamic_pack() {
   %packed = hexagonmem.alloc() <alignment = 2048>
       : memref<2x2x16x32x2xf16, 1>
   iree_hexagon.hmx.pack ins(%source : memref<?x64xf16, strided<[64, 1]>, 1>)
-      outs(%packed : memref<2x2x16x32x2xf16, 1>) <dim = 0>
+      outs(%packed : memref<2x2x16x32x2xf16, 1>) <grid_order = row_major, dim = 0>
   return
 }
 
@@ -109,7 +109,7 @@ func.func @lower_bounded_dynamic_rank3_unpack() {
       : memref<32x32xf32, 1>
       to memref<32x?xf32, strided<[32, 1]>, 1>
   iree_hexagon.hmx.unpack ins(%source : memref<16x32x2xf16, 1>)
-      outs(%dest : memref<32x?xf32, strided<[32, 1]>, 1>) <dim = 0>
+      outs(%dest : memref<32x?xf32, strided<[32, 1]>, 1>) <mode = accumulate>
   return
 }
 
@@ -132,7 +132,7 @@ func.func private @lower_transposed_pack(
   %src_aligned = memref.assume_alignment %src, 128 : memref<32x512xf16, strided<[512, 1], offset: ?>, 1>
   %packed_aligned = memref.assume_alignment %packed, 2048 : memref<16x1x16x32x2xf16, 1>
   iree_hexagon.hmx.pack ins(%src_aligned : memref<32x512xf16, strided<[512, 1], offset: ?>, 1>)
-      outs(%packed_aligned : memref<16x1x16x32x2xf16, 1>) <dim = 1>
+      outs(%packed_aligned : memref<16x1x16x32x2xf16, 1>) <grid_order = row_major, dim = 1>
   return
 }
 
@@ -150,7 +150,7 @@ func.func private @lower_unpack_f16_dest(
   %dst_aligned = memref.assume_alignment %dst, 128 : memref<32x32xf16, strided<[512, 1], offset: ?>, 1>
   iree_hexagon.hmx.unpack ins(%acc_aligned : memref<1x1x16x32x2xf16, 1>)
       outs(%dst_aligned : memref<32x32xf16, strided<[512, 1], offset: ?>, 1>)
-      <dim = 0>
+      <mode = accumulate>
   return
 }
 
@@ -173,7 +173,7 @@ func.func private @lower_unpack_grid(
   %dst_aligned = memref.assume_alignment %dst, 128 : memref<64x96xf32, strided<[128, 1], offset: ?>, 1>
   iree_hexagon.hmx.unpack ins(%acc_aligned : memref<2x3x16x32x2xf16, 1>)
       outs(%dst_aligned : memref<64x96xf32, strided<[128, 1], offset: ?>, 1>)
-      <dim = 0>
+      <mode = accumulate>
   return
 }
 

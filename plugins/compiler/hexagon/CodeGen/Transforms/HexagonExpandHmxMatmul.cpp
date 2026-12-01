@@ -67,18 +67,20 @@ static MemRefType getIdentityLayoutType(MemRefType type) {
                          MemRefLayoutAttrInterface{}, type.getMemorySpace());
 }
 
-/// Creates the physical accumulator-read tile for a singleton rank-5 grid.
+/// Creates the physical accumulator-read tile for a singleton grid with
+/// `batchRank` leading unit batch dims.
 static Value createAccumulatorReadSubview(OpBuilder &builder, Location loc,
-                                          Value grid) {
+                                          Value grid, int64_t batchRank) {
   auto gridType = cast<MemRefType>(grid.getType());
   OpFoldResult zero = builder.getIndexAttr(0);
   OpFoldResult one = builder.getIndexAttr(1);
-  SmallVector<OpFoldResult> offsets(IREE::Hexagon::kHmxTileGridRank, zero);
-  SmallVector<OpFoldResult> sizes = {
-      one, one, builder.getIndexAttr(IREE::Hexagon::kHmxTileRows),
-      builder.getIndexAttr(IREE::Hexagon::kHmxTileColumns),
-      builder.getIndexAttr(IREE::Hexagon::kHmxTileInterleave)};
-  SmallVector<OpFoldResult> strides(IREE::Hexagon::kHmxTileGridRank, one);
+  int64_t rank = IREE::Hexagon::kHmxTileGridRank + batchRank;
+  SmallVector<OpFoldResult> offsets(rank, zero);
+  SmallVector<OpFoldResult> sizes(batchRank + 2, one);
+  sizes.append({builder.getIndexAttr(IREE::Hexagon::kHmxTileRows),
+                builder.getIndexAttr(IREE::Hexagon::kHmxTileColumns),
+                builder.getIndexAttr(IREE::Hexagon::kHmxTileInterleave)});
+  SmallVector<OpFoldResult> strides(rank, one);
   SmallVector<int64_t> resultShape = {IREE::Hexagon::kHmxTileRows,
                                       IREE::Hexagon::kHmxTileColumns,
                                       IREE::Hexagon::kHmxTileInterleave};
@@ -238,9 +240,15 @@ struct HexagonExpandHmxMatmulPass final
     // singleton M and N grids whenever the accumulator is the rank-3 tile; this
     // check extends that to the rank-5 accumulator form, because expansion
     // supports only one M/N output tile.
-    if (lhsTy.getDimSize(0) != 1 || rhsTy.getDimSize(1) != 1) {
-      return op.emitError(
-          "hmx.matmul expansion expects singleton M and N tile grids");
+    int64_t batchRank = lhsTy.getRank() - IREE::Hexagon::kHmxTileGridRank;
+    bool rhsRowMajor =
+        op.getRhsGridOrder() == IREE::Hexagon::HmxGridOrder::RowMajor;
+    int64_t nDim = batchRank + (rhsRowMajor ? 1 : 0);
+    int64_t kDim = batchRank + (rhsRowMajor ? 0 : 1);
+    if (lhsTy.getDimSize(batchRank) != 1 || rhsTy.getDimSize(nDim) != 1 ||
+        (batchRank == 1 && lhsTy.getDimSize(0) != 1)) {
+      return op.emitError("hmx.matmul expansion expects singleton batch, M "
+                          "and N tile grids");
     }
 
     // Alignment repair preserves the operand shapes, so the checks above hold
@@ -252,7 +260,7 @@ struct HexagonExpandHmxMatmulPass final
     }
 
     // K comes from the number of activation K tiles.
-    int64_t kTiles = lhsTy.getShape()[1];
+    int64_t kTiles = lhsTy.getShape()[batchRank + 1];
     int64_t k = IREE::Hexagon::getHmxElementCapacity(kTiles);
 
     auto accType =
@@ -264,12 +272,14 @@ struct HexagonExpandHmxMatmulPass final
     rewriter.setInsertionPoint(op);
     Value acc;
     Value obsoleteAcc;
-    if (IREE::Hexagon::isHmxTileGrid(accTy)) {
+    // A grid (rank 5, or rank 6 with a batch dim), or the rank-3 tile itself.
+    if (accTy.getRank() >= IREE::Hexagon::kHmxTileGridRank) {
       FailureOr<Value> alignedGrid = getAlignedPackedScratch(originalAcc);
       if (failed(alignedGrid)) {
         return failure();
       }
-      acc = createAccumulatorReadSubview(rewriter, loc, *alignedGrid);
+      acc =
+          createAccumulatorReadSubview(rewriter, loc, *alignedGrid, batchRank);
     } else {
       obsoleteAcc = originalAcc;
       acc = getAccReadScratch(accTy);
@@ -296,30 +306,35 @@ struct HexagonExpandHmxMatmulPass final
                 arith::ConstantIndexOp::create(
                     b, loc, IREE::Hexagon::kHmxLogicalTileSize));
 
-            SmallVector<OpFoldResult> unitStrides = {
-                b.getIndexAttr(1), b.getIndexAttr(1), b.getIndexAttr(1),
-                b.getIndexAttr(1), b.getIndexAttr(1)};
-            SmallVector<OpFoldResult> lhsOffsets = {
-                b.getIndexAttr(0), kTile, b.getIndexAttr(0), b.getIndexAttr(0),
-                b.getIndexAttr(0)};
-            SmallVector<OpFoldResult> lhsSizes = {
-                b.getIndexAttr(1), b.getIndexAttr(1),
-                b.getIndexAttr(IREE::Hexagon::kHmxTileRows),
-                b.getIndexAttr(IREE::Hexagon::kHmxTileColumns),
-                b.getIndexAttr(IREE::Hexagon::kHmxTileInterleave)};
-            Value lhsTile = memref::SubViewOp::create(
-                b, loc, lhsBase, lhsOffsets, lhsSizes, unitStrides);
-
-            SmallVector<OpFoldResult> rhsOffsets = {
-                kTile, b.getIndexAttr(0), b.getIndexAttr(0), b.getIndexAttr(0),
-                b.getIndexAttr(0)};
-            SmallVector<OpFoldResult> rhsSizes = {
-                b.getIndexAttr(1), b.getIndexAttr(1),
-                b.getIndexAttr(IREE::Hexagon::kHmxTileRows),
-                b.getIndexAttr(IREE::Hexagon::kHmxTileColumns),
-                b.getIndexAttr(IREE::Hexagon::kHmxTileInterleave)};
-            Value rhsTile = memref::SubViewOp::create(
-                b, loc, rhsBase, rhsOffsets, rhsSizes, unitStrides);
+            // One [16, 32, 2] tile at K tile `kTile` of each grid: lhs is
+            // [B?, 1, K, ...], rhs [B?, K, 1, ...] or [B?, 1, K, ...].
+            auto tileAt = [&](Value grid, int64_t kGridDim) -> Value {
+              int64_t rank = batchRank + IREE::Hexagon::kHmxTileGridRank;
+              SmallVector<OpFoldResult> offsets(rank, b.getIndexAttr(0));
+              offsets[kGridDim] = kTile;
+              SmallVector<OpFoldResult> sizes(batchRank + 2, b.getIndexAttr(1));
+              sizes.append({b.getIndexAttr(IREE::Hexagon::kHmxTileRows),
+                            b.getIndexAttr(IREE::Hexagon::kHmxTileColumns),
+                            b.getIndexAttr(IREE::Hexagon::kHmxTileInterleave)});
+              SmallVector<OpFoldResult> strides(rank, b.getIndexAttr(1));
+              if (batchRank == 0) {
+                return memref::SubViewOp::create(b, loc, grid, offsets, sizes,
+                                                 strides);
+              }
+              // Drop the unit batch dim: the MMA takes a [1, 1, 16, 32, 2]
+              // tile.
+              MemRefType tileType =
+                  memref::SubViewOp::inferRankReducedResultType(
+                      {1, 1, IREE::Hexagon::kHmxTileRows,
+                       IREE::Hexagon::kHmxTileColumns,
+                       IREE::Hexagon::kHmxTileInterleave},
+                      cast<MemRefType>(grid.getType()), offsets, sizes,
+                      strides);
+              return memref::SubViewOp::create(b, loc, tileType, grid, offsets,
+                                               sizes, strides);
+            };
+            Value lhsTile = tileAt(lhsBase, batchRank + 1);
+            Value rhsTile = tileAt(rhsBase, kDim);
 
             Value next = IREE::Hexagon::HmxMmaOp::create(
                              b, loc, accType, lhsTile, rhsTile, accIn)

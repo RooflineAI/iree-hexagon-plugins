@@ -9,11 +9,11 @@ func.func @reject_untiled_output_grid(
     %lhs: memref<2x16x16x32x2xf16, 1>,
     %rhs: memref<16x3x16x32x2xf16, 1>,
     %acc: memref<2x3x16x32x2xf16, 1>) {
-  // expected-error @+1 {{hmx.matmul expansion expects singleton M and N tile grids}}
+  // expected-error @+1 {{hmx.matmul expansion expects singleton batch, M and N tile grids}}
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<2x16x16x32x2xf16, 1>,
                        memref<16x3x16x32x2xf16, 1>)
-      outs(%acc : memref<2x3x16x32x2xf16, 1>)
+      outs(%acc : memref<2x3x16x32x2xf16, 1>) <rhs_grid_order = row_major>
   return
 }
 
@@ -30,6 +30,6 @@ func.func @reject_unalignable_block_argument(
   %acc = hexagonmem.alloc() <alignment = 2048> : memref<16x32x2xf16, 1>
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>)
-      outs(%acc : memref<16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <rhs_grid_order = row_major>
   return
 }

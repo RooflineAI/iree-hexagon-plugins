@@ -60,7 +60,7 @@ func.func private @reject_unexpanded_hmx_matmul(
     %rhs: memref<1x1x16x32x2xf16, 1>,
     %acc: memref<16x32x2xf16, 1>) {
   // expected-error @+1 {{failed to legalize operation 'iree_hexagon.hmx.matmul' that was explicitly marked illegal}}
-  iree_hexagon.hmx.matmul ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>) outs(%acc : memref<16x32x2xf16, 1>)
+  iree_hexagon.hmx.matmul ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>) outs(%acc : memref<16x32x2xf16, 1>) <rhs_grid_order = row_major>
   return
 }
 
@@ -125,5 +125,30 @@ func.func @reject_conflicting_vtcm_alloc_declaration_hexagonmem() {
   // expected-error @+1 {{can not declare 'hexagon_runtime_vtcm_alloc' to allocate from the dispatch's VTCM partition}}
   %buf = hexagonmem.alloc() <alignment = 2048> : memref<4xf32, 1>
   hexagonmem.dealloc %buf : memref<4xf32, 1>
+  return
+}
+
+// -----
+
+// Batched packs and unpacks and the new read-out modes have no runtime
+// lowering yet: they fail here instead of reaching the single-matrix kernels.
+func.func private @reject_unlowered_batched_pack(
+    %source: memref<2x32x32xf16, 1>,
+    %dest: memref<2x1x1x16x32x2xf16, 1>) {
+  // expected-error @+2 {{a batched or column-major HMX pack has no runtime lowering yet}}
+  // expected-error @+1 {{failed to legalize operation 'iree_hexagon.hmx.pack'}}
+  iree_hexagon.hmx.pack ins(%source : memref<2x32x32xf16, 1>)
+      outs(%dest : memref<2x1x1x16x32x2xf16, 1>) <grid_order = row_major, dim = 0>
+  return
+}
+
+// -----
+
+func.func private @reject_unlowered_overwrite_unpack(
+    %source: memref<16x32x2xf16, 1>, %dest: memref<32x32xf32, 1>) {
+  // expected-error @+2 {{a batched, overwrite or narrow HMX unpack has no runtime lowering yet}}
+  // expected-error @+1 {{failed to legalize operation 'iree_hexagon.hmx.unpack'}}
+  iree_hexagon.hmx.unpack ins(%source : memref<16x32x2xf16, 1>)
+      outs(%dest : memref<32x32xf32, 1>) <mode = overwrite>
   return
 }

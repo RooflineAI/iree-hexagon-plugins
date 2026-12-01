@@ -86,4 +86,52 @@ def IREEHexagon_ProfilerZone :
       IREEHexagon_ProfilerZoneUnknown
     ]>;
 
+//===----------------------------------------------------------------------===//
+// HMX operand layouts and read-out modes.
+//===----------------------------------------------------------------------===//
+
+// Order of the tiles of a packed HMX grid. A grid packs a logical matrix
+// [rows][cols] whose rows are the interleaved axis (K for B, M for A) into
+// tiles [16, 32, 2]: tile (r, c) holds
+//   tile[p, q, s] = matrix[32 * r + 2 * p + s, 32 * c + q].
+def IREEHexagon_HmxGridOrderRowMajor :
+    I32EnumAttrCase<"RowMajor", 0, "row_major">;
+def IREEHexagon_HmxGridOrderColumnMajor :
+    I32EnumAttrCase<"ColumnMajor", 1, "column_major">;
+
+def IREEHexagon_HmxGridOrder :
+    IREEHexagon_I32EnumAttr<"HmxGridOrder",
+                            "Order of the tiles of a packed HMX grid", [
+      IREEHexagon_HmxGridOrderRowMajor, IREEHexagon_HmxGridOrderColumnMajor
+    ]> {
+  let description = [{
+    `row_major`: the grid is [row_tiles, col_tiles, 16, 32, 2].
+    `column_major`: the grid is [col_tiles, row_tiles, 16, 32, 2]; for a
+    weight B ([K][N], rows = K) this is the N-major grid, in which each column
+    of tiles, all of K, is contiguous.
+  }];
+}
+
+// How an HMX unpack writes its destination.
+def IREEHexagon_HmxReadoutAccumulate :
+    I32EnumAttrCase<"Accumulate", 0, "accumulate">;
+def IREEHexagon_HmxReadoutOverwrite :
+    I32EnumAttrCase<"Overwrite", 1, "overwrite">;
+def IREEHexagon_HmxReadoutNarrow :
+    I32EnumAttrCase<"Narrow", 2, "narrow">;
+
+def IREEHexagon_HmxReadoutMode :
+    IREEHexagon_I32EnumAttr<"HmxReadoutMode",
+                            "How an HMX unpack writes its destination", [
+      IREEHexagon_HmxReadoutAccumulate, IREEHexagon_HmxReadoutOverwrite,
+      IREEHexagon_HmxReadoutNarrow
+    ]> {
+  let description = [{
+    `accumulate`: destination += read-out, the read-out widened to an f32
+    destination or added in f16 to an f16 one. The destination is read.
+    `overwrite`: f32 destination = widened read-out. Not read.
+    `narrow`: f16 destination = read-out, stored without conversion. Not read.
+  }];
+}
+
 #endif // IREE_HEXAGON_CODEGEN_IR_HEXAGONENUMS

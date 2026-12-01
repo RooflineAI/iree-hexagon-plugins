@@ -227,6 +227,22 @@ def HexagonTileAndFuseProducerConsumerPass
               "last configured operations before and after the root op or ukernel.">];
 }
 
+def HexagonTestHmxTileAndFusePass
+    : InterfacePass<"iree-hexagon-test-hmx-tile-and-fuse",
+                    "mlir::FunctionOpInterface"> {
+  let summary = "Test only: tiles each hmx.tensor_unpack and fuses producers";
+  let description = [{
+    For tests of the HMX ops' TilingInterface. Tiles every
+    `iree_hexagon.hmx.tensor_unpack` with `tile-sizes` into an `scf.forall`,
+    with upstream SCF tile-and-fuse, and fuses all of its producers that can
+    be fused (the HMX matmul, then the packs). The tiling cleanup includes the
+    `extract_slice(vtcm_empty)` fold, so a matmul tiled to one output tile
+    reads out into a one-tile temporary. No pipeline runs this pass.
+  }];
+  let options = [ListOption<"tileSizes", "tile-sizes", "int64_t",
+                            "Tile sizes of the unpack's iteration domain">];
+}
+
 def HexagonTilePass :
     InterfacePass<"iree-hexagon-tile", "mlir::FunctionOpInterface"> {
   let summary = "Pass to tile TilingInterface operations.";

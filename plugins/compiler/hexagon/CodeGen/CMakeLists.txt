@@ -220,6 +220,7 @@ iree_cc_library(
     "Transforms/HexagonSpecializeHmxContractions.cpp"
     "Transforms/HexagonSplitReduction.cpp"
     "Transforms/HexagonSynchronizeSymbolVisibility.cpp"
+    "Transforms/HexagonTestHmxTileAndFuse.cpp"
     "Transforms/HexagonTile.cpp"
     "Transforms/HexagonTileAndFuseProducerConsumer.cpp"
     "Transforms/HexagonTileToVectorSize.cpp"

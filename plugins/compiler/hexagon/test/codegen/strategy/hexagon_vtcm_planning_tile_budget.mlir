@@ -5,28 +5,20 @@
 // under test.
 //
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling \
-// RUN:   --iree-hexagon-enable-hmx-matmul=false \
 // RUN:   --iree-hexagon-enable-double-buffering=false \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   %s | FileCheck %s --check-prefix=DEFAULT
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling \
-// RUN:   --iree-hexagon-enable-hmx-matmul=false \
 // RUN:   --iree-hexagon-enable-double-buffering=false \
 // RUN:   --iree-hexagon-vtcm-tile-budget-bytes=524288 \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   %s | FileCheck %s --check-prefix=SMALL
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling \
-// RUN:   --iree-hexagon-enable-hmx-matmul=false \
 // RUN:   --iree-hexagon-enable-double-buffering=false \
 // RUN:   --iree-hexagon-vtcm-tile-budget-bytes=131072 \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   %s | FileCheck %s --check-prefix=TOO-SMALL
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling \
-// RUN:   --iree-hexagon-enable-hmx-matmul=false \
 // RUN:   --iree-hexagon-enable-double-buffering \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   %s | FileCheck %s --check-prefix=DOUBLE-BUFFERED

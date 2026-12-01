@@ -34,13 +34,9 @@ class CompileCase:
 
 
 COMPILE_CASES: tuple[CompileCase, ...] = (
-    CompileCase(
-        name="hexagon-vtcm-hmx",
-        extra_flags=(
-            "--iree-hexagon-enable-vtcm-tiling=true",
-            "--iree-hexagon-enable-hmx-matmul=true",
-        ),
-    ),
+    # VTCM tiling and HMX are always on; the name is kept for the manifests
+    # and the recorded results that refer to it.
+    CompileCase(name="hexagon-vtcm-hmx"),
 )
 
 COMPILE_CASES_BY_NAME = {case.name: case for case in COMPILE_CASES}

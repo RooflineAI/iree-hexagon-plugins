@@ -40,7 +40,6 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
-#include "llvm/ADT/SmallBitVector.h"
 
 #include <optional>
 
@@ -145,9 +144,16 @@ struct HmxMatmulInfo {
 // the init is +0.0: x + 0.0 == x except that -0.0 + 0.0 is +0.0, a zero-sign
 // difference we accept. Narrow also drops a truncf to f16: rounding the
 // widened f16 read-out back to f16 returns it, so that truncf is exact too,
-// for default (to-nearest-even) rounding. Both rely on this op's K being the
-// whole K of the contraction, which is checked, not assumed: with K split,
-// the read-out of one chunk is not the value the truncf rounds.
+// for default (to-nearest-even) rounding.
+//
+// The conditions are local to this matmul, so they hold whatever K this op
+// covers, including one chunk of a split K:
+// - overwrite needs a +0.0 fill init used only by this matmul. Overwriting
+//   that init equals accumulating into it, for any K.
+// - narrow also needs every use of the result to be a payload that only
+//   rounds it to f16. It then rewrites exactly that rounding of this op's
+//   result. A K chunk's result feeds the next chunk (as its init) or a
+//   combining add, so it never qualifies.
 //===----------------------------------------------------------------------===//
 
 // The init when it is a `linalg.fill` of +0.0 whose only use is the matmul.
@@ -162,52 +168,6 @@ static linalg::FillOp getPositiveZeroFill(Value init) {
     return {};
   }
   return fill;
-}
-
-// Whether `size` is the extent of dimension `dim` of `source`.
-static bool isWholeExtent(OpFoldResult size, Value source, int64_t dim) {
-  int64_t extent = cast<RankedTensorType>(source.getType()).getDimSize(dim);
-  if (std::optional<int64_t> constant = getConstantIntValue(size)) {
-    if (ShapedType::isStatic(extent)) {
-      return *constant == extent;
-    }
-  }
-  FailureOr<bool> equal = ValueBoundsConstraintSet::areEqual(
-      ValueBoundsConstraintSet::Variable(size),
-      ValueBoundsConstraintSet::Variable(source, dim));
-  return succeeded(equal) && *equal;
-}
-
-// Whether dimension `dim` of the operand `value` is whole: no
-// `tensor.extract_slice` between it and the value it is staged or sliced from
-// takes part of that dimension. VTCM tiling stages a contraction's operands as
-// such slices, so a split K shows up here whatever split it.
-static bool keepsDimensionWhole(Value value, int64_t dim) {
-  while (true) {
-    if (auto stage = value.getDefiningOp<IREE::Hexagon::StageToVTCMOp>()) {
-      value = stage.getSource();
-      continue;
-    }
-    auto slice = value.getDefiningOp<tensor::ExtractSliceOp>();
-    if (!slice) {
-      return true;
-    }
-    llvm::SmallBitVector dropped = slice.getDroppedDims();
-    int64_t sourceDim = 0;
-    for (int64_t resultDim = -1;; ++sourceDim) {
-      if (!dropped.test(sourceDim) && ++resultDim == dim) {
-        break;
-      }
-    }
-    if (!isZeroInteger(slice.getMixedOffsets()[sourceDim]) ||
-        !isOneInteger(slice.getMixedStrides()[sourceDim]) ||
-        !isWholeExtent(slice.getMixedSizes()[sourceDim], slice.getSource(),
-                       sourceDim)) {
-      return false;
-    }
-    value = slice.getSource();
-    dim = sourceDim;
-  }
 }
 
 // The uses of `result` if every one is an input of a linalg.generic whose
@@ -270,12 +230,6 @@ static void selectReadout(HmxMatmulInfo &info) {
   linalg::LinalgOp op = info.op;
   linalg::FillOp zeroFill = getPositiveZeroFill(op.getDpsInitOperand(0)->get());
   if (!zeroFill) {
-    return;
-  }
-  Value lhs = op.getDpsInputOperand(0)->get();
-  Value rhs = op.getDpsInputOperand(1)->get();
-  if (!keepsDimensionWhole(lhs, info.batchRank + 1 - info.lhsInterleaveDim) ||
-      !keepsDimensionWhole(rhs, info.batchRank + info.rhsInterleaveDim)) {
     return;
   }
   info.zeroFill = zeroFill;

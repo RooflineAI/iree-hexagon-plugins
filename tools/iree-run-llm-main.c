@@ -491,6 +491,8 @@ static void iree_run_llm_print_ids(const char *label, const int64_t *tokens,
 static iree_status_t iree_run_llm_write_text(void *user_data,
                                              iree_string_view_t text) {
   fwrite(text.data, 1, text.size, stdout);
+  // Streams the text as it is generated, also when stdout is a pipe.
+  fflush(stdout);
   return iree_ok_status();
 }
 

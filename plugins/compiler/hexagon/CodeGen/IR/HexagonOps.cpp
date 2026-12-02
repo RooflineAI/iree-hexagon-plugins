@@ -144,9 +144,38 @@ LogicalResult HmxUnpackOp::verify() {
       &checkHmxUnpackKernelCall);
 }
 
+unsigned TensorHmxUnpackOp::getDestDim(unsigned logicalDim) {
+  auto permutation = getPermutation();
+  if (!permutation)
+    return logicalDim;
+  return llvm::find(*permutation, logicalDim) - permutation->begin();
+}
+
+RankedTensorType TensorHmxUnpackOp::getLogicalDestType() {
+  auto dest = getDest().getType();
+  SmallVector<int64_t> shape;
+  for (int64_t dim = 0; dim < dest.getRank(); ++dim)
+    shape.push_back(dest.getDimSize(getDestDim(dim)));
+  return dest.clone(shape);
+}
+
 LogicalResult TensorHmxUnpackOp::verify() {
+  if (auto perm = getPermutation()) {
+    int64_t rank = getDest().getType().getRank();
+    llvm::SmallBitVector seen(rank);
+    if (rank == 0 || static_cast<int64_t>(perm->size()) != rank)
+      return emitOpError("permutation must match the destination rank");
+    for (int64_t dim : *perm) {
+      if (dim < 0 || dim >= rank || seen.test(dim))
+        return emitOpError(
+            "permutation must contain every destination axis once");
+      seen.set(dim);
+    }
+    if (perm->back() != rank - 1)
+      return emitOpError("permutation must preserve the innermost dimension");
+  }
   return verifyHmxUnpackContract(getOperation(), getSource().getType(),
-                                 getDest().getType(), getMode());
+                                 getLogicalDestType(), getMode());
 }
 
 LogicalResult HmxAccSetupReadOp::verify() {

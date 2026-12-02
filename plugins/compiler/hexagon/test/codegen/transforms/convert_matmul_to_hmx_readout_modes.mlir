@@ -392,10 +392,9 @@ func.func @narrow_into_loop_output_slice(
 // the tilefuse branch's read_out_f16_sliced_like_f32_accumulator).
 
 // CHECK-LABEL: func.func @narrow_transposing_consumer(
-// CHECK:       scf.forall (%[[B:.+]]) in (4)
-// CHECK:         %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<1x32x32xf16>
-// CHECK:         %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<1x32x32xf16>) <mode = narrow>
-// CHECK:         linalg.generic {{.*}} ins(%[[READ]] : tensor<1x32x32xf16>)
+// CHECK:       scf.forall
+// CHECK:         iree_hexagon.hmx.tensor_unpack {{.*}} outs(%{{.*}} : tensor<32x1x32xf16>) <mode = narrow, permutation = [1, 0, 2]>
+// CHECK-NOT:     linalg.generic
 // CHECK-NOT:     arith.truncf
 // CHECK-NOT:   xf32>
 func.func @narrow_transposing_consumer(

@@ -409,3 +409,27 @@ func.func @reject_unpack_overlapping_rows(
       outs(%dest : memref<32x32xf16, strided<[16, 1]>, 1>) <mode = narrow>
   return
 }
+
+// -----
+
+func.func @invalid_readout(%grid: tensor<4x2x2x16x32x2xf16>, %dest: tensor<4x64x64xf16>) {
+  // expected-error @+1 {{permutation must preserve the innermost dimension}}
+  %r = iree_hexagon.hmx.tensor_unpack ins(%grid : tensor<4x2x2x16x32x2xf16>) outs(%dest : tensor<4x64x64xf16>) <mode = narrow, permutation = [0, 2, 1]> -> tensor<4x64x64xf16>
+  return
+}
+
+// -----
+
+func.func @invalid_readout(%grid: tensor<4x2x2x16x32x2xf16>, %dest: tensor<4x64x64xf16>) {
+  // expected-error @+1 {{permutation must contain every destination axis once}}
+  %r = iree_hexagon.hmx.tensor_unpack ins(%grid : tensor<4x2x2x16x32x2xf16>) outs(%dest : tensor<4x64x64xf16>) <mode = narrow, permutation = [1, 1, 2]> -> tensor<4x64x64xf16>
+  return
+}
+
+// -----
+
+func.func @invalid_readout(%grid: tensor<4x2x2x16x32x2xf16>, %dest: tensor<4x64x64xf16>) {
+  // expected-error @+1 {{permutation must match the destination rank}}
+  %r = iree_hexagon.hmx.tensor_unpack ins(%grid : tensor<4x2x2x16x32x2xf16>) outs(%dest : tensor<4x64x64xf16>) <mode = narrow, permutation = [1, 0]> -> tensor<4x64x64xf16>
+  return
+}

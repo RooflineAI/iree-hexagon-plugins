@@ -415,6 +415,10 @@ def IREEHexagon_TensorHmxUnpackOp :
       +0.0-filled f16 destination, with the same exception: +0.0 plus the
       f16 read-out is the read-out.
 
+    The optional permutation lists logical axes in destination order. The
+    contiguous column axis must remain last. For example [1, 0, 2] writes
+    each logical [batch, row, column] at [row, batch, column].
+
     The HMX conversion selects overwrite for a matmul whose init is a +0.0
     fill used only by that matmul, and narrow when, in addition, every use of
     its f32 result only rounds it to f16 (or the result is f16). Both
@@ -432,7 +436,8 @@ def IREEHexagon_TensorHmxUnpackOp :
   let arguments = (ins
     AnyRankedTensor:$source,
     AnyRankedTensor:$dest,
-    IREEHexagon_HmxReadoutModeProp:$mode
+    IREEHexagon_HmxReadoutModeProp:$mode,
+    OptionalAttr<DenseI64ArrayAttr>:$permutation
   );
 
   let results = (outs AnyRankedTensor:$result);
@@ -443,6 +448,8 @@ def IREEHexagon_TensorHmxUnpackOp :
   }];
 
   let extraClassDeclaration = [{
+    unsigned getDestDim(unsigned logicalDim);
+    ::mlir::RankedTensorType getLogicalDestType();
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDestMutable(); }
   }];
 

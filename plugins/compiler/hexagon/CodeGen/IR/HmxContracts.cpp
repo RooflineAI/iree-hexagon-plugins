@@ -452,6 +452,8 @@ bool isKnownHmxKernelCall(const HmxUnpackKernelCall &call) {
 }
 
 Value getHmxMemRefViewSource(Value value) {
+  if (auto transpose = value.getDefiningOp<memref::TransposeOp>())
+    return transpose.getIn();
   if (auto castOp = value.getDefiningOp<memref::CastOp>()) {
     return castOp.getSource();
   }

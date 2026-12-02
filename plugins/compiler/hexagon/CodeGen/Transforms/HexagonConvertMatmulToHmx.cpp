@@ -196,17 +196,30 @@ static SmallVector<OpOperand *> getTruncfOnlyUses(Value result) {
 // stride, as the unpack kernel writes them), so that the read-out can write
 // that destination itself. Otherwise the f16 read-out goes to contiguous
 // storage and the consumer stays, as a copy.
+static AffineMap getReadoutPermutation(linalg::GenericOp generic) {
+  auto maps = generic.getIndexingMapsArray();
+  if (!maps.front().isPermutation() || !maps.back().isPermutation())
+    return {};
+  return maps.back().compose(inversePermutation(maps.front()));
+}
+
 static linalg::GenericOp getTruncfCopy(linalg::GenericOp generic) {
   if (generic.getNumDpsInputs() != 1 || generic.getNumDpsInits() != 1 ||
-      generic.getNumReductionLoops() != 0 ||
-      !llvm::all_of(generic.getIndexingMapsArray(),
-                    [](AffineMap map) { return map.isIdentity(); })) {
+      generic.getNumReductionLoops() != 0) {
     return {};
   }
   Value input = generic.getDpsInputOperand(0)->get();
   Value init = generic.getDpsInitOperand(0)->get();
   auto initType = cast<ShapedType>(init.getType());
-  if (cast<ShapedType>(input.getType()).getShape() != initType.getShape() ||
+  AffineMap perm = getReadoutPermutation(generic);
+  auto inputType = cast<ShapedType>(input.getType());
+  if (!perm || perm.getNumResults() != initType.getRank() ||
+      perm.getDimPosition(initType.getRank() - 1) != initType.getRank() - 1 ||
+      !llvm::all_of(llvm::seq<unsigned>(0, perm.getNumResults()),
+                    [&](unsigned axis) {
+                      return initType.getDimSize(axis) ==
+                             inputType.getDimSize(perm.getDimPosition(axis));
+                    }) ||
       !IREE::Hexagon::isVTCMTensor(init) ||
       !IREE::Hexagon::hasUnitElementStride(init, initType.getRank() - 1)) {
     return {};
@@ -418,9 +431,7 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   // and narrow do not read their destination, so they write where the init's
   // +0.0 fill wrote, or, for a narrowed f32 result, where the consumer that
   // only rounds it writes; otherwise into a new (unfilled) f16 VTCM value of
-  // the init's shape. None of them leaves a fill behind. A consumer left with
-  // a copy that also moves unit dimensions folds into the read-out once both
-  // are tiled to one output tile (HexagonFoldHmxReadoutIntoCopyPass).
+  // the init's shape. The consumer's permutation is carried by the unpack.
   linalg::FillOp zeroFill = info.zeroFill;
   linalg::GenericOp truncfCopy = info.truncfCopy;
   Value destination = output;
@@ -455,9 +466,19 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   if (truncfCopy) {
     rewriter.setInsertionPoint(truncfCopy);
   }
+  DenseI64ArrayAttr permutation;
+  if (truncfCopy) {
+    auto map = getReadoutPermutation(truncfCopy);
+    if (!map.isIdentity()) {
+      SmallVector<int64_t> dims;
+      for (unsigned i = 0; i < map.getNumResults(); ++i)
+        dims.push_back(map.getDimPosition(i));
+      permutation = rewriter.getDenseI64ArrayAttr(dims);
+    }
+  }
   auto unpack = IREE::Hexagon::TensorHmxUnpackOp::create(
       rewriter, loc, TypeRange{destination.getType()}, hmxMatmul.getResult(),
-      destination, info.mode);
+      destination, info.mode, permutation);
   setLoweringConfig(unpack,
                     getHmxUnpackLoweringConfig(matmulOp, info.batchRank));
 

@@ -26,6 +26,8 @@ namespace {
 /// [batch, M, N] -> [M, batch, N] output), is a write of the tile's rows and
 /// columns at a stride. The unpack does that itself: it writes a
 /// rank-reducing slice of the consumer's destination, and the consumer goes.
+/// Only if the destination's columns provably have unit stride: the kernel
+/// writes contiguous rows.
 /// Without this, the copy is left to bufferization as a scalar copy loop.
 struct ReadoutIntoCopyConsumer final : OpRewritePattern<linalg::GenericOp> {
   using OpRewritePattern::OpRewritePattern;
@@ -73,6 +75,11 @@ struct ReadoutIntoCopyConsumer final : OpRewritePattern<linalg::GenericOp> {
         getAffineDimExpr(inputMap.getDimPosition(rank - 1), context));
     auto initType = cast<RankedTensorType>(init->get().getType());
     if (!rowDim || !colDim || *rowDim >= *colDim) {
+      return failure();
+    }
+    // The unpack kernel writes rows of contiguous elements, so the tile's
+    // columns must have unit stride in the destination.
+    if (!IREE::Hexagon::hasUnitElementStride(init->get(), *colDim)) {
       return failure();
     }
     for (int64_t dim = 0; dim < initType.getRank(); ++dim) {

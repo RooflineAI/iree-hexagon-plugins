@@ -288,6 +288,45 @@ bool isVTCMTensor(Value value) {
   }
 }
 
+bool hasUnitElementStride(Value value, int64_t dim) {
+  while (true) {
+    if (auto slice = value.getDefiningOp<tensor::ExtractSliceOp>()) {
+      // The source dimension that `dim` of the slice takes.
+      llvm::SmallBitVector dropped = slice.getDroppedDims();
+      int64_t sourceDim = -1;
+      for (int64_t resultDim = -1; resultDim < dim;) {
+        if (!dropped.test(++sourceDim)) {
+          ++resultDim;
+        }
+      }
+      if (!isOneInteger(slice.getMixedStrides()[sourceDim])) {
+        return false;
+      }
+      value = slice.getSource();
+      dim = sourceDim;
+      continue;
+    }
+    if (auto argument = dyn_cast<BlockArgument>(value)) {
+      auto loop =
+          dyn_cast<LoopLikeOpInterface>(argument.getOwner()->getParentOp());
+      OpOperand *init = loop ? loop.getTiedLoopInit(argument) : nullptr;
+      if (!init) {
+        return false;
+      }
+      value = init->get();
+      continue;
+    }
+    if (!value.getDefiningOp<VTCMEmptyOp>() &&
+        !value.getDefiningOp<StageToVTCMOp>()) {
+      return false;
+    }
+    ArrayRef<int64_t> shape =
+        cast<RankedTensorType>(value.getType()).getShape();
+    return llvm::all_of(shape.drop_front(dim + 1),
+                        [](int64_t size) { return size == 1; });
+  }
+}
+
 void TensorHmxPackOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                                   MLIRContext *context) {
   results.add<EmptyInitFromSliceOfVTCMEmpty<TensorHmxPackOp>>(context);

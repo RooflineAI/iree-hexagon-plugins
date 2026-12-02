@@ -10,6 +10,17 @@
 
 iree_add_all_subdirs()
 
+iree_cc_library(
+  NAME
+    hmx_abi
+  HDRS
+    "abi.h"
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../../..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/../../../..>"
+  PUBLIC
+)
+
 if(IREE_HEXAGON_MLIR_DSP_BUILD AND IREE_HEXAGON_MLIR_DSP_BUILD)
 iree_cc_library(
   NAME
@@ -22,6 +33,8 @@ iree_cc_library(
     "api.h"
   SRCS
     "hmx.c"
+  DEPS
+    ::hmx_abi
   ALWAYSLINK
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../../..>"

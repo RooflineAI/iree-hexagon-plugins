@@ -122,6 +122,80 @@ static int run_unpack_f32_case(hmx_test_resource_t *resource,
   return failures;
 }
 
+// Unpacks `batch_count` read-out grids through the batch kernels into
+// destinations at `dest_offset + b * dest_batch_stride` elements of a
+// 2048-aligned buffer, in `mode`. The buffer is filled with `init` first.
+// Accumulate expects init + read-out in the valid region, overwrite expects
+// the read-out alone; everything else (padding columns, gaps between batches,
+// the trailing canary) must keep `init`. Compared bit for bit, so a NaN
+// initializer is checked too.
+#define DEFINE_BATCH_UNPACK_CASE(SUFFIX, DEST_T, KERNEL)                       \
+  static int run_batch_unpack_##SUFFIX##_case(                                 \
+      hmx_test_resource_t *resource, const char *case_name,                    \
+      uint32_t batch_count, uint32_t dest_offset, uint32_t dest_batch_stride,  \
+      uint32_t rows, uint32_t cols, uint32_t stride, uint32_t row_tiles,       \
+      uint32_t col_tiles, uint32_t mode, DEST_T init) {                        \
+    hmx_test_arena_reset(resource);                                            \
+    uint32_t grid_elements = row_tiles * col_tiles * HMX_TEST_TILE_ELEMENTS;   \
+    size_t packed_size =                                                       \
+        (size_t)batch_count * grid_elements * sizeof(_Float16);                \
+    size_t checked_packed_size = packed_size + HMX_TEST_CANARY_BYTES;          \
+    size_t dest_count = dest_offset +                                          \
+                        (size_t)(batch_count - 1u) * dest_batch_stride +       \
+                        (size_t)rows * stride + 64u;                           \
+    _Float16 *packed = hmx_test_alloc(resource, checked_packed_size, 2048u);   \
+    _Float16 *packed_expected =                                                \
+        hmx_test_alloc(resource, checked_packed_size, 2048u);                  \
+    _Float16 *logical = hmx_test_alloc(                                        \
+        resource, (size_t)rows * stride * sizeof(_Float16), 2048u);            \
+    DEST_T *actual =                                                           \
+        hmx_test_alloc(resource, dest_count * sizeof(DEST_T), 2048u);          \
+    DEST_T *expected =                                                         \
+        hmx_test_alloc(resource, dest_count * sizeof(DEST_T), 2048u);          \
+    if (!packed || !packed_expected || !logical || !actual || !expected) {     \
+      hmx_test_report_message("%s: VTCM arena exhausted\n", case_name);        \
+      return 1;                                                                \
+    }                                                                          \
+    memset(packed, 0xa5, checked_packed_size);                                 \
+    for (size_t i = 0; i < dest_count; ++i) {                                  \
+      actual[i] = init;                                                        \
+      expected[i] = init;                                                      \
+    }                                                                          \
+    for (uint32_t batch = 0; batch < batch_count; ++batch) {                   \
+      memset(logical, 0, (size_t)rows *stride * sizeof(_Float16));             \
+      for (uint32_t row = 0; row < rows; ++row) {                              \
+        for (uint32_t col = 0; col < cols; ++col) {                            \
+          logical[row * stride + col] =                                        \
+              tile_value(row + batch, col + 2u * batch);                       \
+        }                                                                      \
+      }                                                                        \
+      hmx_test_pack_reference(packed + (size_t)batch * grid_elements, logical, \
+                              stride, rows, cols, row_tiles, col_tiles);       \
+      DEST_T *e = expected + dest_offset + (size_t)batch * dest_batch_stride;  \
+      for (uint32_t row = 0; row < rows; ++row) {                              \
+        for (uint32_t col = 0; col < cols; ++col) {                            \
+          DEST_T value = (DEST_T)logical[row * stride + col];                  \
+          e[row * stride + col] =                                              \
+              mode == IREE_HEXAGON_HMX_UNPACK_ACCUMULATE                       \
+                  ? (DEST_T)(e[row * stride + col] + value)                    \
+                  : value;                                                     \
+        }                                                                      \
+      }                                                                        \
+    }                                                                          \
+    memcpy(packed_expected, packed, checked_packed_size);                      \
+    KERNEL(actual + dest_offset, packed, batch_count, dest_batch_stride,       \
+           grid_elements, stride, rows, cols, row_tiles, col_tiles, mode);     \
+    int failures = hmx_test_compare_bytes(case_name, actual, expected,         \
+                                          dest_count * sizeof(DEST_T));        \
+    failures += hmx_test_compare_bytes(case_name, packed, packed_expected,     \
+                                       checked_packed_size);                   \
+    return failures;                                                           \
+  }
+
+DEFINE_BATCH_UNPACK_CASE(f16, _Float16,
+                         iree_hexagon_hmx_unpack_f16_to_f16_batch)
+DEFINE_BATCH_UNPACK_CASE(f32, float, iree_hexagon_hmx_unpack_f16_to_f32_batch)
+
 int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -143,6 +217,53 @@ int main(int argc, char **argv) {
                                   32u, 1u, 1u);
   failures += run_unpack_f32_case(&resource, "unpack_f32_ragged_35x37", 35u,
                                   37u, 41u, 3u, 3u);
+
+  const uint32_t kAcc = IREE_HEXAGON_HMX_UNPACK_ACCUMULATE;
+  const uint32_t kOver = IREE_HEXAGON_HMX_UNPACK_OVERWRITE;
+  // A NaN initializer: overwrite must not read the destination, and every
+  // element it must not write stays NaN (compared bit for bit for f16).
+  const _Float16 kNanF16 = (_Float16)__builtin_nanf("");
+  const float kNanF32 = __builtin_nanf("");
+  // Each mode, aligned destination.
+  failures +=
+      run_batch_unpack_f16_case(&resource, "unpack_f16_overwrite_64x64", 1u, 0u,
+                                0u, 64u, 64u, 64u, 2u, 2u, kOver, kNanF16);
+  failures +=
+      run_batch_unpack_f32_case(&resource, "unpack_f32_overwrite_64x64", 1u, 0u,
+                                0u, 64u, 64u, 64u, 2u, 2u, kOver, kNanF32);
+  failures += run_batch_unpack_f16_case(
+      &resource, "unpack_f16_accumulate_64x64", 1u, 0u, 0u, 64u, 64u, 64u, 2u,
+      2u, kAcc, (_Float16)1.5f);
+  // Unaligned destinations: 2-, 6- and 34-byte (f16), 4- and 12-byte (f32).
+  failures += run_batch_unpack_f16_case(
+      &resource, "unpack_f16_accumulate_unaligned_2B", 1u, 1u, 0u, 64u, 64u,
+      64u, 2u, 2u, kAcc, (_Float16)1.5f);
+  failures += run_batch_unpack_f16_case(
+      &resource, "unpack_f16_overwrite_unaligned_6B_ragged", 1u, 3u, 0u, 35u,
+      37u, 41u, 2u, 2u, kOver, kNanF16);
+  failures += run_batch_unpack_f16_case(
+      &resource, "unpack_f16_accumulate_unaligned_34B_s33", 1u, 17u, 0u, 64u,
+      33u, 33u, 2u, 2u, kAcc, (_Float16)-2.0f);
+  failures +=
+      run_batch_unpack_f32_case(&resource, "unpack_f32_accumulate_unaligned_4B",
+                                1u, 1u, 0u, 64u, 64u, 64u, 2u, 2u, kAcc, 16.0f);
+  failures += run_batch_unpack_f32_case(
+      &resource, "unpack_f32_overwrite_unaligned_12B_ragged", 1u, 3u, 0u, 35u,
+      37u, 41u, 2u, 2u, kOver, kNanF32);
+  // Ragged batches sharing one buffer (batch stride 33*33+1): every batch but
+  // the first is unaligned, as in ROO-2548.
+  failures += run_batch_unpack_f32_case(
+      &resource, "unpack_f32_batch3_accumulate_33x33", 3u, 0u, 33u * 33u + 1u,
+      33u, 33u, 33u, 2u, 2u, kAcc, 16.0f);
+  failures += run_batch_unpack_f32_case(
+      &resource, "unpack_f32_batch3_overwrite_33x33", 3u, 0u, 33u * 33u + 1u,
+      33u, 33u, 33u, 2u, 2u, kOver, kNanF32);
+  failures += run_batch_unpack_f16_case(
+      &resource, "unpack_f16_batch3_overwrite_33x65", 3u, 1u, 33u * 65u + 3u,
+      33u, 65u, 65u, 2u, 3u, kOver, kNanF16);
+  failures += run_batch_unpack_f16_case(
+      &resource, "unpack_f16_batch3_accumulate_33x65", 3u, 1u, 33u * 65u + 3u,
+      33u, 65u, 65u, 2u, 3u, kAcc, (_Float16)0.25f);
 
   rc = hmx_test_resource_release(&resource);
   if (rc != 0) {

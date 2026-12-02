@@ -415,6 +415,14 @@ def IREEHexagon_TensorHmxUnpackOp :
       +0.0-filled f16 destination, with the same exception: +0.0 plus the
       f16 read-out is the read-out.
 
+    The HMX conversion selects overwrite for a matmul whose init is a +0.0
+    fill used only by that matmul, and narrow when, in addition, every use of
+    its f32 result only rounds it to f16 (or the result is f16). Both
+    conditions are local to the matmul, so they hold for one chunk of a split
+    K as well: overwriting a +0.0 init equals accumulating into it for any K,
+    and a chunk's result feeds the next chunk or a combining add, never only
+    a rounding.
+
     A rank-3 source ([16, 32, 2]) is one tile. The iteration domain is the
     outer grid, in tiles: [B?, M_tiles, N_tiles], all parallel. Tile sizes must
     divide the two tile-grid dims: a non-dividing size would give the edge block

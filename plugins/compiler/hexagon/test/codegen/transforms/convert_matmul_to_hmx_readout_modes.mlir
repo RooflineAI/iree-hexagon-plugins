@@ -3,9 +3,10 @@
 // RUN:   --split-input-file %s | FileCheck %s
 
 // The read-out mode of each HMX matmul is decided at conversion. With a +0.0
-// fill as init and K whole, the read-out does not need the init: an f32 result
-// is overwritten into the fill's destination (overwrite), and a result whose
-// uses only round it to f16 is read out as f16 (narrow), its truncf absorbed.
+// fill as init used only by the matmul, the read-out does not need the init:
+// an f32 result is overwritten into the fill's destination (overwrite), and a
+// result whose uses only round it to f16 is read out as f16 (narrow), its
+// truncf absorbed.
 // Every other case stays accumulate. No mode leaves a fill behind, and the
 // destinations are the fill's or the consumer's.
 
@@ -549,12 +550,16 @@ func.func @accumulate_fill_with_other_uses(
 // -----
 
 // A hand-written K split: each matmul takes half of K from slices of the
-// staged operands. The first chunk's +0.0 init does not make it overwrite or
-// narrow: its K is not whole. The second accumulates into the first.
+// staged operands. The modes are chosen per chunk and do not depend on K being
+// whole: the first chunk's init is a +0.0 fill used only by it, so it is
+// overwritten (equal to accumulating into +0.0, for any K); its result feeds
+// the second chunk, not only a rounding, so it is not narrowed. The second
+// chunk accumulates into the first, and the truncf stays.
 
 // CHECK-LABEL: func.func @accumulate_split_k(
-// CHECK:       %[[INIT:.+]] = linalg.fill
-// CHECK:       %[[FIRST:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[INIT]] : tensor<32x32xf32>) <mode = accumulate>
+// CHECK:       %[[INIT:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf32>
+// CHECK-NOT:   linalg.fill
+// CHECK:       %[[FIRST:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[INIT]] : tensor<32x32xf32>) <mode = overwrite>
 // CHECK:       %[[SECOND:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[FIRST]] : tensor<32x32xf32>) <mode = accumulate>
 // CHECK:       arith.truncf
 func.func @accumulate_split_k(
@@ -570,6 +575,60 @@ func.func @accumulate_split_k(
       : tensor<32x128xf16> to tensor<32x64xf16>
   %rhs_1 = tensor.extract_slice %rhs_vtcm[64, 0] [64, 32] [1, 1]
       : tensor<128x32xf16> to tensor<64x32xf16>
+  %init = iree_hexagon.vtcm_empty() : tensor<32x32xf32>
+  %filled = linalg.fill ins(%zero : f32) outs(%init : tensor<32x32xf32>)
+      -> tensor<32x32xf32>
+  %first = linalg.matmul
+      ins(%lhs_0, %rhs_0 : tensor<32x64xf16>, tensor<64x32xf16>)
+      outs(%filled : tensor<32x32xf32>) -> tensor<32x32xf32>
+  %second = linalg.matmul
+      ins(%lhs_1, %rhs_1 : tensor<32x64xf16>, tensor<64x32xf16>)
+      outs(%first : tensor<32x32xf32>) -> tensor<32x32xf32>
+  %dest = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
+  %result = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
+                       affine_map<(d0, d1) -> (d0, d1)>],
+      iterator_types = ["parallel", "parallel"]}
+      ins(%second : tensor<32x32xf32>) outs(%dest : tensor<32x32xf16>) {
+  ^bb0(%in: f32, %out: f16):
+    %rounded = arith.truncf %in : f32 to f16
+    linalg.yield %rounded : f16
+  } -> tensor<32x32xf16>
+  return %result : tensor<32x32xf16>
+}
+
+// -----
+
+// The external review's case: which half of K goes first is chosen at run
+// time (`arith.select`), so no slice shows which part of K a chunk takes. The
+// modes do not need to know: the first chunk is overwritten into its +0.0
+// init, the second accumulates into it, and the truncf of the sum stays.
+
+// CHECK-LABEL: func.func @split_k_selected_order(
+// CHECK:       %[[INIT:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf32>
+// CHECK-NOT:   linalg.fill
+// CHECK:       %[[FIRST:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[INIT]] : tensor<32x32xf32>) <mode = overwrite>
+// CHECK:       %[[SECOND:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[FIRST]] : tensor<32x32xf32>) <mode = accumulate>
+// CHECK:       arith.truncf
+// CHECK-NOT:   <mode = narrow>
+func.func @split_k_selected_order(
+    %lhs: tensor<32x128xf16>, %rhs: tensor<128x32xf16>, %low_first: i1)
+    -> tensor<32x32xf16> {
+  %zero = arith.constant 0.0 : f32
+  %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<32x128xf16>
+  %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<128x32xf16>
+  %lhs_low = tensor.extract_slice %lhs_vtcm[0, 0] [32, 64] [1, 1]
+      : tensor<32x128xf16> to tensor<32x64xf16>
+  %rhs_low = tensor.extract_slice %rhs_vtcm[0, 0] [64, 32] [1, 1]
+      : tensor<128x32xf16> to tensor<64x32xf16>
+  %lhs_high = tensor.extract_slice %lhs_vtcm[0, 64] [32, 64] [1, 1]
+      : tensor<32x128xf16> to tensor<32x64xf16>
+  %rhs_high = tensor.extract_slice %rhs_vtcm[64, 0] [64, 32] [1, 1]
+      : tensor<128x32xf16> to tensor<64x32xf16>
+  %lhs_0 = arith.select %low_first, %lhs_low, %lhs_high : tensor<32x64xf16>
+  %rhs_0 = arith.select %low_first, %rhs_low, %rhs_high : tensor<64x32xf16>
+  %lhs_1 = arith.select %low_first, %lhs_high, %lhs_low : tensor<32x64xf16>
+  %rhs_1 = arith.select %low_first, %rhs_high, %rhs_low : tensor<64x32xf16>
   %init = iree_hexagon.vtcm_empty() : tensor<32x32xf32>
   %filled = linalg.fill ins(%zero : f32) outs(%init : tensor<32x32xf32>)
       -> tensor<32x32xf32>

@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "VTCMPlanning.h"
+#include "VTCMTransfer.h"
 
 #include "DecisionTrace.h"
 #include "Strategies/Strategy.h"
@@ -376,6 +377,8 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
         int64_t vtcmBytes = 0, trafficBytes = 0;
         bool multipleDescriptors = false;
         SmallVector<std::pair<unsigned, MemRefType>> nonDMA;
+        bool packedTileLoop = nColumnsPerStep > 1 && doubleBuffering &&
+                              ((mTile == ranges[m]) != (nTile == ranges[n]));
         for (auto &operand : op->getOpOperands()) {
           unsigned idx = operand.getOperandNumber();
           auto map = maps[idx];
@@ -383,9 +386,21 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
           auto transfer =
               getStagingTransfer(operand, map, strides[idx], tiles,
                                  staticRanges, op.isDpsInit(&operand));
-          if (!transfer.supportsDMA())
+          // A packed contraction tiled along one static parallel loop can
+          // pipeline a complete block as rows of dense trailing dimensions.
+          // Invariant operands are staged outside that loop by the ordinary
+          // copy lowering, so only use the pipeliner for a varying slab.
+          bool varies = llvm::any_of(map.getResults(), [&](AffineExpr e) {
+            auto dim = dyn_cast<AffineDimExpr>(e);
+            return dim && ranges[dim.getPosition()] != tiles[dim.getPosition()];
+          });
+          bool pipelineDMA =
+              packedTileLoop && varies &&
+              getDMAShape(transfer.ddr, transfer.vtcm, transfer.vtcm)
+                  .has_value();
+          if (!pipelineDMA && !transfer.supportsDMA())
             nonDMA.emplace_back(idx, transfer.ddr);
-          else
+          else if (!pipelineDMA)
             multipleDescriptors |= transfer.needsMultipleDescriptors();
           int64_t bytes = *::mlir::hexagon::getElementSizeInBytes(type);
           for (AffineExpr expression : map.getResults()) {
@@ -394,12 +409,7 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
           }
           // The operand's tile is the same in every iteration if every
           // dimension it reads is untiled.
-          bool invariant =
-              llvm::all_of(map.getResults(), [&](AffineExpr expression) {
-                auto dim = dyn_cast<AffineDimExpr>(expression);
-                return !dim ||
-                       tiles[dim.getPosition()] == ranges[dim.getPosition()];
-              });
+          bool invariant = !varies;
           // count invariant tiles only once
           vtcmBytes += (doubleBuffering && !invariant) ? 2 * bytes : bytes;
           trafficBytes += invariant ? bytes : bytes * numTiles;

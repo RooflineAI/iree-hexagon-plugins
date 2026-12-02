@@ -96,6 +96,7 @@ iree_cc_library(
     "Strategy/Planning/Strategies/StrategySupport.h"
     "Strategy/Planning/StrategySelection.h"
     "Strategy/Planning/VTCMPlanning.h"
+    "Strategy/Planning/VTCMTransfer.h"
   SRCS
     "Strategy/Planning/ComputeTileSelection.cpp"
     "Strategy/Planning/DecisionTrace.cpp"
@@ -114,6 +115,7 @@ iree_cc_library(
     "Strategy/Planning/Strategies/StrategySupport.cpp"
     "Strategy/Planning/StrategySelection.cpp"
     "Strategy/Planning/VTCMPlanning.cpp"
+    "Strategy/Planning/VTCMTransfer.cpp"
   DEPS
     ::TargetConfig
     LLVMSupport

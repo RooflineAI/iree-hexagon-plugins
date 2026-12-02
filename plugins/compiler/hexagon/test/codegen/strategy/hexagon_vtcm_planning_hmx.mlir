@@ -223,27 +223,27 @@ func.func @hmx_dynamic_batch(%lhs: tensor<?x64x64xf16>, %rhs: tensor<?x64x64xf16
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
 
 // A matmul whose B the encoding resolver prepacked (Qwen3-0.6B, 128x1024 ·
-// 1024x2048): the HMX strategy takes it, and VTCM tiles M and whole N tiles of
+// 1024x3072): the HMX strategy takes it, and VTCM tiles M and whole N tiles of
 // the grid, keeping the 32 columns of an N tile and all of K whole.
-func.func @hmx_prepacked_rhs(%lhs: tensor<128x512x2xf16>, %rhs: tensor<64x512x32x2xf16>) -> tensor<128x64x32xf32> attributes {hal.executable.target = #target} {
+func.func @hmx_prepacked_rhs(%lhs: tensor<128x512x2xf16>, %rhs: tensor<96x512x32x2xf16>) -> tensor<128x96x32xf32> attributes {hal.executable.target = #target} {
   %cst = arith.constant 0.0 : f32
-  %empty = tensor.empty() : tensor<128x64x32xf32>
-  %init = linalg.fill ins(%cst : f32) outs(%empty : tensor<128x64x32xf32>) -> tensor<128x64x32xf32>
+  %empty = tensor.empty() : tensor<128x96x32xf32>
+  %init = linalg.fill ins(%cst : f32) outs(%empty : tensor<128x96x32xf32>) -> tensor<128x96x32xf32>
   %result = linalg.generic {
       indexing_maps = [affine_map<(d0, d1, d2, d3, d4) -> (d0, d3, d4)>,
                        affine_map<(d0, d1, d2, d3, d4) -> (d1, d3, d2, d4)>,
                        affine_map<(d0, d1, d2, d3, d4) -> (d0, d1, d2)>],
       iterator_types = ["parallel", "parallel", "parallel", "reduction", "reduction"]}
-      ins(%lhs, %rhs : tensor<128x512x2xf16>, tensor<64x512x32x2xf16>)
-      outs(%init : tensor<128x64x32xf32>) {
+      ins(%lhs, %rhs : tensor<128x512x2xf16>, tensor<96x512x32x2xf16>)
+      outs(%init : tensor<128x96x32xf32>) {
   ^bb0(%a: f16, %b: f16, %acc: f32):
     %a32 = arith.extf %a : f16 to f32
     %b32 = arith.extf %b : f16 to f32
     %mul = arith.mulf %a32, %b32 : f32
     %sum = arith.addf %acc, %mul : f32
     linalg.yield %sum : f32
-  } -> tensor<128x64x32xf32>
-  return %result : tensor<128x64x32xf32>
+  } -> tensor<128x96x32xf32>
+  return %result : tensor<128x96x32xf32>
 }
 // CHECK-DAG: #[[PREPACKED_ROOT:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0, 0, 0], vector_common_parallel = [32, 1, 32, 0, 0], vtcm = [128, 8, 32, 512, 2]>
 // CHECK-DAG: #[[PREPACKED_TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<HmxMatmulExpert>>
@@ -251,3 +251,6 @@ func.func @hmx_prepacked_rhs(%lhs: tensor<128x512x2xf16>, %rhs: tensor<64x512x32
 // CHECK-SAME: translation_info = #[[PREPACKED_TRANSLATION]]
 // CHECK: linalg.generic
 // CHECK-SAME: lowering_config = #[[PREPACKED_ROOT]]
+// DEFAULT-DAG: #[[GATE_UP:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [128, 16, 32, 512, 2]>
+// DEFAULT: func.func @hmx_prepacked_rhs(
+// DEFAULT: lowering_config = #[[GATE_UP]]

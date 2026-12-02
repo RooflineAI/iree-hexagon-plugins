@@ -53,8 +53,9 @@ func.func @hmx_deep_k_keeps_reduction_whole(%lhs: tensor<52x7680xf16>, %rhs: ten
 
 // With K = 9728 staged whole (Qwen3-4B's down projection), no HMX-aligned tile
 // fits the VTCM budget, so planning overruns the budget for the HMX-aligned
-// tile with the least DDR <-> VTCM traffic. Keeping M whole makes the LHS
-// loop-invariant: it is copied once and not double-buffered.
+// tile with the least DDR <-> VTCM traffic. Keeping M whole would make the LHS
+// loop-invariant, but with its packed grid it takes about 4.75 MB, over the
+// 2x overrun cap.
 func.func @hmx_deep_k_overruns_budget(%lhs: tensor<128x9728xf16>, %rhs: tensor<2560x9728xf16>) -> tensor<128x2560xf16> attributes {hal.executable.target = #target} {
   %zero = arith.constant 0.0 : f16
   %empty = tensor.empty() : tensor<128x2560xf16>
@@ -62,7 +63,7 @@ func.func @hmx_deep_k_overruns_budget(%lhs: tensor<128x9728xf16>, %rhs: tensor<2
   %result = linalg.matmul indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>] ins(%lhs, %rhs : tensor<128x9728xf16>, tensor<2560x9728xf16>) outs(%init : tensor<128x2560xf16>) -> tensor<128x2560xf16>
   return %result : tensor<128x2560xf16>
 }
-// CHECK-DAG: #[[OVERRUN_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [128, 32, 9728]>
+// CHECK-DAG: #[[OVERRUN_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [32, 32, 9728]>
 // CHECK: func.func @hmx_deep_k_overruns_budget(
 // CHECK: linalg.matmul
 // CHECK-SAME: lowering_config = #[[OVERRUN_ROOT]]
@@ -121,7 +122,7 @@ func.func @hmx_dynamic_m_bounded(%lhs: tensor<4096x2048xf16>, %rhs: tensor<2048x
   %result = linalg.matmul ins(%lhs_m, %rhs : tensor<?x2048xf16>, tensor<2048x1024xf16>) outs(%init : tensor<?x1024xf32>) -> tensor<?x1024xf32>
   return %result : tensor<?x1024xf32>
 }
-// CHECK-DAG: #[[DYNAMIC_M_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [64, 128, 2048]>
+// CHECK-DAG: #[[DYNAMIC_M_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [64, 64, 2048]>
 // CHECK: func.func @hmx_dynamic_m_bounded(
 // CHECK: linalg.matmul
 // CHECK-SAME: lowering_config = #[[DYNAMIC_M_ROOT]]
@@ -160,7 +161,7 @@ func.func @hmx_dynamic_n_bounded(%lhs: tensor<1024x2048xf16>, %rhs: tensor<2048x
   %result = linalg.matmul ins(%lhs, %rhs_n : tensor<1024x2048xf16>, tensor<2048x?xf16>) outs(%init : tensor<1024x?xf32>) -> tensor<1024x?xf32>
   return %result : tensor<1024x?xf32>
 }
-// CHECK-DAG: #[[DYNAMIC_N_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [64, 128, 2048]>
+// CHECK-DAG: #[[DYNAMIC_N_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [64, 64, 2048]>
 // CHECK: func.func @hmx_dynamic_n_bounded(
 // CHECK: linalg.matmul
 // CHECK-SAME: lowering_config = #[[DYNAMIC_N_ROOT]]

@@ -14,7 +14,7 @@ func.func @unpack_non_dividing_grid_tile(
   // expected-error @+1 {{failed to generate tiling loops}}
   %result = iree_hexagon.hmx.tensor_unpack
       ins(%grid : tensor<2x3x16x32x2xf16>) outs(%c : tensor<64x96xf32>)
-      <mode = overwrite> {lowering_config = #iree_hexagon.lowering_config<hmx = [1, 2]>} -> tensor<64x96xf32>
+      <mode = overwrite> {lowering_config = #iree_hexagon.lowering_config<distribution = [0, 0], hmx = [1, 2]>} -> tensor<64x96xf32>
   return %result : tensor<64x96xf32>
 }
 
@@ -43,7 +43,7 @@ func.func @chain_non_dividing_grid_tile(
   // expected-error @+1 {{failed to generate tiling loops}}
   %result = iree_hexagon.hmx.tensor_unpack
       ins(%product : tensor<2x3x16x32x2xf16>) outs(%c : tensor<64x96xf32>)
-      <mode = overwrite> {lowering_config = #iree_hexagon.lowering_config<hmx = [1, 2]>} -> tensor<64x96xf32>
+      <mode = overwrite> {lowering_config = #iree_hexagon.lowering_config<distribution = [0, 0], hmx = [1, 2]>} -> tensor<64x96xf32>
   return %result : tensor<64x96xf32>
 }
 
@@ -59,6 +59,6 @@ func.func @unpack_dividing_grid_tile(
     -> tensor<64x128xf32> {
   %result = iree_hexagon.hmx.tensor_unpack
       ins(%grid : tensor<2x4x16x32x2xf16>) outs(%c : tensor<64x128xf32>)
-      <mode = overwrite> {lowering_config = #iree_hexagon.lowering_config<hmx = [1, 2]>} -> tensor<64x128xf32>
+      <mode = overwrite> {lowering_config = #iree_hexagon.lowering_config<distribution = [0, 0], hmx = [1, 2]>} -> tensor<64x128xf32>
   return %result : tensor<64x128xf32>
 }

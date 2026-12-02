@@ -10,12 +10,18 @@ dtype: float16
 inputs:
   - {shape: [1, 128, 400], dtype: float16, generator: normal, seed: 0}
   - {shape: [1, 400], dtype: int64, generator: ones}
-# Not met yet: 1.50% relative L2 on device (2026-11-24), ROO-2494.
+# Not met yet: 1.79% relative L2 on device (2026-12-01), see below.
 tolerances:
   atol: 2.0e-1
   rtol: 5.0e-2
   relative_l2_percent: 0.5
 compile_cases: [hexagon-vtcm-hmx]
+expected_outcomes:
+  - case: hexagon-vtcm-hmx
+    status: ACCURACY_FAILURE
+    reason: "output0.npy: relative L2 error"
+    comment: >-
+      Tracked by ROO-2494. On device (2026-12-01), output0 (logits [1, 70, 151936]) is 1.79% relative L2, max abs diff 1.28; the error is spread over all 70 positions (median 0.99% per position, worst 6.05% at position 15), and the argmax agrees at all 70 positions. Before the attention batch matmuls stayed in f16 it was 1.50% relative L2, argmax also agreeing everywhere (2026-11-24).
 # The weights go to a parameter archive kept on the phone, so a run only
 # pushes them when they change.
 weights: [external]

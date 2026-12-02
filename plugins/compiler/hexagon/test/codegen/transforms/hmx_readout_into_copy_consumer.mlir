@@ -1,0 +1,76 @@
+// RUN: iree-opt --split-input-file \
+// RUN:   --pass-pipeline='builtin.module(func.func(iree-hexagon-convert-matmul-to-hmx,iree-hexagon-tile-and-fuse-producer-consumer{tiling-level=hmx},canonicalize,cse))' \
+// RUN:   %s | FileCheck %s
+
+// Attention P·V writes its [batch, M, N] product as [M, batch, N] (Qwen3-0.6B
+// dispatch 21). Narrow absorbs the truncf, which leaves the consumer a copy
+// that moves the batch. After tiling to one output tile the batch is a unit
+// dimension, so the read-out writes the tile's rows and columns straight into
+// the consumer's destination, at its row stride, and the copy goes.
+
+// CHECK-LABEL: func.func @readout_into_permuted_copy(
+// CHECK:       scf.forall (%[[B:.+]], %[[M:.+]], %[[N:.+]]) in (4, 2, 2) shared_outs(%[[OUT:.+]] = %{{.+}}) -> (tensor<64x4x64xf16>)
+// CHECK:         %[[PRODUCT:.+]] = iree_hexagon.hmx.tensor_matmul
+// CHECK:         %[[SLICE:.+]] = tensor.extract_slice %[[OUT]][%{{.+}}, %[[B]], %{{.+}}] [32, 1, 32] [1, 1, 1] : tensor<64x4x64xf16> to tensor<32x1x32xf16>
+// CHECK:         %[[ROWS:.+]] = tensor.extract_slice %[[SLICE]][0, 0, 0] [32, 1, 32] [1, 1, 1] : tensor<32x1x32xf16> to tensor<32x32xf16>
+// CHECK:         %[[TILE:.+]] = tensor.extract_slice %[[PRODUCT]][0, 0, 0, 0, 0, 0] [1, 1, 1, 16, 32, 2] [1, 1, 1, 1, 1, 1] : tensor<1x1x1x16x32x2xf16> to tensor<16x32x2xf16>
+// CHECK:         %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack ins(%[[TILE]] : tensor<16x32x2xf16>) outs(%[[ROWS]] : tensor<32x32xf16>) <mode = narrow>
+// CHECK:         %[[WRITTEN:.+]] = tensor.insert_slice %[[READ]] into %[[SLICE]][0, 0, 0] [32, 1, 32] [1, 1, 1]
+// CHECK:         tensor.parallel_insert_slice %[[WRITTEN]] into %[[OUT]]
+// CHECK-NOT:   linalg.generic
+func.func @readout_into_permuted_copy(
+    %lhs: tensor<4x64x64xf16>, %rhs: tensor<4x64x64xf16>)
+    -> tensor<64x4x64xf16> {
+  %zero = arith.constant 0.0 : f32
+  %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<4x64x64xf16>
+  %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<4x64x64xf16>
+  %init = iree_hexagon.vtcm_empty() : tensor<4x64x64xf32>
+  %filled = linalg.fill ins(%zero : f32) outs(%init : tensor<4x64x64xf32>)
+      -> tensor<4x64x64xf32>
+  %product = linalg.batch_matmul
+      ins(%lhs_vtcm, %rhs_vtcm : tensor<4x64x64xf16>, tensor<4x64x64xf16>)
+      outs(%filled : tensor<4x64x64xf32>) -> tensor<4x64x64xf32>
+  %dest = iree_hexagon.vtcm_empty() : tensor<64x4x64xf16>
+  %result = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>,
+                       affine_map<(d0, d1, d2) -> (d1, d0, d2)>],
+      iterator_types = ["parallel", "parallel", "parallel"]}
+      ins(%product : tensor<4x64x64xf32>) outs(%dest : tensor<64x4x64xf16>) {
+  ^bb0(%in: f32, %out: f16):
+    %rounded = arith.truncf %in : f32 to f16
+    linalg.yield %rounded : f16
+  } -> tensor<64x4x64xf16>
+  return %result : tensor<64x4x64xf16>
+}
+
+// -----
+
+// An accumulate read-out reads its destination, so it cannot move to the
+// consumer's: the copy stays.
+
+// CHECK-LABEL: func.func @accumulate_keeps_copy(
+// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} <mode = accumulate>
+// CHECK:       linalg.generic
+func.func @accumulate_keeps_copy(
+    %lhs: tensor<4x64x64xf16>, %rhs: tensor<4x64x64xf16>)
+    -> tensor<64x4x64xf16> {
+  %one = arith.constant 1.0 : f16
+  %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<4x64x64xf16>
+  %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<4x64x64xf16>
+  %init = iree_hexagon.vtcm_empty() : tensor<4x64x64xf16>
+  %filled = linalg.fill ins(%one : f16) outs(%init : tensor<4x64x64xf16>)
+      -> tensor<4x64x64xf16>
+  %product = linalg.batch_matmul
+      ins(%lhs_vtcm, %rhs_vtcm : tensor<4x64x64xf16>, tensor<4x64x64xf16>)
+      outs(%filled : tensor<4x64x64xf16>) -> tensor<4x64x64xf16>
+  %dest = iree_hexagon.vtcm_empty() : tensor<64x4x64xf16>
+  %result = linalg.generic {
+      indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>,
+                       affine_map<(d0, d1, d2) -> (d1, d0, d2)>],
+      iterator_types = ["parallel", "parallel", "parallel"]}
+      ins(%product : tensor<4x64x64xf16>) outs(%dest : tensor<64x4x64xf16>) {
+  ^bb0(%in: f16, %out: f16):
+    linalg.yield %in : f16
+  } -> tensor<64x4x64xf16>
+  return %result : tensor<64x4x64xf16>
+}

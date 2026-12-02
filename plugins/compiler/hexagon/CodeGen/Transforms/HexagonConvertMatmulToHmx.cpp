@@ -32,7 +32,6 @@
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/AffineMap.h"
 #include "mlir/IR/PatternMatch.h"
-#include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include <optional>
@@ -45,27 +44,6 @@ namespace mlir::iree_compiler::hexagon::codegen {
 namespace {
 
 namespace linalg = mlir::linalg;
-
-// Rounds `dim` up to the next multiple of the 32x32x32 HMX tile size.
-static int64_t alignToHmxTile(int64_t dim) {
-  return IREE::Hexagon::getHmxElementCapacity(
-      IREE::Hexagon::getHmxTileCount(dim));
-}
-
-// Static upper bound of `value`'s dimension `dim`, rounded up to a whole HMX
-// tile. For a static dim this is just the dim rounded up; for a dynamic dim
-// (e.g. a VTCM boundary tile bounded by an affine.min) it uses the analyzable
-// upper bound. This is the physical size of the padded tile-major buffer; the
-// runtime only ever fills the valid `value`-sized region of it.
-static FailureOr<int64_t> alignedUpperBound(Value value, int64_t dim) {
-  FailureOr<int64_t> ub = ValueBoundsConstraintSet::computeConstantBound(
-      presburger::BoundType::UB, {value, dim}, /*stopCondition=*/nullptr,
-      ValueBoundsOptions{/*closedUB=*/true});
-  if (failed(ub)) {
-    return failure();
-  }
-  return alignToHmxTile(*ub);
-}
 
 // Matches the element types and contraction structure that the HMX path can
 // handle, independent of how many batch dimensions are present: two f16 inputs,
@@ -122,48 +100,12 @@ analyzeHmxMatmul(linalg::MatmulOp matmulOp) {
     return std::optional<HmxMatmulInfo>{};
   }
 
-  auto outputType = dyn_cast<RankedTensorType>(
-      matmulOp.getDpsInitOperand(0)->get().getType());
-  if (!outputType || outputType.getRank() != 2) {
-    return std::optional<HmxMatmulInfo>{};
-  }
-
-  unsigned mDim = contractionDims->m.front();
-  unsigned kDim = contractionDims->k.front();
-  OpOperand *lhsOperand = matmulOp.getDpsInputOperand(0);
-  OpOperand *rhsOperand = matmulOp.getDpsInputOperand(1);
-  int64_t lhsInterleaveDim = operandDimForIterator(matmulOp, lhsOperand, mDim);
-  int64_t rhsInterleaveDim = operandDimForIterator(matmulOp, rhsOperand, kDim);
-  if (!planning::isHmxLowerableMatmul(matmulOp)) {
-    matmulOp.emitError("unsupported HMX matmul operand layout (rank-2 "
-                       "operands with a canonical MxN output required)");
+  auto tile = planning::getHmxMatmulTile(matmulOp);
+  if (failed(tile))
     return failure();
-  }
-  assert(lhsInterleaveDim >= 0 && lhsInterleaveDim <= 1 &&
-         rhsInterleaveDim >= 0 && rhsInterleaveDim <= 1 &&
-         "isHmxLowerableMatmul implies rank-2 operands holding M and K");
-
-  // Every operand is a slice of a value staged into VTCM (or of an empty VTCM
-  // value) by VTCM tiling, which this pass runs after. The buffer forms of the
-  // HMX ops verify memory space 1 after bufferization, so an operand outside
-  // VTCM fails there, loudly.
-  Value lhs = lhsOperand->get();
-  Value rhs = rhsOperand->get();
-  FailureOr<int64_t> mUpperBound = alignedUpperBound(lhs, lhsInterleaveDim);
-  FailureOr<int64_t> kUpperBound = alignedUpperBound(lhs, 1 - lhsInterleaveDim);
-  FailureOr<int64_t> nUpperBound = alignedUpperBound(rhs, 1 - rhsInterleaveDim);
-  if (failed(mUpperBound) || failed(kUpperBound) || failed(nUpperBound)) {
-    matmulOp.emitError("could not bound HMX matmul shapes for packing");
-    return failure();
-  }
-  if (*mUpperBound <= 0 || *nUpperBound <= 0 || *kUpperBound <= 0) {
-    matmulOp.emitError("HMX matmul requires positive bounded M, N, and K");
-    return failure();
-  }
-
   return std::optional<HmxMatmulInfo>{
-      HmxMatmulInfo{matmulOp, lhsInterleaveDim, rhsInterleaveDim, *mUpperBound,
-                    *nUpperBound, *kUpperBound}};
+      HmxMatmulInfo{matmulOp, tile->lhsInterleaveDim, tile->rhsInterleaveDim,
+                    tile->mUpperBound, tile->nUpperBound, tile->kUpperBound}};
 }
 
 // True for a named f16 batch matmul that would be HMX-eligible after removing

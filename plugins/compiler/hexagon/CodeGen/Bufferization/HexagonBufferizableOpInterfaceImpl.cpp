@@ -42,7 +42,7 @@ struct HmxDpsOpInterface
     : public DstBufferizableOpInterfaceExternalModel<
           HmxDpsOpInterface<TensorOpTy, BufferOpTy>, TensorOpTy> {
   bool bufferizesToMemoryRead(Operation *op, OpOperand &opOperand,
-                              const AnalysisState &state) const {
+                              const bufferization::AnalysisState &state) const {
     auto dpsOp = cast<DestinationStyleOpInterface>(op);
     if (!dpsOp.isDpsInit(&opOperand)) {
       return true;

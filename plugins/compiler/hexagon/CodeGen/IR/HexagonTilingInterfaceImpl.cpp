@@ -242,6 +242,19 @@ SmallVector<Range> getOuterGridDomain(OpBuilder &builder, Location loc,
   return domain;
 }
 
+/// Whether an iteration tile has static sizes in the two tile-grid dims
+/// [batchRank, batchRank + 2). The verifiers require static tile-grid dims
+/// (the kernel call contracts are checked on them), and SCF tiling gives a
+/// dynamic size only to the edge block of a tile size that does not divide
+/// the grid. Building that block would create an op the verifier rejects, so
+/// tiling refuses it: a tile size must divide the tile grid. Batch dims may be
+/// dynamic and are not checked.
+bool hasStaticGridTileSizes(int64_t batchRank, ArrayRef<OpFoldResult> sizes) {
+  return llvm::all_of(sizes.slice(batchRank, 2), [](OpFoldResult size) {
+    return getConstantIntValue(size).has_value();
+  });
+}
+
 /// Offsets, sizes and strides of the grid slice [outer..., 16, 32, 2] at the
 /// outer coordinates `offsets` / `sizes`.
 void getGridSlice(OpBuilder &builder, Location loc, Value grid,
@@ -362,7 +375,8 @@ TensorHmxMatmulOp::getTiledImplementation(OpBuilder &builder,
                                           ArrayRef<OpFoldResult> sizes) {
   int64_t batchRank = getGridBatchRank(getAcc());
   if (offsets.size() != static_cast<size_t>(batchRank + 2) ||
-      sizes.size() != offsets.size()) {
+      sizes.size() != offsets.size() ||
+      !hasStaticGridTileSizes(batchRank, sizes)) {
     return failure();
   }
   Location loc = getLoc();
@@ -463,7 +477,8 @@ TensorHmxPackOp::getTiledImplementation(OpBuilder &builder,
                                         ArrayRef<OpFoldResult> sizes) {
   int64_t batchRank = getGridBatchRank(getDest());
   if (offsets.size() != static_cast<size_t>(batchRank + 2) ||
-      sizes.size() != offsets.size()) {
+      sizes.size() != offsets.size() ||
+      !hasStaticGridTileSizes(batchRank, sizes)) {
     return failure();
   }
   Location loc = getLoc();
@@ -655,7 +670,9 @@ bool TensorHmxUnpackOp::isOpFusableWithProducerSlices(
   if (!hasTileAlignedLogicalDest(destType, batchRank)) {
     return false;
   }
-  return takesWholeTiles(sourceType, batchRank + 2, allOffsets[0], allSizes[0]);
+  return takesWholeTiles(sourceType, batchRank + 2, allOffsets[0],
+                         allSizes[0]) &&
+         hasStaticGridTileSizes(batchRank, allSizes[0]);
 }
 
 /// Materializes the source tiles and the corresponding, possibly partial,
@@ -671,7 +688,8 @@ TensorHmxUnpackOp::getTiledImplementation(OpBuilder &builder,
   }
   int64_t batchRank = getGridBatchRank(getSource());
   if (offsets.size() != static_cast<size_t>(batchRank + 2) ||
-      sizes.size() != offsets.size()) {
+      sizes.size() != offsets.size() ||
+      !hasStaticGridTileSizes(batchRank, sizes)) {
     return failure();
   }
   Location loc = getLoc();

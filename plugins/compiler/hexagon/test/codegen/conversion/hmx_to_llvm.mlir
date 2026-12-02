@@ -10,6 +10,9 @@
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-verify-hmx-runtime-abi,iree-hexagon-convert-to-llvm{target-data-layout=e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048},canonicalize,cse)' \
 // RUN:   %s | FileCheck %s
 
+// RUN: iree-opt --split-input-file --iree-hexagon-convert-to-llvm %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=WARN
+// WARN: staging copy in non_dma_staging from 'memref<4x32x128xf16, strided<[131072, 128, 1]>>' to 'memref<4x32x128xf16, 1>' falls back to scalar memrefCopy on the DSP
+
 // The pack and unpack calls go to the batch kernels and take (dest, src,
 // batch_count, dest_batch_stride, src_batch_stride, stride, actual_rows,
 // actual_cols, row_tiles, col_tiles, flags | mode): tile counts from the padded
@@ -346,5 +349,16 @@ func.func private @lower_first_function() {
 // CHECK:         llvm.call @iree_hexagon_hmx_acc_clear_f16() : () -> ()
 func.func private @lower_second_function() {
   %acc = iree_hexagon.hmx.acc.zero : !iree_hexagon.hmx.acc<32x32xf32>
+  return
+}
+
+// -----
+
+// CHECK-LABEL: llvm.func internal @non_dma_staging(
+// CHECK: llvm.call @memrefCopy
+func.func private @non_dma_staging(
+    %src: memref<4x32x128xf16, strided<[131072, 128, 1]>>,
+    %dst: memref<4x32x128xf16, 1>) {
+  hexagonmem.copy %src, %dst : memref<4x32x128xf16, strided<[131072, 128, 1]>> to memref<4x32x128xf16, 1>
   return
 }

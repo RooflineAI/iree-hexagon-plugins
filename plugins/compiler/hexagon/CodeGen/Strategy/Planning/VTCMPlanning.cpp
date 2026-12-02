@@ -177,6 +177,22 @@ SmallVector<int64_t> getDivisors(int64_t extent) {
   return divisors;
 }
 
+/// VTCM bytes the HMX lowering of one VTCM tile allocates next to the staged
+/// operands (see HexagonConvertMatmulToHmx): the packed A grid [batch, M tiles,
+/// K tiles] and B grid [batch, K tiles, N tiles], each operand padded to whole
+/// HMX tiles (so at least one tile per batch and operand), one read-out tile
+/// and the HMX config. The grids are packed from the staged operands inside
+/// VTCM, so they are not double-buffered.
+int64_t getHmxLoweringVTCMBytes(const TargetInfo &target, int64_t batchTile,
+                                int64_t mTile, int64_t nTile, int64_t k) {
+  int64_t mTiles = llvm::divideCeil(mTile, target.hmxM);
+  int64_t nTiles = llvm::divideCeil(nTile, target.hmxN);
+  int64_t kTiles = llvm::divideCeil(k, target.hmxK);
+  int64_t gridTiles = batchTile * (mTiles + nTiles) * kTiles;
+  return (gridTiles + /*read-out tile*/ 1) * target.hmxTileBytes +
+         target.hmxConfigBytes;
+}
+
 /// Returns VTCM tile sizes for an HMX matmul root, or std::nullopt if `op` is
 /// not a contraction with one M, N and K dimension each and at most one batch
 /// dimension, or if a loop has no upper bound in `loopUpperBounds`.
@@ -188,7 +204,9 @@ SmallVector<int64_t> getDivisors(int64_t extent) {
 /// the same in every iteration, so it is copied once and not double-buffered
 /// (keeping M whole does this for the LHS). Footprints follow hexagon-mlir's
 /// model, per operand the product of the tile extents its indexing map reads
-/// times its element size.
+/// times its element size. The footprint also counts what the HMX lowering
+/// allocates in VTCM (`getHmxLoweringVTCMBytes`): with per-tile padding, a
+/// packed grid can be many times its operand (32x for an 8x4 f16 operand).
 ///
 /// Tiles within the budget win over tiles that overrun it. A deep K can leave
 /// no HMX-aligned tile within the budget, so overrunning it is allowed up to
@@ -210,6 +228,10 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
 
   unsigned m = dimensions->m.front();
   unsigned n = dimensions->n.front();
+  // K is staged whole.
+  int64_t k = 1;
+  for (unsigned dim : dimensions->k)
+    k *= ranges[dim];
   std::optional<unsigned> batch;
   if (!dimensions->batch.empty())
     batch = dimensions->batch.front();
@@ -268,6 +290,8 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
           vtcmBytes += (doubleBuffering && !invariant) ? 2 * bytes : bytes;
           trafficBytes += invariant ? bytes : bytes * numTiles;
         }
+        vtcmBytes +=
+            getHmxLoweringVTCMBytes(context.target, batchTile, mTile, nTile, k);
         if (vtcmBytes > kMaxBudgetOverrun * budgetBytes)
           continue; // too large
         // Ties in traffic prefer fewer tiles, then the larger N.

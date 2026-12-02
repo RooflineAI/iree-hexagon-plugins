@@ -99,6 +99,12 @@ struct TargetInfo {
   int64_t architecturalVectorRegisterCount = 32;
   int64_t hmxM = 32;
   int64_t hmxN = 32;
+  int64_t hmxK = 32;
+  /// Bytes of one packed f16 HMX tile ([16, 32, 2]), which is also the size of
+  /// a read-out tile.
+  int64_t hmxTileBytes = 2048;
+  /// Bytes of the HMX output config buffer.
+  int64_t hmxConfigBytes = 2048;
 };
 
 /// User-controlled planning behavior.

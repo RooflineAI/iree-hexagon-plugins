@@ -33,6 +33,17 @@ static llvm::cl::opt<int64_t> clHexagonVTCMTileBudgetBytes(
         "smaller budgets allow for more asynchronous dispatches"),
     llvm::cl::init(2 * 1024 * 1024));
 
+// 8 MiB is what the DSP runtime's VTCM pool reports on the v79 test device
+// (`compute_resource_query_VTCM`, logged by the hexagon-mlir runtime as
+// "VTCM: device=8388608 bytes, available=8388608 bytes"). The pool size is
+// queried at runtime; the compiler has no other source for it.
+static llvm::cl::opt<int64_t> clHexagonVTCMCapacityBytes(
+    "iree-hexagon-vtcm-capacity-bytes",
+    llvm::cl::desc("VTCM bytes of the target device (default: 8 MiB, the v79 "
+                   "VTCM pool). A dispatch that declares more VTCM is a "
+                   "compile error, since the DSP runtime would abort it."),
+    llvm::cl::init(8 * 1024 * 1024));
+
 static llvm::cl::opt<bool> clHexagonEnableDoubleBuffering(
     "iree-hexagon-enable-double-buffering",
     llvm::cl::desc(
@@ -79,7 +90,8 @@ void buildHexagonTranslationPassPipeline(
 
   addHexagonPreLLVMConversionPasses(variantPassManager.nest<ModuleOp>());
   // Every allocation and HMX op is final here and still visible as such.
-  variantPassManager.addPass(createHexagonAnnotateDispatchResourcesPass());
+  variantPassManager.addPass(createHexagonAnnotateDispatchResourcesPass(
+      HexagonAnnotateDispatchResourcesPassOptions{clHexagonVTCMCapacityBytes}));
   variantPassManager.addPass(createHexagonDMACacheBypassPass());
   addHexagonConvertToLLVMPasses(variantPassManager.nest<ModuleOp>());
 

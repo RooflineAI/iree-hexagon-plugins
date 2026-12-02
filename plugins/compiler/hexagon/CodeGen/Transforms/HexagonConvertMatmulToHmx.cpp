@@ -135,8 +135,8 @@ analyzeHmxMatmul(linalg::MatmulOp matmulOp) {
   int64_t lhsInterleaveDim = operandDimForIterator(matmulOp, lhsOperand, mDim);
   int64_t rhsInterleaveDim = operandDimForIterator(matmulOp, rhsOperand, kDim);
   if (!planning::isHmxLowerableMatmul(matmulOp)) {
-    matmulOp.emitWarning("unsupported HMX matmul operand layout (rank-2 "
-                         "operands with a canonical MxN output required)");
+    matmulOp.emitError("unsupported HMX matmul operand layout (rank-2 "
+                       "operands with a canonical MxN output required)");
     return failure();
   }
   assert(lhsInterleaveDim >= 0 && lhsInterleaveDim <= 1 &&
@@ -153,7 +153,7 @@ analyzeHmxMatmul(linalg::MatmulOp matmulOp) {
   FailureOr<int64_t> kUpperBound = alignedUpperBound(lhs, 1 - lhsInterleaveDim);
   FailureOr<int64_t> nUpperBound = alignedUpperBound(rhs, 1 - rhsInterleaveDim);
   if (failed(mUpperBound) || failed(kUpperBound) || failed(nUpperBound)) {
-    matmulOp.emitWarning("could not bound HMX matmul shapes for packing");
+    matmulOp.emitError("could not bound HMX matmul shapes for packing");
     return failure();
   }
   if (*mUpperBound <= 0 || *nUpperBound <= 0 || *kUpperBound <= 0) {
@@ -503,6 +503,14 @@ struct HexagonConvertMatmulToHmxPass final
     for (const HmxMatmulInfo &info : eligibleMatmuls) {
       rewriteMatmulToHmx(rewriter, info);
     }
+    WalkResult result = funcOp.walk([&](linalg::LinalgOp op) {
+      if (!isa<linalg::MatmulOp, linalg::BatchMatmulOp>(op))
+        return WalkResult::advance();
+      op.emitOpError("unconverted matmul in the HMX pipeline");
+      return WalkResult::interrupt();
+    });
+    if (result.wasInterrupted())
+      signalPassFailure();
   }
 };
 

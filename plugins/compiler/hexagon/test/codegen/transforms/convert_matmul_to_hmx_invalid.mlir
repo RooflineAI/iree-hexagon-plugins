@@ -14,7 +14,7 @@ func.func @reject_unbounded_dynamic_shape(
   %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<?x64xf16>
   %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<64x?xf16>
   %init = iree_hexagon.vtcm_empty(%m, %n) : tensor<?x?xf32>
-  // expected-warning @+1 {{could not bound HMX matmul shapes for packing}}
+  // expected-error @+1 {{could not bound HMX matmul shapes for packing}}
   %result = linalg.matmul
       ins(%lhs_vtcm, %rhs_vtcm : tensor<?x64xf16>, tensor<64x?xf16>)
       outs(%init : tensor<?x?xf32>) -> tensor<?x?xf32>
@@ -45,7 +45,7 @@ func.func @reject_transposed_output(
   %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<32x64xf16>
   %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<64x32xf16>
   %init = iree_hexagon.vtcm_empty() : tensor<32x32xf32>
-  // expected-warning @+1 {{unsupported HMX matmul operand layout}}
+  // expected-error @+1 {{unsupported HMX matmul operand layout}}
   %result = linalg.matmul
       indexing_maps = [affine_map<(m, n, k) -> (m, k)>,
                        affine_map<(m, n, k) -> (k, n)>,
@@ -68,4 +68,33 @@ func.func @leave_untiled_batch_matmul(
       ins(%lhs, %rhs : tensor<4x32x64xf16>, tensor<4x64x32xf16>)
       outs(%init : tensor<4x32x32xf32>) -> tensor<4x32x32xf32>
   return %result : tensor<4x32x32xf32>
+}
+
+// -----
+
+func.func @do_not_convert_f32_inputs(
+    %lhs: tensor<32x64xf32>, %rhs: tensor<64x32xf32>)
+    -> tensor<32x32xf32> {
+  %init = tensor.empty() : tensor<32x32xf32>
+  // expected-error @+1 {{unconverted matmul in the HMX pipeline}}
+  %result = linalg.matmul
+      ins(%lhs, %rhs : tensor<32x64xf32>, tensor<64x32xf32>)
+      outs(%init : tensor<32x32xf32>) -> tensor<32x32xf32>
+  return %result : tensor<32x32xf32>
+}
+
+
+// -----
+
+func.func @do_not_convert_f64_output(
+    %lhs: tensor<32x64xf16>, %rhs: tensor<64x32xf16>)
+    -> tensor<32x32xf64> {
+  %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<32x64xf16>
+  %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<64x32xf16>
+  %init = iree_hexagon.vtcm_empty() : tensor<32x32xf64>
+  // expected-error @+1 {{unconverted matmul in the HMX pipeline}}
+  %result = linalg.matmul
+      ins(%lhs_vtcm, %rhs_vtcm : tensor<32x64xf16>, tensor<64x32xf16>)
+      outs(%init : tensor<32x32xf64>) -> tensor<32x32xf64>
+  return %result : tensor<32x32xf64>
 }

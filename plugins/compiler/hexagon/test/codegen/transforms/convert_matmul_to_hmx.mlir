@@ -329,42 +329,6 @@ func.func @do_not_convert_generic_contraction(
 
 // -----
 
-// Unsupported input and output element types remain ordinary matmuls.
-
-// CHECK-LABEL: func.func @do_not_convert_f32_inputs(
-// CHECK:       linalg.matmul
-// CHECK-NOT:   iree_hexagon.hmx
-// CHECK:       return
-func.func @do_not_convert_f32_inputs(
-    %lhs: tensor<32x64xf32>, %rhs: tensor<64x32xf32>)
-    -> tensor<32x32xf32> {
-  %init = tensor.empty() : tensor<32x32xf32>
-  %result = linalg.matmul
-      ins(%lhs, %rhs : tensor<32x64xf32>, tensor<64x32xf32>)
-      outs(%init : tensor<32x32xf32>) -> tensor<32x32xf32>
-  return %result : tensor<32x32xf32>
-}
-
-// -----
-
-// CHECK-LABEL: func.func @do_not_convert_f64_output(
-// CHECK:       linalg.matmul
-// CHECK-NOT:   iree_hexagon.hmx
-// CHECK:       return
-func.func @do_not_convert_f64_output(
-    %lhs: tensor<32x64xf16>, %rhs: tensor<64x32xf16>)
-    -> tensor<32x32xf64> {
-  %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<32x64xf16>
-  %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<64x32xf16>
-  %init = iree_hexagon.vtcm_empty() : tensor<32x32xf64>
-  %result = linalg.matmul
-      ins(%lhs_vtcm, %rhs_vtcm : tensor<32x64xf16>, tensor<64x32xf16>)
-      outs(%init : tensor<32x32xf64>) -> tensor<32x32xf64>
-  return %result : tensor<32x32xf64>
-}
-
-// -----
-
 // Only the unit batch dimension may be rank-reduced. A unit M dimension must
 // survive, otherwise the contraction becomes a linalg.vecmat that is not
 // HMX-eligible and is left behind with a lowering config written for the

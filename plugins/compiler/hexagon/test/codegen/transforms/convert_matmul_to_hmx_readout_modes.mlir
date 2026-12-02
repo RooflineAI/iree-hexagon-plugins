@@ -235,7 +235,8 @@ func.func @narrow_bounded_dynamic_boundary(
 // -----
 
 // An f16 result with a +0.0 init is the f16 read-out itself: narrow, into the
-// fill's destination.
+// fill's destination. It equals accumulate on that +0.0-filled f16
+// destination up to the sign of zero (+0.0 + -0.0 is +0.0).
 
 // CHECK-LABEL: func.func @narrow_f16_result(
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf16>

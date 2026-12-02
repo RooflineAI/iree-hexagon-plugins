@@ -411,7 +411,9 @@ def IREEHexagon_TensorHmxUnpackOp :
       not read. Equal to rounding `accumulate`'s f32 result on a +0.0-filled
       destination to f16 (default rounding), with the same exception for
       -0.0: that result is the widened f16 read-out, which rounds back to
-      itself.
+      itself. For an f16 matmul result it equals `accumulate` on a
+      +0.0-filled f16 destination, with the same exception: +0.0 plus the
+      f16 read-out is the read-out.
 
     A rank-3 source ([16, 32, 2]) is one tile. The iteration domain is the
     outer grid, in tiles: [B?, M_tiles, N_tiles], all parallel. Tile sizes must

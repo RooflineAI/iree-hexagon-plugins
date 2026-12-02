@@ -165,6 +165,22 @@ def HexagonLowerVTCMStagingPass :
   }];
 }
 
+def HexagonFoldHmxReadoutIntoCopyPass :
+    InterfacePass<"iree-hexagon-fold-hmx-readout-into-copy",
+                  "mlir::FunctionOpInterface"> {
+  let summary = "Folds a copy of a one-tile HMX read-out into the read-out";
+  let description = [{
+    Runs after the hmx-level tile-and-fuse, when each `hmx.tensor_unpack`
+    reads out one output tile. A consumer `linalg.generic` that only copies
+    such a read-out into a VTCM destination, possibly moving unit dimensions
+    (attention P·V's [batch, M, N] -> [M, batch, N] output), is a write of
+    the tile's rows and columns at a stride. When the unpack does not read
+    its destination (`overwrite`, `narrow`), it writes a rank-reducing slice
+    of the consumer's destination instead, and the copy goes. Otherwise the
+    copy would be left to bufferization as a scalar copy loop.
+  }];
+}
+
 def HexagonPeelPass :
     InterfacePass<"iree-hexagon-peel", "mlir::FunctionOpInterface"> {
   let summary = "Pass to perform peeling on non-distributed loops.";

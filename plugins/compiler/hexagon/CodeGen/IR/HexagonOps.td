@@ -295,7 +295,9 @@ def IREEHexagon_TensorHmxMatmulOp :
     out once, rounded to f16. The op therefore cannot be split along K: its
     iteration domain is [B?, M_tiles, N_tiles], all parallel, and K stays
     inside each iteration. Splitting K (VTCM tiling does it on `linalg`, before
-    conversion) means one op, and one rounding, per K chunk.
+    conversion) means one op, and one rounding, per K chunk. Tile sizes must
+    divide the two tile-grid dims: a non-dividing size would give the edge block
+    a dynamic tile grid, which the verifier rejects, so tiling fails instead.
 
     The init `acc` is not read: it only provides the result's shape and
     storage. An initial value of the matmul (a bias, or anything that is not
@@ -348,7 +350,9 @@ def IREEHexagon_TensorHmxPackOp :
 
     The iteration domain is the outer grid, in tiles: [B?, grid dim 0,
     grid dim 1], all parallel. A tile of it reads the matching rows and
-    columns of the source, clipped to the source.
+    columns of the source, clipped to the source. Tile sizes must divide the two
+    tile-grid dims: a non-dividing size would give the edge block a dynamic tile
+    grid, which the verifier rejects, so tiling fails instead.
   }];
 
   let arguments = (ins
@@ -405,7 +409,9 @@ def IREEHexagon_TensorHmxUnpackOp :
       itself.
 
     A rank-3 source ([16, 32, 2]) is one tile. The iteration domain is the
-    outer grid, in tiles: [B?, M_tiles, N_tiles], all parallel.
+    outer grid, in tiles: [B?, M_tiles, N_tiles], all parallel. Tile sizes must
+    divide the two tile-grid dims: a non-dividing size would give the edge block
+    a dynamic tile grid, which the verifier rejects, so tiling fails instead.
   }];
 
   let arguments = (ins

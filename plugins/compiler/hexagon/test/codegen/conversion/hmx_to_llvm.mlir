@@ -355,7 +355,7 @@ func.func private @lower_second_function() {
 // -----
 
 // CHECK-LABEL: llvm.func internal @non_dma_staging(
-// CHECK: llvm.call @memrefCopy
+// CHECK: llvm.call @hexagon_runtime_memref_copy
 func.func private @non_dma_staging(
     %src: memref<4x32x128xf16, strided<[131072, 128, 1]>>,
     %dst: memref<4x32x128xf16, 1>) {

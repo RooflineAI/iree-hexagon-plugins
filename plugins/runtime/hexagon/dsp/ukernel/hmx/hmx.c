@@ -198,6 +198,8 @@ iree_hexagon_hmx_pack_row_pair(const _Float16 *first, const _Float16 *second,
                                bool final_pair, HVX_VectorPred low_half) {
   if (final_pair)
     return iree_hexagon_hmx_load_aligned_row_pair_f16(first, second, low_half);
+  // FIXME: Use native bounded half-row loads when available. vmemu can
+  // fetch 64 bytes beyond these interior rows.
   hmx_vector_halves_t rows;
   rows.halves[0] = *(const hmx_half_vector_t *)first;
   rows.halves[1] = *(const hmx_half_vector_t *)second;
@@ -310,8 +312,8 @@ static void iree_hexagon_hmx_pack_transposed_tile(
         iree_hexagon_hmx_lanes_below(HMX_VECTOR_BYTES / 2u);
     for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p) {
       const _Float16 *o0 = source + (size_t)(2u * p) * source_stride;
-      v[p] = iree_hexagon_hmx_pack_row_pair(
-          o0, o0 + source_stride, p + 1 == HMX_TILE_VECTORS, low_half);
+      v[p] = iree_hexagon_hmx_load_aligned_row_pair_f16(o0, o0 + source_stride,
+                                                        low_half);
     }
   } else {
     iree_hexagon_hmx_load_transposed_general(v, source, source_stride,

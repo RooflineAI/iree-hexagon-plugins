@@ -40,8 +40,7 @@ LoweringConfigAttr
 encodeOpConfig(const DispatchShape &shape, const OpShape &opShape,
                ArrayRef<TileDecision> distribution,
                ArrayRef<TileDecision> cache, ArrayRef<TileDecision> compute,
-               ArrayRef<TileDecision> vtcm, ArrayRef<TileDecision> hmx,
-               bool preserveZeroDistribution) {
+               ArrayRef<TileDecision> vtcm, bool preserveZeroDistribution) {
   SmallVector<int64_t> distributionSizes = getSizes(distribution);
   SmallVector<int64_t> cacheSizes = getSizes(cache);
   SmallVector<int64_t> common(compute.size(), 0);
@@ -74,7 +73,6 @@ encodeOpConfig(const DispatchShape &shape, const OpShape &opShape,
   appendLevel(items, context, TilingLevel::VectorReductionTiles, reduction);
   appendLevel(items, context, TilingLevel::VectorInnerParallelTiles, inner);
   appendLevel(items, context, TilingLevel::VTCMTiles, getSizes(vtcm));
-  appendLevel(items, context, TilingLevel::HmxTiles, getSizes(hmx));
   if (items.empty())
     return {};
   return LoweringConfigAttr::get(context, items);
@@ -118,16 +116,15 @@ encodeDispatchPlan(const PlanningContext &context,
       ArrayRef<TileDecision> vtcm;
       if (root.vtcm)
         vtcm = root.vtcm->tileSizes;
-      opPlan.loweringConfig =
-          encodeOpConfig(dispatchShape, opShape, root.distributionTile,
-                         root.cacheTile, root.computeTile, vtcm, root.hmxTile,
-                         pipelineContract.requiresUniqueRootAnchor);
+      opPlan.loweringConfig = encodeOpConfig(
+          dispatchShape, opShape, root.distributionTile, root.cacheTile,
+          root.computeTile, vtcm, pipelineContract.requiresUniqueRootAnchor);
     } else if (auto it = nonRootPlansByOp.find(opShape.op);
                it != nonRootPlansByOp.end()) {
-      opPlan.loweringConfig = encodeOpConfig(
-          dispatchShape, opShape, /*distribution=*/{}, /*cache=*/{},
-          it->second->computeTile, /*vtcm=*/{}, /*hmx=*/{},
-          /*preserveZeroDistribution=*/false);
+      opPlan.loweringConfig =
+          encodeOpConfig(dispatchShape, opShape, /*distribution=*/{},
+                         /*cache=*/{}, it->second->computeTile, /*vtcm=*/{},
+                         /*preserveZeroDistribution=*/false);
     }
     if (opPlan.loweringConfig)
       encoded.operations.push_back(opPlan);

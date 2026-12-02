@@ -41,10 +41,9 @@ def IREEHexagon_LoweringConfigAttr :
     VTCM. HexagonVTCMTilingPass consumes it and removes it from the tiled
     operations.
 
-    The hmx stage tiles operations in the HMX pipeline into HMX-sized work. On
-    the root matmul it tiles batch dimensions to one before HMX conversion; on
-    the hmx.tensor_unpack created by the conversion it selects the number of
-    HMX output tiles per iteration of the tile grid.
+    The hmx stage tiles operations in the HMX pipeline into HMX-sized work. It
+    is set only on the hmx.tensor_unpack created by the HMX conversion, where it
+    selects the batches and HMX output tiles per iteration of the tile grid.
 
     Shared Codegen tiling-level attributes store the sizes, allowing generic
     interface consumers to keep using this configuration.

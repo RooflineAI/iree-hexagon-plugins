@@ -402,23 +402,6 @@ void iree_hexagon_hmx_pack_f16_batch(
   }
 }
 
-void iree_hexagon_hmx_pack_f16(_Float16 *dest, const _Float16 *source,
-                               uint32_t source_stride, uint32_t actual_rows,
-                               uint32_t actual_cols, uint32_t row_tiles,
-                               uint32_t col_tiles) {
-  iree_hexagon_hmx_pack_grid(dest, source, source_stride, actual_rows,
-                             actual_cols, row_tiles, col_tiles, 0u);
-}
-
-void iree_hexagon_hmx_pack_transposed_f16(
-    _Float16 *dest, const _Float16 *source, uint32_t source_stride,
-    uint32_t actual_interleave, uint32_t actual_other,
-    uint32_t interleave_tiles, uint32_t other_tiles) {
-  iree_hexagon_hmx_pack_grid(dest, source, source_stride, actual_interleave,
-                             actual_other, interleave_tiles, other_tiles,
-                             IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED);
-}
-
 //===----------------------------------------------------------------------===//
 // Unpack.
 //===----------------------------------------------------------------------===//
@@ -645,29 +628,6 @@ void iree_hexagon_hmx_unpack_f16_to_f16_batch(
         source + (size_t)batch * source_batch_stride, dest_stride, actual_rows,
         actual_cols, row_tiles, col_tiles, mode);
   }
-}
-
-void iree_hexagon_hmx_unpack_acc_f16_to_f32(float *dest, const _Float16 *source,
-                                            uint32_t dest_stride,
-                                            uint32_t actual_rows,
-                                            uint32_t actual_cols,
-                                            uint32_t row_tiles,
-                                            uint32_t col_tiles) {
-  // Preserve linalg.matmul DPS semantics: the compiler keeps the f32 init tile
-  // in `dest`, while HMX computes the product from a cleared hardware
-  // accumulator. Add the converted read-out into that tile.
-  iree_hexagon_hmx_unpack_grid_f32(dest, source, dest_stride, actual_rows,
-                                   actual_cols, row_tiles, col_tiles,
-                                   IREE_HEXAGON_HMX_UNPACK_ACCUMULATE);
-}
-
-void iree_hexagon_hmx_unpack_acc_f16_to_f16(
-    _Float16 *dest, const _Float16 *source, uint32_t dest_stride,
-    uint32_t actual_rows, uint32_t actual_cols, uint32_t row_tiles,
-    uint32_t col_tiles) {
-  iree_hexagon_hmx_unpack_grid_f16(dest, source, dest_stride, actual_rows,
-                                   actual_cols, row_tiles, col_tiles,
-                                   IREE_HEXAGON_HMX_UNPACK_ACCUMULATE);
 }
 
 void iree_hexagon_hmx_mma_f16(const _Float16 *activation,

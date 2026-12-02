@@ -386,9 +386,9 @@ void addHexagonMultiTilingExpertPassPipeline(
 //
 // VTCM tiling first isolates the dispatch tile and stages its operands. The HMX
 // conversion then rearranges each eligible matmul into the tile-major hardware
-// layout and replaces it with tileable tensor-level HMX operations. The hmx
-// stage tiles batch dimensions to one before the conversion and splits the
-// result over the HMX output tile grid after it; the optional inner-parallel
+// layout and replaces it with tileable tensor-level HMX operations, batch
+// matmuls included. The hmx stage then splits the result over the batches and
+// the HMX output tile grid; the optional inner-parallel
 // level handles dimensions private to fused producers or consumers. K iteration
 // is owned by HMX expansion rather than a generic reduction-tiling level.
 void addHexagonHmxMatmulExpertPassPipeline(
@@ -406,16 +406,6 @@ void addHexagonHmxMatmulExpertPassPipeline(
   funcPassManager.addPass(createCanonicalizerPass());
   funcPassManager.addPass(createCSEPass());
 
-  // Batch matmul support: the HMX conversion/runtime path only handles a plain
-  // (non-batched) matmul. The root's hmx stage tiles only the batch dimensions
-  // to 1, leaving a batch_matmul<1x...> that HexagonConvertMatmulToHmx
-  // rank-reduces to a plain matmul internally. A non-batched matmul has no hmx
-  // stage, so this is a no-op for it.
-  funcPassManager.addPass(createHexagonTilePass(
-      IREE::Hexagon::TilingLevel::HmxTiles, /*skipRootOp=*/false));
-  funcPassManager.addPass(createCanonicalizerPass());
-  funcPassManager.addPass(createCSEPass());
-
   // HMX divergence from MultiTiling: after VTCM tiling has isolated the
   // dispatch tile, rearrange each matmul into the HMX tile-major layout and
   // replace it with a tileable HMX placeholder. Ragged (or dynamic) VTCM tiles
@@ -426,9 +416,10 @@ void addHexagonHmxMatmulExpertPassPipeline(
   // grid.
   funcPassManager.addPass(createHexagonConvertMatmulToHmxPass());
 
-  // `hmx.tensor_unpack` carries a derived lowering config in the packed M/N
-  // tile-grid domain. Sink the unpack, tensor hmx.matmul, and f32 init producer
-  // into the per-HMX-tile loop while leaving the opaque operand packs outside.
+  // `hmx.tensor_unpack` carries a derived lowering config in the packed
+  // [batch?, M, N] tile-grid domain. Sink the unpack, tensor hmx.matmul, and
+  // f32 init producer into the per-HMX-tile loop while leaving the operand
+  // packs outside: each packs every batch of its VTCM tile once.
   funcPassManager.addPass(createHexagonTileAndFuseProducerConsumerPass(
       IREE::Hexagon::TilingLevel::HmxTiles));
   funcPassManager.addPass(createCanonicalizerPass());

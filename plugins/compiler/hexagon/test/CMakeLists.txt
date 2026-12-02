@@ -37,6 +37,7 @@ iree_lit_test_suite(
     "codegen/pipelines/hexagon_double_buffering.mlir"
     "codegen/pipelines/hexagon_double_buffering_hmx.mlir"
     "codegen/pipelines/hexagon_hmx_epilogue_keeps_config.mlir"
+    "codegen/pipelines/hexagon_hmx_ragged_batch_matmul.mlir"
     "codegen/pipelines/hexagon_hmx_ragged_vtcm_tile.mlir"
     "codegen/pipelines/hexagon_hmx_specializes_generic_contraction.mlir"
     "codegen/pipelines/hexagon_link_executables.mlir"

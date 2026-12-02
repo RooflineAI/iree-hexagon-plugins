@@ -4,19 +4,22 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Converts eligible f16 linalg.matmul operations to tensor-level HMX layout
-// and compute operations. This pass runs after VTCM tiling and hmx-stage batch
-// tiling, and before HMX tile-grid tiling.
+// Converts eligible f16 linalg.matmul and linalg.batch_matmul operations to
+// tensor-level HMX layout and compute operations. This pass runs after VTCM
+// tiling, inside its loop nest, and before HMX tile-grid tiling.
 //
-// Each operand is packed into a grid of complete 32x32 HMX tiles. Within a
-// tile, the row dimension is interleaved as:
+// Each operand is packed into a grid of complete 32x32 HMX tiles, one grid per
+// batch. Within a tile, the row dimension is interleaved as:
 //   packed[..., p, c, s] = source[..., 2p + s, c]
 //
 // Static upper bounds determine the physical tile grids, so ragged and bounded
 // dynamic shapes are accepted. Runtime pack kernels zero-fill partial tiles;
-// the unpack preserves the logical output shape. The unpack receives a
-// two-dimensional lowering config and becomes the root that tiles and fuses the
-// HMX matmul producer.
+// the unpack preserves the logical output shape. The batch stays a dimension of
+// the HMX ops: one pack per operand covers every batch of the VTCM tile, and
+// the batch kernels take slices at any element address, so batches of any
+// shape can share a VTCM tile. The unpack receives a lowering config over
+// [batch?, M tiles, N tiles] and becomes the root that tiles and fuses the HMX
+// matmul producer.
 
 #include "hexagon/CodeGen/IR/HexagonOps.h"
 #include "hexagon/CodeGen/IR/HmxContracts.h"
@@ -29,6 +32,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/IR/LinalgInterfaces.h"
+#include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/AffineMap.h"
 #include "mlir/IR/PatternMatch.h"
@@ -103,7 +107,14 @@ static int64_t operandDimForIterator(linalg::LinalgOp linalgOp,
 }
 
 struct HmxMatmulInfo {
-  linalg::MatmulOp op;
+  linalg::LinalgOp op;
+  // 1 for a batch matmul, whose batch is the leading dimension of every
+  // operand; 0 otherwise.
+  int64_t batchRank;
+  // The static batch extent, when batchRank is 1.
+  int64_t batch;
+  // Which of the two matrix dimensions carries M (LHS) and K (RHS), counted
+  // after the batch dimension.
   int64_t lhsInterleaveDim;
   int64_t rhsInterleaveDim;
   int64_t mUpperBound;
@@ -111,37 +122,43 @@ struct HmxMatmulInfo {
   int64_t kUpperBound;
 };
 
-// Analyzes a named matmul. An empty optional means that the operation is not an
-// HMX candidate. A failure means that an HMX candidate violates a pipeline
-// invariant and conversion cannot safely continue.
+// Analyzes a named (batch) matmul. An empty optional means that the operation
+// is not an HMX candidate. A failure means that an HMX candidate violates a
+// pipeline invariant and conversion cannot safely continue.
 static FailureOr<std::optional<HmxMatmulInfo>>
-analyzeHmxMatmul(linalg::MatmulOp matmulOp) {
+analyzeHmxMatmul(linalg::LinalgOp linalgOp) {
   FailureOr<linalg::ContractionDimensions> contractionDims =
-      matchHmxContractionShape(matmulOp);
-  if (failed(contractionDims) || !contractionDims->batch.empty()) {
+      matchHmxContractionShape(linalgOp);
+  if (failed(contractionDims) || contractionDims->batch.size() > 1) {
     return std::optional<HmxMatmulInfo>{};
   }
+  int64_t batchRank = contractionDims->batch.size();
 
   auto outputType = dyn_cast<RankedTensorType>(
-      matmulOp.getDpsInitOperand(0)->get().getType());
-  if (!outputType || outputType.getRank() != 2) {
+      linalgOp.getDpsInitOperand(0)->get().getType());
+  if (!outputType || outputType.getRank() != 2 + batchRank) {
     return std::optional<HmxMatmulInfo>{};
   }
 
   unsigned mDim = contractionDims->m.front();
   unsigned kDim = contractionDims->k.front();
-  OpOperand *lhsOperand = matmulOp.getDpsInputOperand(0);
-  OpOperand *rhsOperand = matmulOp.getDpsInputOperand(1);
-  int64_t lhsInterleaveDim = operandDimForIterator(matmulOp, lhsOperand, mDim);
-  int64_t rhsInterleaveDim = operandDimForIterator(matmulOp, rhsOperand, kDim);
-  if (!planning::isHmxLowerableMatmul(matmulOp)) {
-    matmulOp.emitError("unsupported HMX matmul operand layout (rank-2 "
-                       "operands with a canonical MxN output required)");
+  OpOperand *lhsOperand = linalgOp.getDpsInputOperand(0);
+  OpOperand *rhsOperand = linalgOp.getDpsInputOperand(1);
+  Value out = linalgOp.getDpsInitOperand(0)->get();
+  if (!planning::isHmxLowerableMatmul(linalgOp)) {
+    linalgOp.emitError("unsupported HMX matmul operand layout (operands "
+                       "with a canonical MxN output required)");
     return failure();
   }
+  // The HMX ops take the batch as the leading dimension of every operand,
+  // which linalg.batch_matmul's verifier already requires.
+  int64_t lhsInterleaveDim =
+      operandDimForIterator(linalgOp, lhsOperand, mDim) - batchRank;
+  int64_t rhsInterleaveDim =
+      operandDimForIterator(linalgOp, rhsOperand, kDim) - batchRank;
   assert(lhsInterleaveDim >= 0 && lhsInterleaveDim <= 1 &&
          rhsInterleaveDim >= 0 && rhsInterleaveDim <= 1 &&
-         "isHmxLowerableMatmul implies rank-2 operands holding M and K");
+         "isHmxLowerableMatmul implies matrix operands holding M and K");
 
   // Every operand is a slice of a value staged into VTCM (or of an empty VTCM
   // value) by VTCM tiling, which this pass runs after. The buffer forms of the
@@ -149,247 +166,79 @@ analyzeHmxMatmul(linalg::MatmulOp matmulOp) {
   // VTCM fails there, loudly.
   Value lhs = lhsOperand->get();
   Value rhs = rhsOperand->get();
-  FailureOr<int64_t> mUpperBound = alignedUpperBound(lhs, lhsInterleaveDim);
-  FailureOr<int64_t> kUpperBound = alignedUpperBound(lhs, 1 - lhsInterleaveDim);
-  FailureOr<int64_t> nUpperBound = alignedUpperBound(rhs, 1 - rhsInterleaveDim);
+  // The batch is not padded: every batch of the grids holds one batch of the
+  // operands, and the tiled unpack walks the grid's batches one to one.
+  int64_t batch = 1;
+  if (batchRank) {
+    batch = cast<RankedTensorType>(lhs.getType()).getDimSize(0);
+    if (ShapedType::isDynamic(batch) ||
+        llvm::any_of(ValueRange{rhs, out}, [&](Value value) {
+          return cast<RankedTensorType>(value.getType()).getDimSize(0) != batch;
+        })) {
+      linalgOp.emitError("HMX batch matmul needs a static batch extent in "
+                         "its VTCM tile");
+      return failure();
+    }
+  }
+  FailureOr<int64_t> mUpperBound =
+      alignedUpperBound(lhs, batchRank + lhsInterleaveDim);
+  FailureOr<int64_t> kUpperBound =
+      alignedUpperBound(lhs, batchRank + 1 - lhsInterleaveDim);
+  FailureOr<int64_t> nUpperBound =
+      alignedUpperBound(rhs, batchRank + 1 - rhsInterleaveDim);
   if (failed(mUpperBound) || failed(kUpperBound) || failed(nUpperBound)) {
-    matmulOp.emitError("could not bound HMX matmul shapes for packing");
+    linalgOp.emitError("could not bound HMX matmul shapes for packing");
     return failure();
   }
   if (*mUpperBound <= 0 || *nUpperBound <= 0 || *kUpperBound <= 0) {
-    matmulOp.emitError("HMX matmul requires positive bounded M, N, and K");
+    linalgOp.emitError("HMX matmul requires positive bounded M, N, and K");
     return failure();
   }
 
-  return std::optional<HmxMatmulInfo>{
-      HmxMatmulInfo{matmulOp, lhsInterleaveDim, rhsInterleaveDim, *mUpperBound,
-                    *nUpperBound, *kUpperBound}};
-}
-
-// True for a named f16 batch matmul that would be HMX-eligible after removing
-// its batch dimensions. The batch dim should have been tiled to 1 before this
-// pass so the rank-reducing pattern above could collapse it to a plain matmul;
-// a leftover batch dim means that tiling did not happen.
-static bool isUntiledBatchedHmxMatmul(linalg::LinalgOp linalgOp) {
-  if (!isa<linalg::BatchMatmulOp>(linalgOp.getOperation())) {
-    return false;
-  }
-  FailureOr<linalg::ContractionDimensions> contractionDims =
-      matchHmxContractionShape(linalgOp);
-  if (failed(contractionDims) || contractionDims->batch.empty()) {
-    return false;
-  }
-
-  SmallVector<int64_t> loopRanges = linalgOp.getStaticLoopRanges();
-  for (unsigned dim : {contractionDims->m.front(), contractionDims->n.front(),
-                       contractionDims->k.front()}) {
-    // Ragged (non-multiple-of-32) static dims are accepted; the pack pass pads
-    // them up to a whole tile. Only dynamic dims are rejected for now.
-    if (dim >= loopRanges.size() || loopRanges[dim] == ShapedType::kDynamic) {
-      return false;
-    }
-  }
-
-  return true;
+  return std::optional<HmxMatmulInfo>{HmxMatmulInfo{
+      linalgOp, batchRank, batch, lhsInterleaveDim, rhsInterleaveDim,
+      *mUpperBound, *nUpperBound, *kUpperBound}};
 }
 
 static IREE::Hexagon::LoweringConfigAttr
-getHmxUnpackLoweringConfig(MLIRContext *context) {
+getHmxUnpackLoweringConfig(MLIRContext *context, int64_t batchRank) {
   llvm::SmallVector<NamedAttribute> items;
-  // Preserve the root-anchor marker in the HMX unpack domain: [m_tile, n_tile].
-  items.emplace_back(
-      IREE::Hexagon::getTilingLevelName(
-          IREE::Hexagon::TilingLevel::DistributionTiles),
-      IREE::Hexagon::LoweringConfigAttr::getTilingLevelAttr(context, {0, 0}));
-  // One HMX output tile per iteration of the tile grid.
+  // Preserve the root-anchor marker in the HMX unpack domain:
+  // [batch?, m_tile, n_tile].
+  items.emplace_back(IREE::Hexagon::getTilingLevelName(
+                         IREE::Hexagon::TilingLevel::DistributionTiles),
+                     IREE::Hexagon::LoweringConfigAttr::getTilingLevelAttr(
+                         context, SmallVector<int64_t>(batchRank + 2, 0)));
+  // One HMX output tile of one batch per iteration of the tile grid.
   items.emplace_back(
       IREE::Hexagon::getTilingLevelName(IREE::Hexagon::TilingLevel::HmxTiles),
-      IREE::Hexagon::LoweringConfigAttr::getTilingLevelAttr(context, {1, 1}));
+      IREE::Hexagon::LoweringConfigAttr::getTilingLevelAttr(
+          context, SmallVector<int64_t>(batchRank + 2, 1)));
   return IREE::Hexagon::LoweringConfigAttr::get(context, items);
 }
 
-// Drops the unit dimension `pos` of `value` with a rank-reducing extract_slice.
-static FailureOr<Value> dropSingletonDimAt(PatternRewriter &rewriter,
-                                           Value value, int64_t pos) {
-  auto type = dyn_cast<RankedTensorType>(value.getType());
-  if (!type || pos < 0 || pos >= type.getRank() || type.getDimSize(pos) != 1) {
-    return failure();
-  }
-
-  SmallVector<int64_t> droppedShape(type.getShape());
-  droppedShape.erase(droppedShape.begin() + pos);
-  auto droppedType = RankedTensorType::get(droppedShape, type.getElementType());
-  Location loc = value.getLoc();
-  SmallVector<OpFoldResult> offsets(type.getRank(), rewriter.getIndexAttr(0));
-  SmallVector<OpFoldResult> strides(type.getRank(), rewriter.getIndexAttr(1));
-  return tensor::ExtractSliceOp::create(
-             rewriter, loc, droppedType, value, offsets,
-             tensor::getMixedSizes(rewriter, loc, value), strides)
-      .getResult();
-}
-
-static FailureOr<AffineMap> dropUnitBatchDim(AffineMap map,
-                                             unsigned batchIteratorDim,
-                                             int64_t operandBatchDim) {
-  if (map.getNumSymbols() != 0 || map.getNumDims() == 0 ||
-      operandBatchDim < 0 ||
-      operandBatchDim >= static_cast<int64_t>(map.getNumResults())) {
-    return failure();
-  }
-
-  auto batchExpr = dyn_cast<AffineDimExpr>(map.getResult(operandBatchDim));
-  if (!batchExpr || batchExpr.getPosition() != batchIteratorDim) {
-    return failure();
-  }
-
-  MLIRContext *context = map.getContext();
-  SmallVector<AffineExpr> dimReplacements;
-  dimReplacements.reserve(map.getNumDims());
-  for (unsigned i = 0, e = map.getNumDims(); i < e; ++i) {
-    if (i < batchIteratorDim) {
-      dimReplacements.push_back(getAffineDimExpr(i, context));
-    } else if (i > batchIteratorDim) {
-      dimReplacements.push_back(getAffineDimExpr(i - 1, context));
-    } else {
-      // This replacement must not be used by any remaining result expression:
-      // the batch result is dropped below.
-      dimReplacements.push_back(getAffineDimExpr(0, context));
-    }
-  }
-
-  SmallVector<AffineExpr> results;
-  results.reserve(map.getNumResults() - 1);
-  for (auto [i, expr] : llvm::enumerate(map.getResults())) {
-    if (static_cast<int64_t>(i) == operandBatchDim) {
-      continue;
-    }
-    if (expr.isFunctionOfDim(batchIteratorDim)) {
-      return failure();
-    }
-    results.push_back(expr.replaceDimsAndSymbols(dimReplacements, {}));
-  }
-
-  return AffineMap::get(map.getNumDims() - 1, /*symbolCount=*/0, results,
-                        context);
-}
-
-// Rank-reduces a unit-batch batch_matmul to a matmul by dropping only the batch
-// dimension, preserving the (possibly transposed) maps of the other dimensions.
-// MLIR's generic contraction rank-reduction is not used: besides rejecting
-// user-defined maps, it also drops unit M and N dimensions (matmul -> vecmat /
-// matvec), which turns an HMX-eligible matmul into an op HMX cannot take.
-struct RankReduceUnitBatchMatmul final
-    : public OpRewritePattern<linalg::BatchMatmulOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(linalg::BatchMatmulOp batchMatmulOp,
-                                PatternRewriter &rewriter) const override {
-    if (!batchMatmulOp.hasPureTensorSemantics() ||
-        batchMatmulOp.getNumDpsInputs() != 2 ||
-        batchMatmulOp.getNumDpsInits() != 1 ||
-        batchMatmulOp.getResultTensors().size() != 1) {
-      return failure();
-    }
-
-    FailureOr<linalg::ContractionDimensions> contractionDims =
-        linalg::inferContractionDims(batchMatmulOp);
-    if (failed(contractionDims) || contractionDims->batch.size() != 1 ||
-        contractionDims->m.size() != 1 || contractionDims->n.size() != 1 ||
-        contractionDims->k.size() != 1) {
-      return failure();
-    }
-
-    unsigned batchDim = contractionDims->batch.front();
-    OpOperand *lhsOperand = batchMatmulOp.getDpsInputOperand(0);
-    OpOperand *rhsOperand = batchMatmulOp.getDpsInputOperand(1);
-    OpOperand *accOperand = batchMatmulOp.getDpsInitOperand(0);
-    SmallVector<OpOperand *> operands = {lhsOperand, rhsOperand, accOperand};
-
-    SmallVector<int64_t> operandBatchDims;
-    operandBatchDims.reserve(operands.size());
-    for (OpOperand *operand : operands) {
-      int64_t operandBatchDim =
-          operandDimForIterator(batchMatmulOp, operand, batchDim);
-      if (operandBatchDim < 0) {
-        return failure();
-      }
-      auto type = dyn_cast<RankedTensorType>(operand->get().getType());
-      if (!type || type.getDimSize(operandBatchDim) != 1) {
-        return failure();
-      }
-      operandBatchDims.push_back(operandBatchDim);
-    }
-
-    // Validate every indexing map before creating slice operations. Pattern
-    // rewrites must not mutate the IR and then return failure: another pattern
-    // may continue from the partially rewritten operation.
-    SmallVector<AffineMap> collapsedMaps;
-    collapsedMaps.reserve(3);
-    for (auto [map, dim] : llvm::zip_equal(batchMatmulOp.getIndexingMapsArray(),
-                                           operandBatchDims)) {
-      FailureOr<AffineMap> collapsedMap = dropUnitBatchDim(map, batchDim, dim);
-      if (failed(collapsedMap)) {
-        return failure();
-      }
-      collapsedMaps.push_back(*collapsedMap);
-    }
-
-    SmallVector<Value> collapsedOperands;
-    collapsedOperands.reserve(operands.size());
-    for (auto [operand, dim] : llvm::zip_equal(operands, operandBatchDims)) {
-      // Operand types and singleton dimensions were checked above, so these
-      // slices cannot fail after mutation begins.
-      collapsedOperands.push_back(
-          *dropSingletonDimAt(rewriter, operand->get(), dim));
-    }
-
-    Location loc = batchMatmulOp.getLoc();
-    auto collapsedInitType =
-        cast<RankedTensorType>(collapsedOperands[2].getType());
-    auto matmulOp = linalg::MatmulOp::create(
-        rewriter, loc, TypeRange{collapsedInitType},
-        ValueRange{collapsedOperands[0], collapsedOperands[1]},
-        ValueRange{collapsedOperands[2]});
-    matmulOp.setIndexingMapsAttr(rewriter.getAffineMapArrayAttr(collapsedMaps));
-    for (NamedAttribute attr : batchMatmulOp->getAttrs()) {
-      if (attr.getName() ==
-              linalg::LinalgDialect::kMemoizedIndexingMapsAttrName ||
-          attr.getName() == "indexing_maps") {
-        continue;
-      }
-      matmulOp->setAttr(attr.getName(), attr.getValue());
-    }
-
-    // Insert the result back where its init was sliced from, which
-    // bufferizes in place.
-    Value init = accOperand->get();
-    int64_t rank = cast<RankedTensorType>(init.getType()).getRank();
-    Value inserted = tensor::InsertSliceOp::create(
-        rewriter, loc, matmulOp.getResultTensors().front(), init,
-        SmallVector<OpFoldResult>(rank, rewriter.getIndexAttr(0)),
-        tensor::getMixedSizes(rewriter, loc, init),
-        SmallVector<OpFoldResult>(rank, rewriter.getIndexAttr(1)));
-    rewriter.replaceOp(batchMatmulOp, inserted);
-    return success();
-  }
-};
-
 // `rows` and `cols` are already whole multiples of the logical tile size, so
-// the tile counts divide exactly.
-static RankedTensorType getHmxTileGridType(int64_t rows, int64_t cols,
+// the tile counts divide exactly. `batchShape` is empty or the batch extent.
+static RankedTensorType getHmxTileGridType(ArrayRef<int64_t> batchShape,
+                                           int64_t rows, int64_t cols,
                                            Type elementType) {
-  return RankedTensorType::get(
-      {IREE::Hexagon::getHmxTileCount(rows),
-       IREE::Hexagon::getHmxTileCount(cols), IREE::Hexagon::kHmxTileRows,
-       IREE::Hexagon::kHmxTileColumns, IREE::Hexagon::kHmxTileInterleave},
-      elementType);
+  SmallVector<int64_t> shape(batchShape);
+  shape.append({IREE::Hexagon::getHmxTileCount(rows),
+                IREE::Hexagon::getHmxTileCount(cols),
+                IREE::Hexagon::kHmxTileRows, IREE::Hexagon::kHmxTileColumns,
+                IREE::Hexagon::kHmxTileInterleave});
+  return RankedTensorType::get(shape, elementType);
 }
 
 static void rewriteMatmulToHmx(IRRewriter &rewriter,
                                const HmxMatmulInfo &info) {
-  linalg::MatmulOp matmulOp = info.op;
+  linalg::LinalgOp matmulOp = info.op;
   Location loc = matmulOp.getLoc();
   rewriter.setInsertionPoint(matmulOp);
+  SmallVector<int64_t> batchShape;
+  if (info.batchRank) {
+    batchShape.push_back(info.batch);
+  }
 
   auto createVtcmEmpty = [&](RankedTensorType type) -> Value {
     return IREE::Hexagon::VTCMEmptyOp::create(rewriter, loc, type,
@@ -399,8 +248,8 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   auto packTiles = [&](Value source, int64_t rows, int64_t cols,
                        int64_t interleaveDim) -> Value {
     auto sourceType = cast<RankedTensorType>(source.getType());
-    Value destination = createVtcmEmpty(
-        getHmxTileGridType(rows, cols, sourceType.getElementType()));
+    Value destination = createVtcmEmpty(getHmxTileGridType(
+        batchShape, rows, cols, sourceType.getElementType()));
     return IREE::Hexagon::TensorHmxPackOp::create(
                rewriter, loc, TypeRange{destination.getType()}, source,
                destination, rewriter.getI64IntegerAttr(interleaveDim))
@@ -423,7 +272,7 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   // accumulator conversion/read sequence.
   // TODO: Preserve full accumulator precision for f32 outputs.
   Value accumulatorRead = createVtcmEmpty(getHmxTileGridType(
-      info.mUpperBound, info.nUpperBound, rewriter.getF16Type()));
+      batchShape, info.mUpperBound, info.nUpperBound, rewriter.getF16Type()));
   auto hmxMatmul = IREE::Hexagon::TensorHmxMatmulOp::create(
       rewriter, loc, accumulatorRead.getType(), packedLhs, packedRhs,
       accumulatorRead);
@@ -434,7 +283,8 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   auto unpack = IREE::Hexagon::TensorHmxUnpackOp::create(
       rewriter, loc, TypeRange{output.getType()}, hmxMatmul.getResult(), output,
       IREE::Hexagon::HmxReadoutMode::Accumulate);
-  setLoweringConfig(unpack, getHmxUnpackLoweringConfig(rewriter.getContext()));
+  setLoweringConfig(unpack, getHmxUnpackLoweringConfig(rewriter.getContext(),
+                                                       info.batchRank));
 
   rewriter.replaceOp(matmulOp, unpack.getResult());
 }
@@ -451,13 +301,13 @@ struct HexagonConvertMatmulToHmxPass final
   void runOnOperation() override {
     mlir::FunctionOpInterface funcOp = getOperation();
 
-    // Reduce named batch_matmul operations whose batch dimension has already
-    // been tiled to one into linalg.matmul. Only the batch dimension is
-    // dropped: unit M, N or K dimensions are legal HMX operands (padded to a
-    // tile) and must stay part of the matmul.
+    // The M, N and K upper bounds are read through the `tensor.dim`s that VTCM
+    // tiling sized the staged operands with. Resolve those to the values they
+    // are defined by (e.g. a dispatch load's dynamic size, whose bound is
+    // known), so that the bounds analysis below can see through them.
     {
       RewritePatternSet patterns(&getContext());
-      patterns.add<RankReduceUnitBatchMatmul>(&getContext());
+      memref::populateResolveRankedShapedTypeResultDimsPatterns(patterns);
       if (failed(applyPatternsGreedily(funcOp, std::move(patterns)))) {
         return signalPassFailure();
       }
@@ -466,30 +316,15 @@ struct HexagonConvertMatmulToHmxPass final
     // linalg.generic contractions are excluded in this pass. Supporting them
     // later requires validating their region semantics, not only their maps and
     // iterator types.
-    SmallVector<linalg::MatmulOp> matmuls;
-    funcOp.walk(
-        [&](linalg::MatmulOp matmulOp) { matmuls.push_back(matmulOp); });
-
-    // This is checking that the pass is being used the way it is expected
-    bool foundUntiledHmxBatchMatmul = false;
+    SmallVector<linalg::LinalgOp> matmuls;
     funcOp.walk([&](linalg::LinalgOp linalgOp) {
-      if (isUntiledBatchedHmxMatmul(linalgOp)) {
-        foundUntiledHmxBatchMatmul = true;
-        linalgOp.emitError()
-            << "HMX-eligible batch matmul still has a batch dimension; "
-               "expected the batch dimension to have been tiled to 1 before "
-               "this pass so "
-               "it could be rank-reduced to a plain matmul (see the "
-               "hmx-stage batch tiling in "
-               "addHexagonHmxMatmulExpertPassPipeline)";
+      if (isa<linalg::MatmulOp, linalg::BatchMatmulOp>(linalgOp)) {
+        matmuls.push_back(linalgOp);
       }
     });
-    if (foundUntiledHmxBatchMatmul) {
-      return signalPassFailure();
-    }
 
     SmallVector<HmxMatmulInfo> eligibleMatmuls;
-    for (linalg::MatmulOp matmulOp : matmuls) {
+    for (linalg::LinalgOp matmulOp : matmuls) {
       FailureOr<std::optional<HmxMatmulInfo>> info = analyzeHmxMatmul(matmulOp);
       if (failed(info)) {
         return signalPassFailure();

@@ -29,7 +29,8 @@ HmxPackKernelCall validPack() {
   call.actualCols = 33;
   call.rowTiles = 2;
   call.colTiles = 2;
-  call.flags = IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED;
+  call.flags = IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED |
+               IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR;
   return call;
 }
 
@@ -85,8 +86,8 @@ TEST(HmxKernelContracts, PackArgumentOutOfRange) {
 
 TEST(HmxKernelContracts, PackUnknownFlag) {
   HmxPackKernelCall call = validPack();
-  call.flags = 0x2;
-  EXPECT_THAT(packError(call), HasSubstr("pack flags (2)"));
+  call.flags = 0x4;
+  EXPECT_THAT(packError(call), HasSubstr("pack flags (4)"));
 }
 
 TEST(HmxKernelContracts, PackStridedRows) {

@@ -67,8 +67,8 @@ func.func @convert_f16_output(
 // CHECK-SAME:    %[[LHS:[^:]+]]: tensor<1x32x64xf16>, %[[RHS:[^:]+]]: tensor<1x32x64xf16>
 // CHECK:       %[[LHS_VTCM:.+]] = iree_hexagon.stage_to_vtcm %[[LHS]]
 // CHECK:       %[[RHS_VTCM:.+]] = iree_hexagon.stage_to_vtcm %[[RHS]]
-// CHECK:       iree_hexagon.hmx.tensor_pack ins(%[[LHS_VTCM]] : tensor<1x32x64xf16>) {{.*}} <dim = 0> -> tensor<1x1x2x16x32x2xf16>
-// CHECK:       iree_hexagon.hmx.tensor_pack ins(%[[RHS_VTCM]] : tensor<1x32x64xf16>) {{.*}} <dim = 1> -> tensor<1x2x1x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_pack ins(%[[LHS_VTCM]] : tensor<1x32x64xf16>) {{.*}} <grid_order = row_major, dim = 0> -> tensor<1x1x2x16x32x2xf16>
+// CHECK:       iree_hexagon.hmx.tensor_pack ins(%[[RHS_VTCM]] : tensor<1x32x64xf16>) {{.*}} <grid_order = row_major, dim = 1> -> tensor<1x2x1x16x32x2xf16>
 // CHECK:       iree_hexagon.hmx.tensor_matmul {{.*}} -> tensor<1x1x1x16x32x2xf16>
 // CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%{{.+}} : tensor<1x32x32xf32>)
 // CHECK-NOT:   linalg.batch_matmul
@@ -97,8 +97,8 @@ func.func @convert_unit_batch_transpose_b(
 // describe where its interleaved logical row dimension appears in the source.
 
 // CHECK-LABEL: func.func @convert_both_inputs_transposed(
-// CHECK:       iree_hexagon.hmx.tensor_pack {{.*}} <dim = 1>
-// CHECK:       iree_hexagon.hmx.tensor_pack {{.*}} <dim = 1>
+// CHECK:       iree_hexagon.hmx.tensor_pack {{.*}} <grid_order = row_major, dim = 1>
+// CHECK:       iree_hexagon.hmx.tensor_pack {{.*}} <grid_order = row_major, dim = 1>
 // CHECK:       iree_hexagon.hmx.tensor_matmul {{.*}} tensor<2x3x16x32x2xf16>, tensor<3x4x16x32x2xf16>
 // CHECK-NOT:   linalg.matmul
 // CHECK:       return
@@ -410,8 +410,8 @@ func.func @convert_unit_n(
 
 // CHECK-DAG:   #[[$BATCHED_CONFIG:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0], hmx = [1, 1, 1]>
 // CHECK-LABEL: func.func @convert_ragged_batches(
-// CHECK:       %[[A:.+]] = iree_hexagon.hmx.tensor_pack ins(%{{.+}} : tensor<3x33x40xf16>) outs(%{{.+}} : tensor<3x2x2x16x32x2xf16>) <dim = 0>
-// CHECK:       %[[B:.+]] = iree_hexagon.hmx.tensor_pack ins(%{{.+}} : tensor<3x40x35xf16>) outs(%{{.+}} : tensor<3x2x2x16x32x2xf16>) <dim = 0>
+// CHECK:       %[[A:.+]] = iree_hexagon.hmx.tensor_pack ins(%{{.+}} : tensor<3x33x40xf16>) outs(%{{.+}} : tensor<3x2x2x16x32x2xf16>) <grid_order = row_major, dim = 0>
+// CHECK:       %[[B:.+]] = iree_hexagon.hmx.tensor_pack ins(%{{.+}} : tensor<3x40x35xf16>) outs(%{{.+}} : tensor<3x2x2x16x32x2xf16>) <grid_order = row_major, dim = 0>
 // CHECK:       %[[C:.+]] = iree_hexagon.hmx.tensor_matmul ins(%[[A]], %[[B]] : {{.*}}) outs(%{{.+}} : tensor<3x2x2x16x32x2xf16>)
 // CHECK:       iree_hexagon.hmx.tensor_unpack ins(%[[C]] : tensor<3x2x2x16x32x2xf16>) outs(%{{.+}} : tensor<3x33x35xf32>) <mode = overwrite> {lowering_config = #[[$BATCHED_CONFIG]]}
 func.func @convert_ragged_batches(

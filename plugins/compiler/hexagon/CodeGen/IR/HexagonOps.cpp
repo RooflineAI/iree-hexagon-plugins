@@ -93,24 +93,26 @@ LogicalResult HmxPackOp::verify() {
   auto sourceType = cast<MemRefType>(getSource().getType());
   auto destType = cast<MemRefType>(getDest().getType());
   if (failed(verifyHmxPackContract(getOperation(), sourceType, destType,
-                                   getDim())) ||
+                                   getDim(), getGridOrder())) ||
       failed(verifyHmxBufferInVTCM(getOperation(), getSource(), "source")) ||
       failed(verifyHmxBufferInVTCM(getOperation(), getDest(), "destination"))) {
     return failure();
   }
   return verifyStaticKernelCall(
-      getOperation(), getHmxPackKernelCall(sourceType, destType, getDim()),
+      getOperation(),
+      getHmxPackKernelCall(sourceType, destType, getDim(), getGridOrder()),
       &checkHmxPackKernelCall);
 }
 
 LogicalResult TensorHmxPackOp::verify() {
   return verifyHmxPackContract(getOperation(), getSource().getType(),
-                               getDest().getType(), getDim());
+                               getDest().getType(), getDim(), getGridOrder());
 }
 
 LogicalResult HmxMatmulOp::verify() {
   if (failed(verifyHmxMatmulContract(getOperation(), getLhs().getType(),
                                      getRhs().getType(), getAcc().getType(),
+                                     getRhsGridOrder(),
                                      /*allowSingleTileAccumulator=*/true))) {
     return failure();
   }
@@ -127,6 +129,7 @@ LogicalResult HmxMatmulOp::verify() {
 LogicalResult TensorHmxMatmulOp::verify() {
   return verifyHmxMatmulContract(getOperation(), getLhs().getType(),
                                  getRhs().getType(), getAcc().getType(),
+                                 getRhsGridOrder(),
                                  /*allowSingleTileAccumulator=*/false);
 }
 

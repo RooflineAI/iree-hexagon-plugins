@@ -342,6 +342,7 @@ iree_hexagon_hmx_pack_grid_flags(_Float16 *dest, const _Float16 *source,
                                  uint32_t actual_cols, uint32_t row_tiles,
                                  uint32_t col_tiles, uint32_t flags) {
   bool transposed = (flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED) != 0u;
+  bool column_major = flags & IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR;
   uint8_t *packed_tiles = (uint8_t *)dest;
   // Tile origins are 32 elements (64 bytes) or 32 rows apart, so all rows of
   // all tiles are 64-byte aligned exactly when the first one is.
@@ -351,7 +352,8 @@ iree_hexagon_hmx_pack_grid_flags(_Float16 *dest, const _Float16 *source,
     uint32_t valid_rows = iree_hexagon_hmx_tile_extent(actual_rows, row_tile);
     for (uint32_t col_tile = 0; col_tile < col_tiles; ++col_tile) {
       uint32_t valid_cols = iree_hexagon_hmx_tile_extent(actual_cols, col_tile);
-      uint32_t tile_index = row_tile * col_tiles + col_tile;
+      uint32_t tile_index = column_major ? col_tile * row_tiles + row_tile
+                                         : row_tile * col_tiles + col_tile;
       HVX_Vector *tile =
           (HVX_Vector *)(packed_tiles + (size_t)tile_index * HMX_TILE_BYTES);
       if (valid_rows == 0u || valid_cols == 0u) {
@@ -379,13 +381,29 @@ static void iree_hexagon_hmx_pack_grid(_Float16 *dest, const _Float16 *source,
                                        uint32_t actual_rows,
                                        uint32_t actual_cols, uint32_t row_tiles,
                                        uint32_t col_tiles, uint32_t flags) {
-  if (flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED) {
+  switch (flags & IREE_HEXAGON_HMX_PACK_VALID_FLAGS) {
+  case 0u:
+    iree_hexagon_hmx_pack_grid_flags(dest, source, source_stride, actual_rows,
+                                     actual_cols, row_tiles, col_tiles, 0u);
+    return;
+  case IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED:
     iree_hexagon_hmx_pack_grid_flags(dest, source, source_stride, actual_rows,
                                      actual_cols, row_tiles, col_tiles,
                                      IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED);
-  } else {
+    return;
+  case IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR:
     iree_hexagon_hmx_pack_grid_flags(dest, source, source_stride, actual_rows,
-                                     actual_cols, row_tiles, col_tiles, 0u);
+                                     actual_cols, row_tiles, col_tiles,
+                                     IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR);
+    return;
+  case IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED |
+      IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR:
+    iree_hexagon_hmx_pack_grid_flags(
+        dest, source, source_stride, actual_rows, actual_cols, row_tiles,
+        col_tiles,
+        IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED |
+            IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR);
+    return;
   }
 }
 

@@ -100,7 +100,7 @@ checkHmxPackKernelCall(const HmxPackKernelCall &call) {
   }
   if ((call.flags & ~int64_t{IREE_HEXAGON_HMX_PACK_VALID_FLAGS}) != 0) {
     return "pack flags (" + std::to_string(call.flags) +
-           ") have bits other than SOURCE_TRANSPOSED";
+           ") have bits other than SOURCE_TRANSPOSED and GRID_COLUMN_MAJOR";
   }
   if (call.sourceElementStride != 1) {
     return "source rows must be contiguous (element stride " +

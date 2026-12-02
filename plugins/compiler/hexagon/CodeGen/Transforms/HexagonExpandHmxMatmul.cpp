@@ -14,7 +14,8 @@
 //                  %rhs : memref<(K/32)x1x16x32x2xf16, 1>)
 //              outs(%acc : memref<1x1x16x32x2xf16, 1>)
 //
-// and becomes (a leading unit batch dimension is dropped):
+// and becomes (the K tile of B is the first grid dim for a row-major B and
+// the second for an N-major one; a leading unit batch dim is dropped):
 //
 //   %cfg = hexagonmem.alloc() <alignment = 2048> : memref<2048xi8, 1>
 //   hmx.acc.setup_read %cfg                       // once, at function entry
@@ -154,9 +155,10 @@ struct HexagonExpandHmxMatmulPass final
     // check extends that to the rank-5 accumulator form, because expansion
     // supports only one M/N output tile.
     int64_t batchRank = lhsTy.getRank() - IREE::Hexagon::kHmxTileGridRank;
-
-    int64_t nDim = batchRank + 1;
-    int64_t kDim = batchRank;
+    bool rhsRowMajor =
+        op.getRhsGridOrder() == IREE::Hexagon::HmxGridOrder::RowMajor;
+    int64_t nDim = batchRank + (rhsRowMajor ? 1 : 0);
+    int64_t kDim = batchRank + (rhsRowMajor ? 0 : 1);
     if (lhsTy.getDimSize(batchRank) != 1 || rhsTy.getDimSize(nDim) != 1 ||
         (batchRank == 1 && lhsTy.getDimSize(0) != 1)) {
       return op.emitError("hmx.matmul expansion expects singleton batch, M "

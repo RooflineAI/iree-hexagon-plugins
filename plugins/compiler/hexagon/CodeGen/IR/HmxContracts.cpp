@@ -214,7 +214,8 @@ LogicalResult verifyTilesCover(Operation *op, int64_t tiles, int64_t extent,
 } // namespace
 
 LogicalResult verifyHmxPackContract(Operation *op, ShapedType sourceType,
-                                    ShapedType destType, int64_t dim) {
+                                    ShapedType destType, int64_t dim,
+                                    HmxGridOrder gridOrder) {
   int64_t batchRank = getHmxBatchRank(sourceType, 2);
   if (batchRank < 0 || !sourceType.getElementType().isF16()) {
     return op->emitOpError(
@@ -230,9 +231,9 @@ LogicalResult verifyHmxPackContract(Operation *op, ShapedType sourceType,
   }
   int64_t rows = sourceType.getDimSize(batchRank + dim);
   int64_t cols = sourceType.getDimSize(batchRank + 1 - dim);
-
-  int64_t rowTiles = destType.getDimSize(batchRank);
-  int64_t colTiles = destType.getDimSize(batchRank + 1);
+  bool rowMajor = gridOrder == HmxGridOrder::RowMajor;
+  int64_t rowTiles = destType.getDimSize(batchRank + (rowMajor ? 0 : 1));
+  int64_t colTiles = destType.getDimSize(batchRank + (rowMajor ? 1 : 0));
   if (failed(verifyTilesCover(op, rowTiles, rows,
                               "destination grid's row tiles")) ||
       failed(verifyTilesCover(op, colTiles, cols,
@@ -244,6 +245,7 @@ LogicalResult verifyHmxPackContract(Operation *op, ShapedType sourceType,
 
 LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
                                       ShapedType rhsType, ShapedType accType,
+                                      HmxGridOrder rhsGridOrder,
                                       bool allowSingleTileAccumulator) {
   int64_t batchRank = getHmxBatchRank(lhsType, kHmxTileGridRank);
   if (batchRank < 0) {
@@ -256,11 +258,11 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
           verifyBatchMatches(op, lhsType, "lhs", rhsType, "rhs", batchRank))) {
     return failure();
   }
-
+  bool rhsRowMajor = rhsGridOrder == HmxGridOrder::RowMajor;
   int64_t mTiles = lhsType.getDimSize(batchRank);
   int64_t kTiles = lhsType.getDimSize(batchRank + 1);
-  int64_t rhsKTiles = rhsType.getDimSize(batchRank);
-  int64_t nTiles = rhsType.getDimSize(batchRank + 1);
+  int64_t rhsKTiles = rhsType.getDimSize(batchRank + (rhsRowMajor ? 0 : 1));
+  int64_t nTiles = rhsType.getDimSize(batchRank + (rhsRowMajor ? 1 : 0));
   if (kTiles != rhsKTiles) {
     return op->emitOpError("lhs and rhs K tile counts must match");
   }
@@ -385,12 +387,13 @@ SmallVector<int64_t> getKnownStrides(MemRefType type) {
 
 HmxPackKernelCall getHmxPackKernelCall(MemRefType sourceType,
                                        MemRefType destType, int64_t dim,
+                                       HmxGridOrder gridOrder,
                                        std::optional<int64_t> rows,
                                        std::optional<int64_t> cols) {
   int64_t batchRank = sourceType.getRank() - 2;
   SmallVector<int64_t> sourceStrides = getKnownStrides(sourceType);
   SmallVector<int64_t> destStrides = getKnownStrides(destType);
-
+  bool rowMajor = gridOrder == HmxGridOrder::RowMajor;
   HmxPackKernelCall call;
   call.batchCount = batchRank ? known(sourceType.getDimSize(0)) : 1;
   call.sourceBatchStride = batchRank ? sourceStrides[0] : 0;
@@ -402,9 +405,10 @@ HmxPackKernelCall getHmxPackKernelCall(MemRefType sourceType,
       rows.value_or(known(sourceType.getDimSize(batchRank + dim)));
   call.actualCols =
       cols.value_or(known(sourceType.getDimSize(batchRank + 1 - dim)));
-  call.rowTiles = destType.getDimSize(batchRank);
-  call.colTiles = destType.getDimSize(batchRank + 1);
-  call.flags = (dim == 1 ? IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED : 0u);
+  call.rowTiles = destType.getDimSize(batchRank + (rowMajor ? 0 : 1));
+  call.colTiles = destType.getDimSize(batchRank + (rowMajor ? 1 : 0));
+  call.flags = (dim == 1 ? IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED : 0u) |
+               (rowMajor ? 0u : IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR);
   return call;
 }
 

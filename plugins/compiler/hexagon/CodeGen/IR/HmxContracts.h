@@ -106,19 +106,22 @@ int64_t getHmxBatchRank(ShapedType type, int64_t unbatchedRank);
 /// Verifies the shape and element-type contract shared by tensor and buffer HMX
 /// pack operations: an f16 source [B?, rows, cols] (`dim` 0) or
 /// [B?, cols, rows] (`dim` 1), and an f16 grid [B?, g0, g1, 16, 32, 2] whose
-/// outer dims are (row tiles, col tiles), with matching batch and static grid
+/// outer dims are (row tiles, col tiles) in `row_major` order and (col tiles,
+/// row tiles) in `column_major` order, with matching batch and static grid
 /// dims that cover the static source extents. Dynamic source extents are
 /// checked at the runtime-lowering boundary.
 LogicalResult verifyHmxPackContract(Operation *op, ShapedType sourceType,
-                                    ShapedType destType, int64_t dim);
+                                    ShapedType destType, int64_t dim,
+                                    HmxGridOrder gridOrder);
 
 /// Verifies an HMX matmul: f16 grids lhs [B?, M_t, K_t, ...] (row-major A),
-/// rhs [B?, K_t, N_t, ...], acc
+/// rhs [B?, K_t, N_t, ...] or [B?, N_t, K_t, ...] (`rhsGridOrder`), acc
 /// [B?, M_t, N_t, ...], with matching batch and tile counts. When
 /// `allowSingleTileAccumulator` is true, `accType` may be the rank-3
 /// read-out tile of the buffer form, for singleton M and N grids.
 LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
                                       ShapedType rhsType, ShapedType accType,
+                                      HmxGridOrder rhsGridOrder,
                                       bool allowSingleTileAccumulator);
 
 /// Verifies an HMX unpack: an f16 read-out grid [B?, M_t, N_t, 16, 32, 2] (or
@@ -139,6 +142,7 @@ LogicalResult verifyHmxBufferInVTCM(Operation *op, Value buffer,
 /// bound proven elsewhere).
 HmxPackKernelCall getHmxPackKernelCall(MemRefType sourceType,
                                        MemRefType destType, int64_t dim,
+                                       HmxGridOrder gridOrder,
                                        std::optional<int64_t> rows = {},
                                        std::optional<int64_t> cols = {});
 

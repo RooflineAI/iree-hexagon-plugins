@@ -247,6 +247,7 @@ void hmx_test_pack_reference_flags(_Float16 *dest, const _Float16 *source,
   // Bit values of hexagon/dsp/ukernel/hmx/abi.h, restated so that the
   // reference does not share code with the kernel it checks.
   int transposed = (flags & 0x1u) != 0u;
+  int column_major = (flags & 0x2u) != 0u;
   memset(dest, 0, row_tiles * col_tiles * HMX_TEST_TILE_BYTES);
   for (uint32_t row = 0; row < actual_rows; ++row) {
     for (uint32_t col = 0; col < actual_cols; ++col) {
@@ -255,7 +256,8 @@ void hmx_test_pack_reference_flags(_Float16 *dest, const _Float16 *source,
       if (row_tile >= row_tiles || col_tile >= col_tiles) {
         continue;
       }
-      uint32_t tile_index = row_tile * col_tiles + col_tile;
+      uint32_t tile_index = column_major ? col_tile * row_tiles + row_tile
+                                         : row_tile * col_tiles + col_tile;
       uint32_t tile_row = row % HMX_TEST_TILE;
       uint32_t tile_col = col % HMX_TEST_TILE;
       uint32_t packed_index = tile_index * HMX_TEST_TILE_ELEMENTS +

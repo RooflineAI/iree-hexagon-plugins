@@ -148,7 +148,7 @@ LogicalResult verifyPackKernelContract(IREE::Hexagon::HmxPackOp op) {
       op,
       IREE::Hexagon::getHmxPackKernelCall(
           sourceType, cast<MemRefType>(op.getDest().getType()), dim,
-          boundOrUnknown(op.getSource(), batchRank + dim),
+          op.getGridOrder(), boundOrUnknown(op.getSource(), batchRank + dim),
           boundOrUnknown(op.getSource(), batchRank + 1 - dim)),
       &IREE::Hexagon::checkHmxPackKernelCall);
 }

@@ -49,13 +49,13 @@ func.func @bufferize_hmx_chain(
   %packed_result = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<32x32xf16>)
       outs(%packed : tensor<1x1x16x32x2xf16>)
-      <dim = 0>
+      <grid_order = row_major, dim = 0>
       -> tensor<1x1x16x32x2xf16>
   %product = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<1x1x16x32x2xf16>,
                        tensor<1x1x16x32x2xf16>)
       outs(%packed_result : tensor<1x1x16x32x2xf16>)
-
+      <rhs_grid_order = row_major>
       -> tensor<1x1x16x32x2xf16>
   %unpacked = iree_hexagon.hmx.tensor_unpack
       ins(%product : tensor<1x1x16x32x2xf16>)
@@ -88,7 +88,7 @@ func.func @bufferize_write_only_pack_dest(
   %packed = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<32x32xf16>)
       outs(%dest : tensor<1x1x16x32x2xf16>)
-      <dim = 0> -> tensor<1x1x16x32x2xf16>
+      <grid_order = row_major, dim = 0> -> tensor<1x1x16x32x2xf16>
   bufferization.materialize_in_destination %packed in restrict writable
       %out_buffer
       : (tensor<1x1x16x32x2xf16>, memref<1x1x16x32x2xf16, 1>) -> ()
@@ -122,7 +122,7 @@ func.func @bufferize_write_only_matmul_dest(
   %product = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<1x1x16x32x2xf16>,
                        tensor<1x1x16x32x2xf16>)
-      outs(%dest : tensor<1x1x16x32x2xf16>)
+      outs(%dest : tensor<1x1x16x32x2xf16>) <rhs_grid_order = row_major>
       -> tensor<1x1x16x32x2xf16>
   bufferization.materialize_in_destination %product in restrict writable
       %out_buffer

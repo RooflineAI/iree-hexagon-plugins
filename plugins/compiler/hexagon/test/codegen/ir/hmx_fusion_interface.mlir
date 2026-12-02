@@ -24,7 +24,7 @@ func.func @fuse_complete_physical_tile(
   %product = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<2x1x16x32x2xf16>,
                        tensor<1x1x16x32x2xf16>)
-      outs(%acc : tensor<2x1x16x32x2xf16>)
+      outs(%acc : tensor<2x1x16x32x2xf16>) <rhs_grid_order = row_major>
       -> tensor<2x1x16x32x2xf16>
   %consumer = linalg.generic {
       indexing_maps = [affine_map<(d0, d1, d2, d3, d4) ->
@@ -70,7 +70,7 @@ func.func @reject_partial_physical_tile(
   %product = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<2x1x16x32x2xf16>,
                        tensor<1x1x16x32x2xf16>)
-      outs(%acc : tensor<2x1x16x32x2xf16>)
+      outs(%acc : tensor<2x1x16x32x2xf16>) <rhs_grid_order = row_major>
       -> tensor<2x1x16x32x2xf16>
   %consumer = linalg.generic {
       indexing_maps = [affine_map<(d0, d1, d2, d3, d4) ->
@@ -364,7 +364,7 @@ func.func @fuse_matmul_into_ragged_unpack_root(
     %dest: tensor<35x?xf32>) -> tensor<35x?xf32> {
   %product = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<2x3x16x32x2xf16>, tensor<3x2x16x32x2xf16>)
-      outs(%acc : tensor<2x2x16x32x2xf16>)
+      outs(%acc : tensor<2x2x16x32x2xf16>) <rhs_grid_order = row_major>
       -> tensor<2x2x16x32x2xf16>
   %unpacked = iree_hexagon.hmx.tensor_unpack
       ins(%product : tensor<2x2x16x32x2xf16>)

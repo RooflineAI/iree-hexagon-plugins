@@ -24,10 +24,16 @@
 // The source is stored [cols][rows] instead of [rows][cols]; the packed tiles
 // are those of the logical [rows][cols] matrix either way.
 #define IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED 0x1u
+// Tile (row_tile, col_tile) of a batch is stored at
+// col_tile * row_tiles + row_tile instead of row_tile * col_tiles + col_tile.
+// For a weight B ([K][N], rows = K) this is the N-major grid: each column of
+// tiles, all of K, is contiguous.
+#define IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR 0x2u
 #define IREE_HEXAGON_HMX_PACK_VALID_FLAGS                                      \
-  IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED
+  (IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED |                                   \
+   IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR)
 
-// `mode` of the iree_hexagon_hmx_unpack_*_batch kernels.
+// `mode` of the iree_hexagon_hmx_unpack_* kernels.
 //
 // Accumulate: destination += read-out (the matmul's init is kept).
 #define IREE_HEXAGON_HMX_UNPACK_ACCUMULATE 0u

@@ -83,7 +83,7 @@ func.func @tile_matmul_grid(
   %result = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<2x4x16x32x2xf16>,
                        tensor<4x3x16x32x2xf16>)
-      outs(%acc : tensor<2x3x16x32x2xf16>)
+      outs(%acc : tensor<2x3x16x32x2xf16>) <rhs_grid_order = row_major>
       {lowering_config = #tile_config}
       -> tensor<2x3x16x32x2xf16>
   return %result : tensor<2x3x16x32x2xf16>
@@ -132,16 +132,40 @@ func.func @tile_dynamic_unpack_dest(
 // CHECK-DAG:       %[[C_SIZE:.+]] = affine.min #{{.+}}(%[[C]])
 // CHECK:           %[[SOURCE_TILE:.+]] = tensor.extract_slice %{{.+}}[{{.+}}, {{.+}}] [%[[R_SIZE]], %[[C_SIZE]]] [1, 1] : tensor<35x37xf16> to tensor<?x?xf16>
 // CHECK:           %[[DEST_TILE:.+]] = tensor.extract_slice %{{.+}}[%[[R]], %[[C]], 0, 0, 0] [1, 1, 16, 32, 2]
-// CHECK:           iree_hexagon.hmx.tensor_pack ins(%[[SOURCE_TILE]] : tensor<?x?xf16>) outs(%[[DEST_TILE]] : tensor<1x1x16x32x2xf16>) <dim = 0>
+// CHECK:           iree_hexagon.hmx.tensor_pack ins(%[[SOURCE_TILE]] : tensor<?x?xf16>) outs(%[[DEST_TILE]] : tensor<1x1x16x32x2xf16>) <grid_order = row_major, dim = 0>
 func.func @tile_ragged_pack_grid(
     %source: tensor<35x37xf16>,
     %dest: tensor<2x2x16x32x2xf16>) -> tensor<2x2x16x32x2xf16> {
   %result = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<35x37xf16>)
       outs(%dest : tensor<2x2x16x32x2xf16>)
-      <dim = 0> {lowering_config = #tile_config}
+      <grid_order = row_major, dim = 0> {lowering_config = #tile_config}
       -> tensor<2x2x16x32x2xf16>
   return %result : tensor<2x2x16x32x2xf16>
+}
+
+// -----
+
+#tile_config = #iree_hexagon.lowering_config<vector_common_parallel = [1, 0]>
+
+// An N-major grid of a transposed B (N x K = 64 x 96): grid dim 0 counts N
+// tiles, which index the source rows, so one grid row of tiles reads 32 source
+// rows and all of K.
+// CHECK-LABEL: func.func @tile_column_major_pack_grid(
+// CHECK:       scf.for %[[NT:[a-z0-9_]+]] =
+// CHECK:         %[[ROW:.+]] = affine.apply #{{.+}}(%[[NT]])
+// CHECK:         %[[SOURCE_TILE:.+]] = tensor.extract_slice %{{.+}}[%[[ROW]], 0] [32, 96] [1, 1] : tensor<64x96xf16> to tensor<32x96xf16>
+// CHECK:         %[[DEST_TILE:.+]] = tensor.extract_slice %{{.+}}[%[[NT]], 0, 0, 0, 0] [1, 3, 16, 32, 2]
+// CHECK:         iree_hexagon.hmx.tensor_pack ins(%[[SOURCE_TILE]] : tensor<32x96xf16>) outs(%[[DEST_TILE]] : tensor<1x3x16x32x2xf16>) <grid_order = column_major, dim = 1>
+func.func @tile_column_major_pack_grid(
+    %source: tensor<64x96xf16>,
+    %dest: tensor<2x3x16x32x2xf16>) -> tensor<2x3x16x32x2xf16> {
+  %result = iree_hexagon.hmx.tensor_pack
+      ins(%source : tensor<64x96xf16>)
+      outs(%dest : tensor<2x3x16x32x2xf16>)
+      <grid_order = column_major, dim = 1> {lowering_config = #tile_config}
+      -> tensor<2x3x16x32x2xf16>
+  return %result : tensor<2x3x16x32x2xf16>
 }
 
 // -----
@@ -163,7 +187,7 @@ func.func @tile_matmul_block(
     %acc: tensor<4x3x16x32x2xf16>) -> tensor<4x3x16x32x2xf16> {
   %result = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<4x4x16x32x2xf16>, tensor<4x3x16x32x2xf16>)
-      outs(%acc : tensor<4x3x16x32x2xf16>)
+      outs(%acc : tensor<4x3x16x32x2xf16>) <rhs_grid_order = row_major>
       {lowering_config = #tile_config}
       -> tensor<4x3x16x32x2xf16>
   return %result : tensor<4x3x16x32x2xf16>

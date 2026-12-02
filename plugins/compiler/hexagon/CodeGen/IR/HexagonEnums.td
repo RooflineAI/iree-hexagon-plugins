@@ -90,6 +90,28 @@ def IREEHexagon_ProfilerZone :
 // HMX operand layouts and read-out modes.
 //===----------------------------------------------------------------------===//
 
+// Order of the tiles of a packed HMX grid. A grid packs a logical matrix
+// [rows][cols] whose rows are the interleaved axis (K for B, M for A) into
+// tiles [16, 32, 2]: tile (r, c) holds
+//   tile[p, q, s] = matrix[32 * r + 2 * p + s, 32 * c + q].
+def IREEHexagon_HmxGridOrderRowMajor :
+    I32EnumAttrCase<"RowMajor", 0, "row_major">;
+def IREEHexagon_HmxGridOrderColumnMajor :
+    I32EnumAttrCase<"ColumnMajor", 1, "column_major">;
+
+def IREEHexagon_HmxGridOrder :
+    IREEHexagon_I32EnumAttr<"HmxGridOrder",
+                            "Order of the tiles of a packed HMX grid", [
+      IREEHexagon_HmxGridOrderRowMajor, IREEHexagon_HmxGridOrderColumnMajor
+    ]> {
+  let description = [{
+    `row_major`: the grid is [row_tiles, col_tiles, 16, 32, 2].
+    `column_major`: the grid is [col_tiles, row_tiles, 16, 32, 2]; for a
+    weight B ([K][N], rows = K) this is the N-major grid, in which each column
+    of tiles, all of K, is contiguous.
+  }];
+}
+
 // How an HMX unpack writes its destination.
 def IREEHexagon_HmxReadoutAccumulate :
     I32EnumAttrCase<"Accumulate", 0, "accumulate">;

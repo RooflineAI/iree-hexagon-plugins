@@ -382,14 +382,18 @@ TensorHmxMatmulOp::getTiledImplementation(OpBuilder &builder,
   Value lhsSlice = extractGridSlice(builder, loc, getLhs(),
                                     withBatch(batchOffsets, mOffset, zero),
                                     withBatch(batchSizes, mSize, kTiles));
-
-  Value rhsSlice = extractGridSlice(builder, loc, getRhs(),
-                                    withBatch(batchOffsets, zero, nOffset),
-                                    withBatch(batchSizes, kTiles, nSize));
+  bool rhsRowMajor = getRhsGridOrder() == HmxGridOrder::RowMajor;
+  Value rhsSlice =
+      extractGridSlice(builder, loc, getRhs(),
+                       rhsRowMajor ? withBatch(batchOffsets, zero, nOffset)
+                                   : withBatch(batchOffsets, nOffset, zero),
+                       rhsRowMajor ? withBatch(batchSizes, kTiles, nSize)
+                                   : withBatch(batchSizes, nSize, kTiles));
   Value accSlice = extractGridSlice(builder, loc, getAcc(), offsets, sizes);
 
-  auto tiledOp = TensorHmxMatmulOp::create(builder, loc, accSlice.getType(),
-                                           lhsSlice, rhsSlice, accSlice);
+  auto tiledOp =
+      TensorHmxMatmulOp::create(builder, loc, accSlice.getType(), lhsSlice,
+                                rhsSlice, accSlice, getRhsGridOrder());
   return TilingResult{
       {tiledOp},
       SmallVector<Value>(tiledOp->getResults()),
@@ -468,10 +472,10 @@ TensorHmxPackOp::getTiledImplementation(OpBuilder &builder,
   }
   Location loc = getLoc();
   auto destType = cast<RankedTensorType>(getDest().getType());
-
+  bool rowMajor = getGridOrder() == HmxGridOrder::RowMajor;
   // Grid dims holding the row tiles and the column tiles.
-  int64_t rowGridDim = batchRank;
-  int64_t colGridDim = batchRank + 1;
+  int64_t rowGridDim = batchRank + (rowMajor ? 0 : 1);
+  int64_t colGridDim = batchRank + (rowMajor ? 1 : 0);
   // Source dims holding the logical rows and columns.
   unsigned rowSourceDim = batchRank + getDim();
   unsigned colSourceDim = batchRank + 1 - getDim();
@@ -495,9 +499,9 @@ TensorHmxPackOp::getTiledImplementation(OpBuilder &builder,
       SmallVector<OpFoldResult>(batchRank + 2, builder.getIndexAttr(1)));
   Value destSlice = extractGridSlice(builder, loc, getDest(), offsets, sizes);
 
-  auto tiledOp =
-      TensorHmxPackOp::create(builder, loc, destSlice.getType(),
-                              sourceSlice.getResult(), destSlice, getDimAttr());
+  auto tiledOp = TensorHmxPackOp::create(builder, loc, destSlice.getType(),
+                                         sourceSlice.getResult(), destSlice,
+                                         getDimAttr(), getGridOrder());
   return TilingResult{
       {tiledOp},
       SmallVector<Value>(tiledOp->getResults()),

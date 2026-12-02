@@ -22,7 +22,7 @@ func.func @reject_pack_dim(
   // expected-error @+1 {{dim must be 0 or 1}}
   %packed = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<32x32xf16>)
-      outs(%dest : tensor<1x1x16x32x2xf16>) <dim = 2>
+      outs(%dest : tensor<1x1x16x32x2xf16>) <grid_order = row_major, dim = 2>
       -> tensor<1x1x16x32x2xf16>
   return
 }
@@ -35,7 +35,7 @@ func.func @reject_dynamic_physical_suffix(
   // expected-error @+1 {{destination must have the static physical suffix [16, 32, 2]}}
   %packed = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<32x32xf16>)
-      outs(%dest : tensor<1x1x?x32x2xf16>) <dim = 0>
+      outs(%dest : tensor<1x1x?x32x2xf16>) <grid_order = row_major, dim = 0>
       -> tensor<1x1x?x32x2xf16>
   return
 }
@@ -48,7 +48,7 @@ func.func @reject_dynamic_physical_grid(
   // expected-error @+1 {{destination must have positive static tile-grid dimensions}}
   %packed = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<32x32xf16>)
-      outs(%dest : tensor<?x1x16x32x2xf16>) <dim = 0>
+      outs(%dest : tensor<?x1x16x32x2xf16>) <grid_order = row_major, dim = 0>
       -> tensor<?x1x16x32x2xf16>
   return
 }
@@ -61,7 +61,7 @@ func.func @reject_pack_source_rank(
   // expected-error @+1 {{source must be a rank-2 f16 matrix or a rank-3 batch of them}}
   %packed = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<1x1x32x32xf16>)
-      outs(%dest : tensor<1x1x16x32x2xf16>) <dim = 0>
+      outs(%dest : tensor<1x1x16x32x2xf16>) <grid_order = row_major, dim = 0>
       -> tensor<1x1x16x32x2xf16>
   return
 }
@@ -74,7 +74,7 @@ func.func @reject_pack_source_type(
   // expected-error @+1 {{source must be a rank-2 f16 matrix or a rank-3 batch of them}}
   %packed = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<32x32xf32>)
-      outs(%dest : tensor<1x1x16x32x2xf16>) <dim = 0>
+      outs(%dest : tensor<1x1x16x32x2xf16>) <grid_order = row_major, dim = 0>
       -> tensor<1x1x16x32x2xf16>
   return
 }
@@ -87,7 +87,7 @@ func.func @reject_pack_result_not_tied_to_init(
   // expected-error @+1 {{failed to verify that all of {dest, result} have same type}}
   %packed = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<32x32xf16>)
-      outs(%dest : tensor<1x1x16x32x2xf16>) <dim = 0>
+      outs(%dest : tensor<1x1x16x32x2xf16>) <grid_order = row_major, dim = 0>
       -> tensor<2x1x16x32x2xf16>
   return
 }
@@ -99,7 +99,7 @@ func.func @reject_undersized_pack_grid(
     %dest: memref<1x1x16x32x2xf16, 1>) {
   // expected-error @+1 {{destination grid's row tiles (1) do not cover ceil(64/32) = 2}}
   iree_hexagon.hmx.pack ins(%source : memref<64x32xf16, 1>)
-      outs(%dest : memref<1x1x16x32x2xf16, 1>) <dim = 0>
+      outs(%dest : memref<1x1x16x32x2xf16, 1>) <grid_order = row_major, dim = 0>
   return
 }
 
@@ -113,7 +113,7 @@ func.func @reject_mismatched_matmul_k(
   %result = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<1x2x16x32x2xf16>,
                        tensor<3x1x16x32x2xf16>)
-      outs(%acc : tensor<1x1x16x32x2xf16>)
+      outs(%acc : tensor<1x1x16x32x2xf16>) <rhs_grid_order = row_major>
       -> tensor<1x1x16x32x2xf16>
   return
 }
@@ -128,7 +128,7 @@ func.func @reject_mismatched_matmul_output_grid(
   %result = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<2x3x16x32x2xf16>,
                        tensor<3x4x16x32x2xf16>)
-      outs(%acc : tensor<1x4x16x32x2xf16>)
+      outs(%acc : tensor<1x4x16x32x2xf16>) <rhs_grid_order = row_major>
       -> tensor<1x4x16x32x2xf16>
   return
 }
@@ -143,7 +143,7 @@ func.func @reject_rank3_accumulator_for_non_singleton_grid(
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<2x3x16x32x2xf16, 1>,
                        memref<3x1x16x32x2xf16, 1>)
-      outs(%acc : memref<16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <rhs_grid_order = row_major>
   return
 }
 
@@ -157,7 +157,7 @@ func.func @reject_dynamic_matmul_k(
   %result = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<1x?x16x32x2xf16>,
                        tensor<?x1x16x32x2xf16>)
-      outs(%acc : tensor<1x1x16x32x2xf16>)
+      outs(%acc : tensor<1x1x16x32x2xf16>) <rhs_grid_order = row_major>
       -> tensor<1x1x16x32x2xf16>
   return
 }
@@ -265,7 +265,7 @@ func.func @reject_pack_batch_without_batched_grid(
   // expected-error @+1 {{destination must be a rank-6 f16 HMX tile grid}}
   %packed = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<2x32x32xf16>)
-      outs(%dest : tensor<1x1x16x32x2xf16>) <dim = 0>
+      outs(%dest : tensor<1x1x16x32x2xf16>) <grid_order = row_major, dim = 0>
       -> tensor<1x1x16x32x2xf16>
   return
 }
@@ -278,8 +278,40 @@ func.func @reject_pack_batch_mismatch(
   // expected-error @+1 {{source and destination batch dimensions must match}}
   %packed = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<2x32x32xf16>)
-      outs(%dest : tensor<3x1x1x16x32x2xf16>) <dim = 0>
+      outs(%dest : tensor<3x1x1x16x32x2xf16>) <grid_order = row_major, dim = 0>
       -> tensor<3x1x1x16x32x2xf16>
+  return
+}
+
+// -----
+
+// A column-major (N-major) grid of a 64x32 matrix (rows = 64) is [1, 2]: one
+// column of tiles, two row tiles. [2, 1] is the row-major grid.
+func.func @reject_column_major_pack_grid(
+    %source: tensor<64x32xf16>,
+    %dest: tensor<2x1x16x32x2xf16>) {
+  // expected-error @+1 {{destination grid's row tiles (1) do not cover ceil(64/32) = 2}}
+  %packed = iree_hexagon.hmx.tensor_pack
+      ins(%source : tensor<64x32xf16>)
+      outs(%dest : tensor<2x1x16x32x2xf16>) <grid_order = column_major, dim = 0>
+      -> tensor<2x1x16x32x2xf16>
+  return
+}
+
+// -----
+
+// With a column-major (N-major) B, the rhs grid is [N_tiles, K_tiles]: here
+// K = 3 tiles against the lhs's 2.
+func.func @reject_column_major_rhs_k(
+    %lhs: tensor<1x2x16x32x2xf16>,
+    %rhs: tensor<2x3x16x32x2xf16>,
+    %acc: tensor<1x2x16x32x2xf16>) {
+  // expected-error @+1 {{lhs and rhs K tile counts must match}}
+  %result = iree_hexagon.hmx.tensor_matmul
+      ins(%lhs, %rhs : tensor<1x2x16x32x2xf16>,
+                       tensor<2x3x16x32x2xf16>)
+      outs(%acc : tensor<1x2x16x32x2xf16>) <rhs_grid_order = column_major>
+      -> tensor<1x2x16x32x2xf16>
   return
 }
 
@@ -293,7 +325,7 @@ func.func @reject_matmul_batch_mismatch(
   %result = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<2x1x1x16x32x2xf16>,
                        tensor<3x1x1x16x32x2xf16>)
-      outs(%acc : tensor<2x1x1x16x32x2xf16>)
+      outs(%acc : tensor<2x1x1x16x32x2xf16>) <rhs_grid_order = row_major>
       -> tensor<2x1x1x16x32x2xf16>
   return
 }
@@ -308,7 +340,7 @@ func.func @reject_matmul_rank3_batched_accumulator(
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<1x1x1x16x32x2xf16, 1>,
                        memref<1x1x1x16x32x2xf16, 1>)
-      outs(%acc : memref<16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <rhs_grid_order = row_major>
   return
 }
 
@@ -332,7 +364,7 @@ func.func @reject_pack_outside_vtcm(
     %dest: memref<1x1x16x32x2xf16, 1>) {
   // expected-error @+1 {{source must be in VTCM (memory space 1)}}
   iree_hexagon.hmx.pack ins(%source : memref<32x32xf16>)
-      outs(%dest : memref<1x1x16x32x2xf16, 1>) <dim = 0>
+      outs(%dest : memref<1x1x16x32x2xf16, 1>) <grid_order = row_major, dim = 0>
   return
 }
 
@@ -345,7 +377,7 @@ func.func @reject_matmul_outside_vtcm(
   // expected-error @+1 {{rhs must be in VTCM (memory space 1)}}
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16>)
-      outs(%acc : memref<1x1x16x32x2xf16, 1>)
+      outs(%acc : memref<1x1x16x32x2xf16, 1>) <rhs_grid_order = row_major>
   return
 }
 
@@ -369,7 +401,7 @@ func.func @reject_pack_batch_stride_not_whole_tiles(
   // expected-error @+1 {{violates the HMX kernel contract: destination batch stride (1536) must be a multiple of one tile (1024 elements)}}
   iree_hexagon.hmx.pack ins(%source : memref<2x32x32xf16, 1>)
       outs(%dest : memref<2x1x1x16x32x2xf16, strided<[1536, 1024, 1024, 64, 2, 1]>, 1>)
-      <dim = 0>
+      <grid_order = row_major, dim = 0>
   return
 }
 
@@ -381,7 +413,7 @@ func.func @reject_pack_strided_source_rows(
     %dest: memref<1x1x16x32x2xf16, 1>) {
   // expected-error @+1 {{violates the HMX kernel contract: source rows must be contiguous (element stride 2)}}
   iree_hexagon.hmx.pack ins(%source : memref<32x32xf16, strided<[64, 2]>, 1>)
-      outs(%dest : memref<1x1x16x32x2xf16, 1>) <dim = 0>
+      outs(%dest : memref<1x1x16x32x2xf16, 1>) <grid_order = row_major, dim = 0>
   return
 }
 

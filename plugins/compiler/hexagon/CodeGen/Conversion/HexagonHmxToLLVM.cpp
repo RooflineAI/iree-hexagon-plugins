@@ -129,8 +129,9 @@ struct ConvertPackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxPackOp> {
     // The kernel walks the stored rows of the source: with `dim` 1 they run
     // along the matrix's columns, and the transposed flag says so.
     int64_t dim = op.getDim();
-
-    uint32_t flags = (dim == 1 ? IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED : 0u);
+    bool rowMajor = op.getGridOrder() == IREE::Hexagon::HmxGridOrder::RowMajor;
+    uint32_t flags = (dim == 1 ? IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED : 0u) |
+                     (rowMajor ? 0u : IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR);
     BatchArguments batch =
         getBatchArguments(rewriter, loc, batchRank, source, dest, source);
     return replaceWithKernelCall(
@@ -141,8 +142,8 @@ struct ConvertPackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxPackOp> {
          source.stride(rewriter, loc, batchRank),
          source.size(rewriter, loc, batchRank + dim),
          source.size(rewriter, loc, batchRank + 1 - dim),
-         dest.size(rewriter, loc, batchRank),
-         dest.size(rewriter, loc, batchRank + 1),
+         dest.size(rewriter, loc, batchRank + (rowMajor ? 0 : 1)),
+         dest.size(rewriter, loc, batchRank + (rowMajor ? 1 : 0)),
          createI32(rewriter, loc, flags)});
   }
 };

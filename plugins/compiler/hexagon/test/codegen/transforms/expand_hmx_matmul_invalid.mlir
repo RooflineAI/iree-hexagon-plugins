@@ -13,6 +13,6 @@ func.func @reject_untiled_output_grid(
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<2x16x16x32x2xf16, 1>,
                        memref<16x3x16x32x2xf16, 1>)
-      outs(%acc : memref<2x3x16x32x2xf16, 1>)
+      outs(%acc : memref<2x3x16x32x2xf16, 1>) <rhs_grid_order = row_major>
   return
 }

@@ -14,9 +14,9 @@
 // loops over batches and output tiles; the read-out is one 2 KB tile.
 // CHECK-LABEL: IR Dump After HexagonExpandHmxMatmulPass
 // CHECK:       %[[A:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<16x3x4x16x32x2xf16, 1>
-// CHECK:       iree_hexagon.hmx.pack ins(%{{.+}} : memref<16x70x128xf16, 1>) outs(%[[A]] : {{.*}}) <dim = 0>
+// CHECK:       iree_hexagon.hmx.pack ins(%{{.+}} : memref<16x70x128xf16, 1>) outs(%[[A]] : {{.*}}) <grid_order = row_major, dim = 0>
 // CHECK:       %[[B:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<16x4x3x16x32x2xf16, 1>
-// CHECK:       iree_hexagon.hmx.pack ins(%{{.+}} : memref<16x70x128xf16, 1>) outs(%[[B]] : {{.*}}) <dim = 1>
+// CHECK:       iree_hexagon.hmx.pack ins(%{{.+}} : memref<16x70x128xf16, 1>) outs(%[[B]] : {{.*}}) <grid_order = row_major, dim = 1>
 // CHECK:       %[[TILE:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<1x1x1x16x32x2xf16, 1>
 // CHECK:       scf.for %[[BATCH:.+]] = %{{.+}} to %c16 step %c1
 // CHECK-NOT:   iree_hexagon.hmx.pack

@@ -164,6 +164,7 @@ int main(int argc, char **argv) {
       &resource, "pack_transposed_ragged_35x37", 35u, 37u, 39u, 3u, 3u);
 
   const uint32_t kTransposed = IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED;
+  const uint32_t kColumnMajor = IREE_HEXAGON_HMX_PACK_GRID_COLUMN_MAJOR;
   // Unaligned single sources: 2-, 6- and 34-byte offsets, full and ragged.
   failures += run_batch_pack_case(&resource, "pack_unaligned_2B_64x64", 1u, 1u,
                                   0u, 64u, 64u, 64u, 2u, 2u, 0u, 0u);
@@ -177,14 +178,23 @@ int main(int argc, char **argv) {
   failures +=
       run_batch_pack_case(&resource, "pack_transposed_unaligned_6B", 1u, 3u, 0u,
                           64u, 64u, 67u, 2u, 2u, 0u, kTransposed);
+  // N-major (column-major) grids, plain and transposed source.
+  failures += run_batch_pack_case(&resource, "pack_column_major_96x64", 1u, 0u,
+                                  0u, 96u, 64u, 64u, 3u, 2u, 0u, kColumnMajor);
+  failures +=
+      run_batch_pack_case(&resource, "pack_column_major_ragged_45x70", 1u, 5u,
+                          0u, 45u, 70u, 71u, 2u, 3u, 0u, kColumnMajor);
+  failures += run_batch_pack_case(
+      &resource, "pack_transposed_column_major_64x96", 1u, 0u, 0u, 64u, 96u,
+      64u, 2u, 3u, 0u, kTransposed | kColumnMajor);
   // Ragged batches sharing one buffer: batch stride 33*33+1 elements leaves
   // every batch but the first unaligned, as in ROO-2548.
   failures +=
       run_batch_pack_case(&resource, "pack_batch3_ragged_33x33", 3u, 0u,
                           33u * 33u + 1u, 33u, 33u, 33u, 2u, 2u, 1u, 0u);
-  failures +=
-      run_batch_pack_case(&resource, "pack_batch3_transposed", 3u, 1u,
-                          65u * 33u, 33u, 65u, 33u, 2u, 3u, 0u, kTransposed);
+  failures += run_batch_pack_case(
+      &resource, "pack_batch3_transposed_column_major", 3u, 1u, 65u * 33u, 33u,
+      65u, 33u, 2u, 3u, 0u, kTransposed | kColumnMajor);
 
   rc = hmx_test_resource_release(&resource);
   if (rc != 0) {

@@ -178,7 +178,9 @@ def IREEHexagon_VTCMEmptyOp :
 // [rows][cols], whose rows are the interleaved axis (M for A, K for B), is
 // packed into tiles of shape [16, 32, 2]:
 //   tile (r, c)[p, q, s] = matrix[32 * r + 2 * p + s, 32 * c + q],
-// zero outside the matrix. A grid holds the tiles in [row_tiles, col_tiles, 16, 32, 2] order. Every operand may have one leading
+// zero outside the matrix. A grid holds the tiles in `row_major` order
+// ([row_tiles, col_tiles, 16, 32, 2]) or `column_major` order
+// ([col_tiles, row_tiles, 16, 32, 2]). Every operand may have one leading
 // batch dimension; the batch dimensions of an op's operands agree.
 //
 // Operands of these ops live in VTCM. The tensor forms leave that to the code
@@ -186,6 +188,7 @@ def IREEHexagon_VTCMEmptyOp :
 // check memory space 1.
 //===----------------------------------------------------------------------===//
 
+def IREEHexagon_HmxGridOrderProp : EnumProp<IREEHexagon_HmxGridOrder>;
 def IREEHexagon_HmxReadoutModeProp : EnumProp<IREEHexagon_HmxReadoutMode>;
 
 def IREEHexagon_HmxMatmulOp :
@@ -203,7 +206,8 @@ def IREEHexagon_HmxMatmulOp :
   let arguments = (ins
     AnyMemRef:$lhs,
     AnyMemRef:$rhs,
-    AnyMemRef:$acc
+    AnyMemRef:$acc,
+    IREEHexagon_HmxGridOrderProp:$rhs_grid_order
   );
 
   let results = (outs);
@@ -230,7 +234,8 @@ def IREEHexagon_HmxPackOp :
   let arguments = (ins
     AnyMemRef:$source,
     AnyMemRef:$dest,
-    I64Attr:$dim
+    I64Attr:$dim,
+    IREEHexagon_HmxGridOrderProp:$grid_order
   );
 
   let results = (outs);
@@ -286,7 +291,8 @@ def IREEHexagon_TensorHmxMatmulOp :
   let summary = "HMX matmul of packed grids: one f16 read-out per output tile";
   let description = [{
     `lhs` is A packed `row_major` ([B?, M_tiles, K_tiles, 16, 32, 2], rows =
-    M); `rhs` is B packed as [B?, K_tiles, N_tiles, ...] (rows = K); the result is the read-out grid
+    M); `rhs` is B packed in `rhs_grid_order` ([B?, K_tiles, N_tiles, ...] or
+    [B?, N_tiles, K_tiles, ...], rows = K); the result is the read-out grid
     [B?, M_tiles, N_tiles, 16, 32, 2], which holds C = A x B in the packed
     layout (rows = M).
 
@@ -310,7 +316,8 @@ def IREEHexagon_TensorHmxMatmulOp :
   let arguments = (ins
     AnyRankedTensor:$lhs,
     AnyRankedTensor:$rhs,
-    AnyRankedTensor:$acc
+    AnyRankedTensor:$acc,
+    IREEHexagon_HmxGridOrderProp:$rhs_grid_order
   );
 
   let results = (outs
@@ -344,7 +351,8 @@ def IREEHexagon_TensorHmxPackOp :
                     Pure]> {
   let summary = "Packs an f16 matrix into an HMX tile grid";
   let description = [{
-    Packs the logical matrix of `source` into the row-major grid `dest` (see the section comment). `source` is [B?, rows, cols]
+    Packs the logical matrix of `source` into the grid `dest`, in
+    `grid_order` (see the section comment). `source` is [B?, rows, cols]
     when `dim` is 0 and [B?, cols, rows] (transposed) when `dim` is 1: `dim`
     names the matrix dimension of the source that holds the interleaved rows.
     Grid tiles beyond the matrix, and the parts of boundary tiles beyond it,
@@ -362,7 +370,8 @@ def IREEHexagon_TensorHmxPackOp :
   let arguments = (ins
     AnyRankedTensor:$source,
     AnyRankedTensor:$dest,
-    I64Attr:$dim
+    I64Attr:$dim,
+    IREEHexagon_HmxGridOrderProp:$grid_order
   );
 
   let results = (outs AnyRankedTensor:$result);

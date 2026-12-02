@@ -28,16 +28,16 @@ func.func @chain_non_dividing_grid_tile(
   %a_grid = iree_hexagon.vtcm_empty() : tensor<2x3x16x32x2xf16>
   %a_packed = iree_hexagon.hmx.tensor_pack
       ins(%a : tensor<64x96xf16>) outs(%a_grid : tensor<2x3x16x32x2xf16>)
-      <dim = 0> -> tensor<2x3x16x32x2xf16>
+      <grid_order = row_major, dim = 0> -> tensor<2x3x16x32x2xf16>
   %b_grid = iree_hexagon.vtcm_empty() : tensor<3x3x16x32x2xf16>
   %b_packed = iree_hexagon.hmx.tensor_pack
       ins(%bt : tensor<96x96xf16>) outs(%b_grid : tensor<3x3x16x32x2xf16>)
-      <dim = 1> -> tensor<3x3x16x32x2xf16>
+      <grid_order = row_major, dim = 1> -> tensor<3x3x16x32x2xf16>
   %readout = iree_hexagon.vtcm_empty() : tensor<2x3x16x32x2xf16>
   %product = iree_hexagon.hmx.tensor_matmul
       ins(%a_packed, %b_packed : tensor<2x3x16x32x2xf16>,
                                  tensor<3x3x16x32x2xf16>)
-      outs(%readout : tensor<2x3x16x32x2xf16>)
+      outs(%readout : tensor<2x3x16x32x2xf16>) <rhs_grid_order = row_major>
       -> tensor<2x3x16x32x2xf16>
   // expected-error @+2 {{failed to tile operation}}
   // expected-error @+1 {{failed to generate tiling loops}}

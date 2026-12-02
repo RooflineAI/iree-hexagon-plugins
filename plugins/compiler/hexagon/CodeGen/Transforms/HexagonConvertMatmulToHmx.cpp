@@ -402,7 +402,8 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
         batchShape, rows, cols, sourceType.getElementType()));
     return IREE::Hexagon::TensorHmxPackOp::create(
                rewriter, loc, TypeRange{destination.getType()}, source,
-               destination, rewriter.getI64IntegerAttr(interleaveDim))
+               destination, rewriter.getI64IntegerAttr(interleaveDim),
+               IREE::Hexagon::HmxGridOrder::RowMajor)
         .getResult();
   };
 
@@ -425,7 +426,7 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
       batchShape, info.mUpperBound, info.nUpperBound, rewriter.getF16Type()));
   auto hmxMatmul = IREE::Hexagon::TensorHmxMatmulOp::create(
       rewriter, loc, accumulatorRead.getType(), packedLhs, packedRhs,
-      accumulatorRead);
+      accumulatorRead, IREE::Hexagon::HmxGridOrder::RowMajor);
 
   // The destination of the read-out. Accumulate adds into the init. Overwrite
   // and narrow do not read their destination, so they write where the init's

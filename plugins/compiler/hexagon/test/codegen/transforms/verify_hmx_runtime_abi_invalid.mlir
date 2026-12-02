@@ -10,7 +10,7 @@ func.func @reject_unknown_alignment(
   %packed_aligned = memref.assume_alignment %packed, 2048 : memref<1x1x16x32x2xf16, 1>
   // expected-error @+1 {{source must be known to be 2-byte aligned}}
   iree_hexagon.hmx.pack ins(%src : memref<32x32xf16, 1>)
-      outs(%packed_aligned : memref<1x1x16x32x2xf16, 1>) <dim = 0>
+      outs(%packed_aligned : memref<1x1x16x32x2xf16, 1>) <grid_order = row_major, dim = 0>
   return
 }
 
@@ -74,7 +74,7 @@ func.func @reject_unbounded_dynamic_pack_grid(
       : memref<2x2x16x32x2xf16, 1>
   // expected-error @+1 {{violates the HMX kernel contract: rows must be known at compile time}}
   iree_hexagon.hmx.pack ins(%source : memref<?x64xf16, strided<[64, 1]>, 1>)
-      outs(%packed : memref<2x2x16x32x2xf16, 1>) <dim = 0>
+      outs(%packed : memref<2x2x16x32x2xf16, 1>) <grid_order = row_major, dim = 0>
   return
 }
 
@@ -109,7 +109,7 @@ func.func @accept_dynamic_pack_bounded_by_view(%batch: index, %rows: index) {
       : memref<2x2x16x32x2xf16, 1>
   iree_hexagon.hmx.pack
       ins(%source : memref<?x64xf16, strided<[64, 1], offset: ?>, 1>)
-      outs(%packed : memref<2x2x16x32x2xf16, 1>) <dim = 0>
+      outs(%packed : memref<2x2x16x32x2xf16, 1>) <grid_order = row_major, dim = 0>
   return
 }
 
@@ -138,7 +138,7 @@ func.func @reject_unknown_batch_count(
   // expected-error @+1 {{violates the HMX kernel contract: batch count must be known at compile time}}
   iree_hexagon.hmx.pack ins(%src_aligned : memref<?x32x32xf16, 1>)
       outs(%packed_aligned : memref<?x1x1x16x32x2xf16, 1>)
-      <dim = 0>
+      <grid_order = column_major, dim = 0>
   return
 }
 

@@ -10,9 +10,6 @@
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-verify-hmx-runtime-abi,iree-hexagon-convert-to-llvm{target-data-layout=e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048},canonicalize,cse)' \
 // RUN:   %s | FileCheck %s
 
-// RUN: iree-opt --split-input-file --iree-hexagon-convert-to-llvm %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=WARN
-// WARN: staging copy in non_dma_staging from 'memref<4x32x128xf16, strided<[131072, 128, 1]>>' to 'memref<4x32x128xf16, 1>' falls back to scalar memrefCopy on the DSP
-
 // The pack and unpack calls go to the batch kernels and take (dest, src,
 // batch_count, dest_batch_stride, src_batch_stride, stride, actual_rows,
 // actual_cols, row_tiles, col_tiles, flags | mode): tile counts from the padded
@@ -43,7 +40,7 @@ func.func private @lower_layout_ops(
   %acc_aligned = memref.assume_alignment %acc, 2048 : memref<16x32x2xf16, 1>
   %dst_aligned = memref.assume_alignment %dst, 128 : memref<32x32xf32, strided<[512, 1], offset: ?>, 1>
   iree_hexagon.hmx.pack ins(%src_aligned : memref<32x512xf16, strided<[512, 1], offset: ?>, 1>)
-      outs(%packed_aligned : memref<1x16x16x32x2xf16, 1>) <dim = 0>
+      outs(%packed_aligned : memref<1x16x16x32x2xf16, 1>) <grid_order = row_major, dim = 0>
   iree_hexagon.hmx.unpack ins(%acc_aligned : memref<16x32x2xf16, 1>)
       outs(%dst_aligned : memref<32x32xf32, strided<[512, 1], offset: ?>, 1>) <mode = accumulate>
   return
@@ -94,7 +91,7 @@ func.func @lower_bounded_dynamic_pack() {
   %packed = hexagonmem.alloc() <alignment = 2048>
       : memref<2x2x16x32x2xf16, 1>
   iree_hexagon.hmx.pack ins(%source : memref<?x64xf16, strided<[64, 1]>, 1>)
-      outs(%packed : memref<2x2x16x32x2xf16, 1>) <dim = 0>
+      outs(%packed : memref<2x2x16x32x2xf16, 1>) <grid_order = row_major, dim = 0>
   return
 }
 
@@ -138,7 +135,7 @@ func.func private @lower_transposed_pack(
   %src_aligned = memref.assume_alignment %src, 128 : memref<32x512xf16, strided<[512, 1], offset: ?>, 1>
   %packed_aligned = memref.assume_alignment %packed, 2048 : memref<16x1x16x32x2xf16, 1>
   iree_hexagon.hmx.pack ins(%src_aligned : memref<32x512xf16, strided<[512, 1], offset: ?>, 1>)
-      outs(%packed_aligned : memref<16x1x16x32x2xf16, 1>) <dim = 1>
+      outs(%packed_aligned : memref<16x1x16x32x2xf16, 1>) <grid_order = row_major, dim = 1>
   return
 }
 
@@ -187,23 +184,25 @@ func.func private @lower_unpack_grid(
 
 // -----
 
-// Three ragged source batches are packed into grids 4096 elements apart.
-// CHECK-LABEL: llvm.func internal @lower_batched_pack(
-// CHECK-DAG:     %[[C0:.+]] = llvm.mlir.constant(0 : i32) : i32
+// A batched pack of an N-major weight grid: three batches of a [K=40][N=33]
+// source at any f16 address (batch stride 1320 = 40 * 33 elements), packed
+// into column-major grids
+// (flags 2) whose batches are 2 * 2 tiles = 4096 elements apart.
+// CHECK-LABEL: llvm.func internal @lower_batched_column_major_pack(
 // CHECK-DAG:     %[[C2:.+]] = llvm.mlir.constant(2 : i32) : i32
 // CHECK-DAG:     %[[C3:.+]] = llvm.mlir.constant(3 : i32) : i32
 // CHECK-DAG:     %[[C33:.+]] = llvm.mlir.constant(33 : i32) : i32
 // CHECK-DAG:     %[[C40:.+]] = llvm.mlir.constant(40 : i32) : i32
 // CHECK-DAG:     %[[C1320:.+]] = llvm.mlir.constant(1320 : i32) : i32
 // CHECK-DAG:     %[[C4096:.+]] = llvm.mlir.constant(4096 : i32) : i32
-// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16(%{{.+}}, %{{.+}}, %[[C3]], %[[C4096]], %[[C1320]], %[[C33]], %[[C40]], %[[C33]], %[[C2]], %[[C2]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
-func.func private @lower_batched_pack(
+// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16(%{{.+}}, %{{.+}}, %[[C3]], %[[C4096]], %[[C1320]], %[[C33]], %[[C40]], %[[C33]], %[[C2]], %[[C2]], %[[C2]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+func.func private @lower_batched_column_major_pack(
     %src: memref<3x40x33xf16, strided<[1320, 33, 1], offset: ?>, 1>,
     %packed: memref<3x2x2x16x32x2xf16, 1>) {
   %src_aligned = memref.assume_alignment %src, 2 : memref<3x40x33xf16, strided<[1320, 33, 1], offset: ?>, 1>
   %packed_aligned = memref.assume_alignment %packed, 2048 : memref<3x2x2x16x32x2xf16, 1>
   iree_hexagon.hmx.pack ins(%src_aligned : memref<3x40x33xf16, strided<[1320, 33, 1], offset: ?>, 1>)
-      outs(%packed_aligned : memref<3x2x2x16x32x2xf16, 1>) <dim = 0>
+      outs(%packed_aligned : memref<3x2x2x16x32x2xf16, 1>) <grid_order = column_major, dim = 0>
   return
 }
 
@@ -349,16 +348,5 @@ func.func private @lower_first_function() {
 // CHECK:         llvm.call @iree_hexagon_hmx_acc_clear_f16() : () -> ()
 func.func private @lower_second_function() {
   %acc = iree_hexagon.hmx.acc.zero : !iree_hexagon.hmx.acc<32x32xf32>
-  return
-}
-
-// -----
-
-// CHECK-LABEL: llvm.func internal @non_dma_staging(
-// CHECK: llvm.call @hexagon_runtime_memref_copy
-func.func private @non_dma_staging(
-    %src: memref<4x32x128xf16, strided<[131072, 128, 1]>>,
-    %dst: memref<4x32x128xf16, 1>) {
-  hexagonmem.copy %src, %dst : memref<4x32x128xf16, strided<[131072, 128, 1]>> to memref<4x32x128xf16, 1>
   return
 }

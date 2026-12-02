@@ -60,7 +60,7 @@ func.func private @reject_unexpanded_hmx_matmul(
     %rhs: memref<1x1x16x32x2xf16, 1>,
     %acc: memref<16x32x2xf16, 1>) {
   // expected-error @+1 {{failed to legalize operation 'iree_hexagon.hmx.matmul' that was explicitly marked illegal}}
-  iree_hexagon.hmx.matmul ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>) outs(%acc : memref<16x32x2xf16, 1>)
+  iree_hexagon.hmx.matmul ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>) outs(%acc : memref<16x32x2xf16, 1>) <rhs_grid_order = row_major>
   return
 }
 

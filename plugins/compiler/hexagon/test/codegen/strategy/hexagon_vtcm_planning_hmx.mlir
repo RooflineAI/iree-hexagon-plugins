@@ -130,7 +130,7 @@ func.func @hmx_dynamic_m_bounded(%lhs: tensor<4096x2048xf16>, %rhs: tensor<2048x
   %result = linalg.matmul ins(%lhs_m, %rhs : tensor<?x2048xf16>, tensor<2048x1024xf16>) outs(%init : tensor<?x1024xf32>) -> tensor<?x1024xf32>
   return %result : tensor<?x1024xf32>
 }
-// CHECK-DAG: #[[DYNAMIC_M_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [64, 64, 2048]>
+// CHECK-DAG: #[[DYNAMIC_M_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}pack_at_hmx = [1]{{.*}}vtcm = [64, 128, 2048]>
 // DEFAULT-DAG: #[[DYNAMIC_M_DEFAULT_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [128, 128, 2048]>
 // DEFAULT: func.func @hmx_dynamic_m_bounded(
 // DEFAULT: linalg.matmul
@@ -173,7 +173,7 @@ func.func @hmx_dynamic_n_bounded(%lhs: tensor<1024x2048xf16>, %rhs: tensor<2048x
   %result = linalg.matmul ins(%lhs, %rhs_n : tensor<1024x2048xf16>, tensor<2048x?xf16>) outs(%init : tensor<1024x?xf32>) -> tensor<1024x?xf32>
   return %result : tensor<1024x?xf32>
 }
-// CHECK-DAG: #[[DYNAMIC_N_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [64, 64, 2048]>
+// CHECK-DAG: #[[DYNAMIC_N_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}pack_at_hmx = [1]{{.*}}vtcm = [64, 128, 2048]>
 // CHECK: func.func @hmx_dynamic_n_bounded(
 // CHECK: linalg.matmul
 // CHECK-SAME: lowering_config = #[[DYNAMIC_N_ROOT]]

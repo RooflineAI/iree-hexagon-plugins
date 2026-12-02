@@ -201,8 +201,13 @@ analyzeHmxMatmul(linalg::LinalgOp linalgOp) {
 }
 
 static IREE::Hexagon::LoweringConfigAttr
-getHmxUnpackLoweringConfig(MLIRContext *context, int64_t batchRank) {
+getHmxUnpackLoweringConfig(Operation *matmul, int64_t batchRank) {
+  auto *context = matmul->getContext();
   llvm::SmallVector<NamedAttribute> items;
+  using Config = IREE::Hexagon::LoweringConfigAttr;
+  if (auto config = getLoweringConfig<Config>(matmul))
+    if (auto packAtHmx = config.getPackAtHmx())
+      items.emplace_back(Config::kPackAtHmx, packAtHmx);
   // Preserve the root-anchor marker in the HMX unpack domain:
   // [batch?, m_tile, n_tile].
   items.emplace_back(IREE::Hexagon::getTilingLevelName(
@@ -283,8 +288,8 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   auto unpack = IREE::Hexagon::TensorHmxUnpackOp::create(
       rewriter, loc, TypeRange{output.getType()}, hmxMatmul.getResult(), output,
       IREE::Hexagon::HmxReadoutMode::Accumulate);
-  setLoweringConfig(unpack, getHmxUnpackLoweringConfig(rewriter.getContext(),
-                                                       info.batchRank));
+  setLoweringConfig(unpack,
+                    getHmxUnpackLoweringConfig(matmulOp, info.batchRank));
 
   rewriter.replaceOp(matmulOp, unpack.getResult());
 }

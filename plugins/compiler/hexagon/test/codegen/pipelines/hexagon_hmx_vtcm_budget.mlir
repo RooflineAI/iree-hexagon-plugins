@@ -1,29 +1,16 @@
-// A tiny batched matmul (4096 x (8x4 . 4x8), f16 -> f32) keeps the planner's
-// VTCM tile within the budget once it counts what the HMX lowering allocates.
-// Every batch of a VTCM tile needs one 2 KB packed tile per operand, 32x the
-// 64-byte operand, so a tile of all 4096 batches declared 18,354,176 bytes
-// (two 8 MiB packed grids) and the DSP runtime aborted it.
-//
-// The HMX budget is 4 MiB (--iree-hexagon-hmx-vtcm-tile-budget-bytes), for
-// everything the planner counts. Per batch it counts 2 x (64 + 64 + 256)
-// bytes of staged operands (non-invariant ones twice, for double buffering)
-// and 2 x 2048 bytes of packed grids; the read-out tile and the config add
-// 4 KB per tile. 512 batches take 2,494,464 bytes; 1024 would take
-// 4,984,832. With a 2 MiB HMX budget, 256 batches (1,249,280 bytes). The
-// declared VTCM is lower than the planner's count, because the batch loop is
-// not double-buffered: 512 x (64 + 64 + 256) + 2 x 512 x 2048 + 2 x 2048
-// bytes.
+// Packing both inputs inside the HMX loop needs two 2 KiB packed buffers
+// for all 4096 batches. Allocating both whole grids used 16 MiB.
 
 // RUN: iree-opt \
 // RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources \
+// RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 // RUN: iree-opt \
 // RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --iree-hexagon-hmx-vtcm-tile-budget-bytes=2097152 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy \
+// RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-select-lowering-strategy \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=BUDGET2
 
 // A dispatch that declares more VTCM than the target holds is a compile
@@ -37,15 +24,15 @@
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=CAPACITY
 
 // CHECK-LABEL: IR Dump After HexagonSelectLoweringStrategyPass
-// CHECK:       linalg.batch_matmul {{.*}}vtcm = [512, 8, 8, 4]
+// CHECK:       linalg.batch_matmul {{.*}}pack_at_hmx = [0, 1]{{.*}}vtcm = [4096, 8, 8, 4]
 // CHECK-LABEL: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK:       hal.executable.export public @tiny_batches
-// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<{{.*}}vtcm_bytes = 2297856>}
-// CHECK-DAG:   hexagonmem.alloc() <alignment = 2048> : memref<512x1x1x16x32x2xf16, 1>
-// CHECK-DAG:   hexagonmem.alloc() : memref<512x8x4xf16, 1>
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<{{.*}}vtcm_bytes = 1581056>}
+// CHECK-DAG:   hexagonmem.alloc() <alignment = 2048> : memref<1x1x1x16x32x2xf16, 1>
+// CHECK-DAG:   hexagonmem.alloc() : memref<4096x8x4xf16, 1>
 // CHECK-NOT:   memref<4096x1x1x16x32x2xf16
 
-// BUDGET2:     linalg.batch_matmul {{.*}}vtcm = [256, 8, 8, 4]
+// BUDGET2:     linalg.batch_matmul {{.*}}pack_at_hmx = [0, 1]{{.*}}vtcm = [4096, 8, 8, 4]
 
 // CAPACITY: error: dispatch declares 9179136 bytes of VTCM, more than the target's 8192 (--iree-hexagon-vtcm-capacity-bytes); the DSP runtime would abort it
 

@@ -138,6 +138,7 @@ struct PlanningContext {
 /// root's lowering config and applied before the other stages by the VTCM
 /// tiling pass.
 struct VTCMPlan {
+  llvm::SmallVector<int64_t, 2> packAtHmx;
   llvm::SmallVector<TileDecision> tileSizes;
 };
 

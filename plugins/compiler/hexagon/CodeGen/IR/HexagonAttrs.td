@@ -45,6 +45,10 @@ def IREEHexagon_LoweringConfigAttr :
     is set only on the hmx.tensor_unpack created by the HMX conversion, where it
     selects the batches and HMX output tiles per iteration of the tile grid.
 
+    The optional pack_at_hmx list identifies matmul inputs (0 for A, 1 for B)
+    to pack inside the HMX output-tile loop. Other inputs are packed once per
+    staged VTCM tile.
+
     Shared Codegen tiling-level attributes store the sizes, allowing generic
     interface consumers to keep using this configuration.
   }];
@@ -53,6 +57,9 @@ def IREEHexagon_LoweringConfigAttr :
     AttrBuilder<(ins "llvm::SmallVector<mlir::NamedAttribute>":$items)>,
   ];
   let extraClassDeclaration = [{
+    static constexpr llvm::StringLiteral kPackAtHmx = "pack_at_hmx";
+    DenseI64ArrayAttr getPackAtHmx() const;
+
     static Attribute getTilingLevelAttr(MLIRContext *ctx,
                                        ArrayRef<int64_t> tileSizes);
 

@@ -180,22 +180,6 @@ SmallVector<int64_t> getDivisors(int64_t extent) {
   return divisors;
 }
 
-/// VTCM bytes the HMX lowering of one VTCM tile allocates next to the staged
-/// operands (see HexagonConvertMatmulToHmx): the packed A grid [batch, M tiles,
-/// K tiles] and B grid [batch, K tiles, N tiles], each operand padded to whole
-/// HMX tiles (so at least one tile per batch and operand), one read-out tile
-/// and the HMX config. The grids are packed from the staged operands inside
-/// VTCM, so they are not double-buffered.
-int64_t getHmxLoweringVTCMBytes(const TargetInfo &target, int64_t batchTile,
-                                int64_t mTile, int64_t nTile, int64_t k) {
-  int64_t mTiles = llvm::divideCeil(mTile, target.hmxM);
-  int64_t nTiles = llvm::divideCeil(nTile, target.hmxN);
-  int64_t kTiles = llvm::divideCeil(k, target.hmxK);
-  int64_t gridTiles = batchTile * (mTiles + nTiles) * kTiles;
-  return (gridTiles + /*read-out tile*/ 1) * target.hmxTileBytes +
-         target.hmxConfigBytes;
-}
-
 // A tensor tile keeps the physical strides of the underlying DDR matrix.
 static SmallVector<int64_t> getStagingStrides(Value value) {
   auto type = cast<RankedTensorType>(value.getType());
@@ -294,7 +278,7 @@ static StagingTransfer getStagingTransfer(OpOperand &operand, AffineMap map,
 /// (keeping M whole does this for the LHS). Footprints follow hexagon-mlir's
 /// model, per operand the product of the tile extents its indexing map reads
 /// times its element size. The footprint also counts what the HMX lowering
-/// allocates in VTCM (`getHmxLoweringVTCMBytes`): with per-tile padding, a
+/// allocates in VTCM: with per-tile padding, a
 /// packed grid can be many times its operand (32x for an 8x4 f16 operand).
 ///
 /// The budget is the HMX budget (`hmxVTCMTileBudgetBytes`), for everything
@@ -306,7 +290,8 @@ static StagingTransfer getStagingTransfer(OpOperand &operand, AffineMap map,
 /// fewer others at the same time.
 std::optional<SmallVector<int64_t>>
 selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
-                   ArrayRef<int64_t> loopUpperBounds) {
+                   ArrayRef<int64_t> loopUpperBounds,
+                   SmallVectorImpl<int64_t> &packAtHmx) {
   // collect m and n dims
   FailureOr<linalg::ContractionDimensions> dimensions =
       linalg::inferContractionDims(op);
@@ -395,19 +380,49 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
           vtcmBytes += (doubleBuffering && !invariant) ? 2 * bytes : bytes;
           trafficBytes += invariant ? bytes : bytes * numTiles;
         }
-        vtcmBytes +=
-            getHmxLoweringVTCMBytes(context.target, batchTile, mTile, nTile, k);
-        if (vtcmBytes > maxBytes)
-          continue; // too large
-        // Ties in traffic prefer fewer tiles, then the larger N.
-        auto rank = std::make_tuple(!nonDMA.empty(), vtcmBytes > budgetBytes,
-                                    multipleDescriptors, trafficBytes, numTiles,
-                                    -nTile);
-        if (best && rank >= bestRank)
-          continue;
-        best = tiles;
-        bestRank = rank;
-        bestNonDMA = std::move(nonDMA);
+        const int64_t mTiles = llvm::divideCeil(mTile, context.target.hmxM);
+        const int64_t nTiles = llvm::divideCeil(nTile, context.target.hmxN);
+        const int64_t kTiles = llvm::divideCeil(k, context.target.hmxK);
+        const int64_t stripBytes = kTiles * context.target.hmxTileBytes;
+        for (bool innerA : {false, true}) {
+          for (bool innerB : {false, true}) {
+            int64_t aGrid = innerA ? 1 : batchTile * mTiles;
+            int64_t bGrid = innerB ? 1 : batchTile * nTiles;
+            int64_t bytes = vtcmBytes + (aGrid + bGrid) * stripBytes +
+                            context.target.hmxTileBytes +
+                            context.target.hmxConfigBytes;
+            if (bytes > maxBytes)
+              continue;
+            // Each inner pack produces one strip per output tile. An outer
+            // pack shares all its strips across the other output dimension;
+            // a fully invariant operand can also move outside the VTCM loop.
+            bool wholeBatch = !batch || batchTile == ranges[*batch];
+            int64_t aPacks =
+                innerA
+                    ? numTiles * batchTile * mTiles * nTiles
+                    : aGrid *
+                          ((wholeBatch && mTile == ranges[m]) ? 1 : numTiles);
+            int64_t bPacks =
+                innerB
+                    ? numTiles * batchTile * mTiles * nTiles
+                    : bGrid *
+                          ((wholeBatch && nTile == ranges[n]) ? 1 : numTiles);
+            auto rank = std::make_tuple(
+                !nonDMA.empty(), bytes > budgetBytes, multipleDescriptors,
+                trafficBytes + (aPacks + bPacks) * stripBytes, numTiles,
+                -nTile);
+            if (best && rank >= bestRank)
+              continue;
+            best = tiles;
+            bestRank = rank;
+            bestNonDMA = nonDMA;
+            packAtHmx.clear();
+            if (innerA)
+              packAtHmx.push_back(0);
+            if (innerB)
+              packAtHmx.push_back(1);
+          }
+        }
       }
     }
   }
@@ -464,8 +479,10 @@ LogicalResult planVTCMTiling(const PlanningContext &context,
   // restricts it to tiles the VTCM tiling pass can realize, and records the
   // result in the dispatch plan.
   std::optional<SmallVector<int64_t>> tileSizes;
+  VTCMPlan vtcm;
   if (contract.hmx != LoopTilingScope::Unused)
-    tileSizes = selectHmxTileSizes(context, linalgOp, loopUpperBounds);
+    tileSizes =
+        selectHmxTileSizes(context, linalgOp, loopUpperBounds, vtcm.packAtHmx);
   if (!tileSizes)
     tileSizes = determineStagedTileSizes(context, linalgOp, loopUpperBounds);
   if (!tileSizes) {
@@ -476,7 +493,6 @@ LogicalResult planVTCMTiling(const PlanningContext &context,
         "root does not fit with its reduction dimensions staged whole");
   }
 
-  VTCMPlan vtcm;
   for (int64_t tile : *tileSizes)
     vtcm.tileSizes.push_back(TileDecision{tile});
   strategy.rootTiling.vtcm = std::move(vtcm);

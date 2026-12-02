@@ -183,7 +183,9 @@ SmallVector<int64_t> getDivisors(int64_t extent) {
 }
 
 // A tensor tile keeps the physical strides of the underlying DDR matrix.
-static SmallVector<int64_t> getStagingStrides(Value value) {
+static SmallVector<int64_t>
+getStagingStrides(Value value,
+                  IREE::TensorExt::DispatchTensorStoreOp store = {}) {
   auto type = cast<RankedTensorType>(value.getType());
   auto denseStrides = [&](ArrayRef<int64_t> shape) {
     return MemRefType::get(shape, type.getElementType())
@@ -204,6 +206,9 @@ static SmallVector<int64_t> getStagingStrides(Value value) {
     }
     return strides;
   };
+  if (store)
+    return sliceStrides(denseStrides(store.getTargetType().getShape()),
+                        store.getStaticStrides(), store.getDroppedDims());
   if (auto slice = value.getDefiningOp<tensor::ExtractSliceOp>())
     return sliceStrides(getStagingStrides(slice.getSource()),
                         slice.getStaticStrides(), slice.getDroppedDims());
@@ -211,6 +216,40 @@ static SmallVector<int64_t> getStagingStrides(Value value) {
     return sliceStrides(denseStrides(load.getSourceType().getShape()),
                         load.getStaticStrides(), load.getDroppedDims());
   return denseStrides(type.getShape());
+}
+
+// Dispatch-wide VTCM tiling also stages the final result of a fused
+// elementwise consumer. Its matrix axes can have different physical strides
+// from the intermediate matmul, as with a [B,M,N] to [M,B,N] readout.
+struct ConsumerStore {
+  OpOperand *destination;
+  AffineMap rootMap;
+  SmallVector<int64_t> strides;
+};
+
+static SmallVector<ConsumerStore> getConsumerStores(linalg::LinalgOp root) {
+  SmallVector<ConsumerStore> stores;
+  AffineMap rootOutput = root.getMatchingIndexingMap(root.getDpsInitOperand(0));
+  for (OpOperand &use : root->getResult(0).getUses()) {
+    auto user = dyn_cast<linalg::LinalgOp>(use.getOwner());
+    if (!user || user.getNumDpsInputs() != 1 || user.getNumDpsInits() != 1 ||
+        user.isDpsInit(&use) ||
+        user.getNumParallelLoops() != user.getNumLoops())
+      continue;
+    OpOperand *dest = user.getDpsInitOperand(0);
+    AffineMap input = user.getMatchingIndexingMap(&use);
+    AffineMap output = user.getMatchingIndexingMap(dest);
+    if (!input.isPermutation() || !output.isPermutation())
+      continue;
+    AffineMap map =
+        output.compose(inversePermutation(input)).compose(rootOutput);
+    for (Operation *sink : user->getResult(0).getUsers()) {
+      auto store = dyn_cast<IREE::TensorExt::DispatchTensorStoreOp>(sink);
+      if (store || sink->hasTrait<OpTrait::ReturnLike>())
+        stores.push_back({dest, map, getStagingStrides(dest->get(), store)});
+    }
+  }
+  return stores;
 }
 
 struct StagingTransfer {
@@ -356,7 +395,9 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
   SmallVector<std::pair<unsigned, MemRefType>> bestNonDMA;
   auto maps = op.getIndexingMapsArray();
   auto staticRanges = op.getStaticLoopRanges();
-  auto strides = llvm::map_to_vector(op->getOperands(), getStagingStrides);
+  auto strides = llvm::map_to_vector(
+      op->getOperands(), [](Value v) { return getStagingStrides(v); });
+  auto consumerStores = getConsumerStores(op);
   // A dynamic batch extent is sized by its upper bound like M and N, but a
   // partial batch tile cannot be padded, so it is tiled to 1.
   SmallVector<int64_t> batchTiles{1};
@@ -379,6 +420,30 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
         SmallVector<std::pair<unsigned, MemRefType>> nonDMA;
         bool packedTileLoop = nColumnsPerStep > 1 && doubleBuffering &&
                               ((mTile == ranges[m]) != (nTile == ranges[n]));
+        auto variesWithTile = [&](AffineMap map) {
+          return llvm::any_of(map.getResults(), [&](AffineExpr e) {
+            auto dim = dyn_cast<AffineDimExpr>(e);
+            return dim && ranges[dim.getPosition()] != tiles[dim.getPosition()];
+          });
+        };
+        auto checkTransfer = [&](unsigned index,
+                                 const StagingTransfer &transfer, bool varies) {
+          // A single tiled loop can pipeline a varying slab as dense rows.
+          // Invariant operands are staged by the ordinary copy lowering.
+          if (packedTileLoop && varies &&
+              getDMAShape(transfer.ddr, transfer.vtcm, transfer.vtcm))
+            return;
+          if (!transfer.supportsDMA())
+            nonDMA.emplace_back(index, transfer.ddr);
+          else
+            multipleDescriptors |= transfer.needsMultipleDescriptors();
+        };
+        for (auto [i, store] : llvm::enumerate(consumerStores))
+          checkTransfer(op->getNumOperands() + i,
+                        getStagingTransfer(*store.destination, store.rootMap,
+                                           store.strides, tiles, staticRanges,
+                                           /*isOutput=*/true),
+                        variesWithTile(store.rootMap));
         for (auto &operand : op->getOpOperands()) {
           unsigned idx = operand.getOperandNumber();
           auto map = maps[idx];
@@ -386,22 +451,8 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
           auto transfer =
               getStagingTransfer(operand, map, strides[idx], tiles,
                                  staticRanges, op.isDpsInit(&operand));
-          // A packed contraction tiled along one static parallel loop can
-          // pipeline a complete block as rows of dense trailing dimensions.
-          // Invariant operands are staged outside that loop by the ordinary
-          // copy lowering, so only use the pipeliner for a varying slab.
-          bool varies = llvm::any_of(map.getResults(), [&](AffineExpr e) {
-            auto dim = dyn_cast<AffineDimExpr>(e);
-            return dim && ranges[dim.getPosition()] != tiles[dim.getPosition()];
-          });
-          bool pipelineDMA =
-              packedTileLoop && varies &&
-              getDMAShape(transfer.ddr, transfer.vtcm, transfer.vtcm)
-                  .has_value();
-          if (!pipelineDMA && !transfer.supportsDMA())
-            nonDMA.emplace_back(idx, transfer.ddr);
-          else if (!pipelineDMA)
-            multipleDescriptors |= transfer.needsMultipleDescriptors();
+          bool varies = variesWithTile(map);
+          checkTransfer(idx, transfer, varies);
           int64_t bytes = *::mlir::hexagon::getElementSizeInBytes(type);
           for (AffineExpr expression : map.getResults()) {
             if (auto dim = dyn_cast<AffineDimExpr>(expression))
@@ -468,8 +519,13 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
     llvm::interleaveComma(*best, diag);
     diag << "] with budget " << budgetBytes << " bytes and capacity "
          << context.options.vtcmCapacityBytes << " bytes; K is staged whole";
-    for (auto [index, slab] : bestNonDMA)
-      diag << "; operand " << index << " DDR slab " << slab;
+    for (auto [index, slab] : bestNonDMA) {
+      if (index < op->getNumOperands())
+        diag << "; operand " << index;
+      else
+        diag << "; fused result " << index - op->getNumOperands();
+      diag << " DDR slab " << slab;
+    }
     diag << "; DMA requires static contiguous or 2-D strided transfers; "
             "native 2-D stride and width are limited to 65535 bytes; "
             "noncontiguous fallback uses scalar memrefCopy on the DSP";

@@ -222,6 +222,60 @@ void HmxUnpackOp::getEffects(
   addWriteEffect(&getDestMutable(), effects);
 }
 
+namespace {
+
+/// An HMX op whose init is never read (pack, matmul) needs only storage of the
+/// init's type there. When the init is a slice of an empty VTCM value, use an
+/// empty VTCM value of the slice's type instead: tiling a matmul to one output
+/// tile then reads out into a one-tile (2 KB) temporary, not into a slice of
+/// the whole read-out grid. Only the init of such an op is replaced, so no
+/// in-place relation between the slice and its source is lost.
+template <typename OpTy>
+struct EmptyInitFromSliceOfVTCMEmpty final : OpRewritePattern<OpTy> {
+  using OpRewritePattern<OpTy>::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(OpTy op,
+                                PatternRewriter &rewriter) const override {
+    OpOperand *init = op.getDpsInitOperand(0);
+    auto sliceOp = init->get().template getDefiningOp<tensor::ExtractSliceOp>();
+    if (!sliceOp ||
+        !sliceOp.getSource().template getDefiningOp<VTCMEmptyOp>()) {
+      return failure();
+    }
+    // The dynamic sizes of the kept (not rank-reduced) dims, in order.
+    RankedTensorType resultType = sliceOp.getResultType();
+    llvm::SmallBitVector dropped = sliceOp.getDroppedDims();
+    SmallVector<Value> dynamicSizes;
+    for (auto [dim, size] : llvm::enumerate(sliceOp.getMixedSizes())) {
+      if (!dropped.test(dim)) {
+        if (auto value = dyn_cast<Value>(size)) {
+          dynamicSizes.push_back(value);
+        }
+      }
+    }
+    if (static_cast<int64_t>(dynamicSizes.size()) !=
+        resultType.getNumDynamicDims()) {
+      return failure();
+    }
+    auto empty = VTCMEmptyOp::create(rewriter, sliceOp.getLoc(), resultType,
+                                     dynamicSizes);
+    rewriter.modifyOpInPlace(op, [&] { init->set(empty); });
+    return success();
+  }
+};
+
+} // namespace
+
+void TensorHmxPackOp::getCanonicalizationPatterns(RewritePatternSet &results,
+                                                  MLIRContext *context) {
+  results.add<EmptyInitFromSliceOfVTCMEmpty<TensorHmxPackOp>>(context);
+}
+
+void TensorHmxMatmulOp::getCanonicalizationPatterns(RewritePatternSet &results,
+                                                    MLIRContext *context) {
+  results.add<EmptyInitFromSliceOfVTCMEmpty<TensorHmxMatmulOp>>(context);
+}
+
 /// Registers the operations generated from HexagonOps.td with the dialect.
 void IREEHexagonDialect::registerOperations() {
   addOperations<

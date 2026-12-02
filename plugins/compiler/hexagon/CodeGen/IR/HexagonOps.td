@@ -294,8 +294,10 @@ def IREEHexagon_TensorHmxMatmulOp :
     in its accumulator, at f32 precision or more, then reads the accumulator
     out once, rounded to f16. The op therefore cannot be split along K: its
     iteration domain is [B?, M_tiles, N_tiles], all parallel, and K stays
-    inside each iteration. Splitting K (VTCM tiling does it on `linalg`, before
-    conversion) means one op, and one rounding, per K chunk. Tile sizes must
+    inside each iteration. K can only be split on `linalg`, before
+    conversion; each chunk then becomes its own op, with its own rounding.
+    The init is not read, so a slice of an empty VTCM value as init
+    canonicalizes to an empty VTCM value of the slice's type. Tile sizes must
     divide the two tile-grid dims: a non-dividing size would give the edge block
     a dynamic tile grid, which the verifier rejects, so tiling fails instead.
 
@@ -325,6 +327,7 @@ def IREEHexagon_TensorHmxMatmulOp :
   }];
 
   let hasVerifier = 1;
+  let hasCanonicalizer = 1;
 }
 
 def IREEHexagon_TensorHmxPackOp :
@@ -346,7 +349,8 @@ def IREEHexagon_TensorHmxPackOp :
     names the matrix dimension of the source that holds the interleaved rows.
     Grid tiles beyond the matrix, and the parts of boundary tiles beyond it,
     are zero, so the grid may be larger than ceil(extent / 32) tiles. The
-    destination is not read.
+    destination is not read, so a slice of an empty VTCM value as destination
+    canonicalizes to an empty VTCM value of the slice's type.
 
     The iteration domain is the outer grid, in tiles: [B?, grid dim 0,
     grid dim 1], all parallel. A tile of it reads the matching rows and
@@ -373,6 +377,7 @@ def IREEHexagon_TensorHmxPackOp :
   }];
 
   let hasVerifier = 1;
+  let hasCanonicalizer = 1;
 }
 
 def IREEHexagon_TensorHmxUnpackOp :

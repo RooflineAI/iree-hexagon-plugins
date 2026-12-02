@@ -232,8 +232,10 @@ static SmallVector<OpOperand *> getTruncfOnlyUses(Value result) {
 }
 
 // `generic` when it is nothing but an elementwise truncf of its one input into
-// a VTCM destination of the same shape, so that the read-out can write that
-// destination itself.
+// a VTCM destination of the same shape whose rows are contiguous (unit inner
+// stride, as the unpack kernel writes them), so that the read-out can write
+// that destination itself. Otherwise the f16 read-out goes to contiguous
+// storage and the consumer stays, as a copy.
 static linalg::GenericOp getTruncfCopy(linalg::GenericOp generic) {
   if (generic.getNumDpsInputs() != 1 || generic.getNumDpsInits() != 1 ||
       generic.getNumReductionLoops() != 0 ||
@@ -243,9 +245,10 @@ static linalg::GenericOp getTruncfCopy(linalg::GenericOp generic) {
   }
   Value input = generic.getDpsInputOperand(0)->get();
   Value init = generic.getDpsInitOperand(0)->get();
-  if (cast<ShapedType>(input.getType()).getShape() !=
-          cast<ShapedType>(init.getType()).getShape() ||
-      !IREE::Hexagon::isVTCMTensor(init)) {
+  auto initType = cast<ShapedType>(init.getType());
+  if (cast<ShapedType>(input.getType()).getShape() != initType.getShape() ||
+      !IREE::Hexagon::isVTCMTensor(init) ||
+      !IREE::Hexagon::hasUnitElementStride(init, initType.getRank() - 1)) {
     return {};
   }
   Block *body = generic.getBody();

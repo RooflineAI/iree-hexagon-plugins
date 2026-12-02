@@ -78,6 +78,7 @@ iree_lit_test_suite(
     "codegen/transforms/convert_matmul_to_hmx.mlir"
     "codegen/transforms/convert_matmul_to_hmx_invalid.mlir"
     "codegen/transforms/convert_matmul_to_hmx_readout_modes.mlir"
+    "codegen/transforms/convert_matmul_to_hmx_strided_destination.mlir"
     "codegen/transforms/convert_matmul_to_hmx_tile_and_fuse.mlir"
     "codegen/transforms/emit_vectorization_remarks.mlir"
     "codegen/transforms/expand_hmx_matmul.mlir"

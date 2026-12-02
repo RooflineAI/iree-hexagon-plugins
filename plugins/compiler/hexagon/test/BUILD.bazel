@@ -50,6 +50,7 @@ iree_lit_test_suite(
             "codegen/pipelines/hexagon_hmx_ragged_batch_matmul.mlir",
             "codegen/pipelines/hexagon_hmx_ragged_vtcm_tile.mlir",
             "codegen/pipelines/hexagon_hmx_specializes_generic_contraction.mlir",
+            "codegen/pipelines/hexagon_hmx_unrelated_alignment.mlir",
             "codegen/pipelines/hexagon_hmx_vtcm_budget.mlir",
             "codegen/pipelines/hexagon_link_executables.mlir",
             "codegen/pipelines/hexagon_lower_executable_target.mlir",

@@ -13,8 +13,8 @@
 // CHECK-DAG: %[[C1:.+]] = arith.constant 1 : index
 // CHECK-DAG: %[[C2:.+]] = arith.constant 2 : index
 // CHECK-DAG: %[[C3:.+]] = arith.constant 3 : index
-// CHECK: scf.for %[[M:.+]] = %[[C0]] to %[[C2]] step %[[C1]]
-// CHECK:   scf.for %[[N:.+]] = %[[C0]] to %[[C3]] step %[[C1]]
+// CHECK: scf.for %[[M:[a-z0-9_]+]] = %[[C0]] to %[[C2]] step %[[C1]]
+// CHECK:   scf.for %[[N:[a-z0-9_]+]] = %[[C0]] to %[[C3]] step %[[C1]]
 // CHECK:     %[[SOURCE_TILE:.+]] = tensor.extract_slice %{{.+}}[%[[M]], %[[N]], 0, 0, 0] [1, 1, 16, 32, 2] [1, 1, 1, 1, 1]
 // CHECK:     %[[DEST_TILE:.+]] = tensor.extract_slice %{{.+}}[{{.+}}, {{.+}}] [32, 32] [1, 1]
 // CHECK:     %[[TILED:.+]] = iree_hexagon.hmx.tensor_unpack
@@ -27,7 +27,7 @@ func.func @tile_unpack_grid(
   %result = iree_hexagon.hmx.tensor_unpack
       ins(%source : tensor<2x3x16x32x2xf16>)
       outs(%dest : tensor<64x96xf32>)
-      <dim = 0> {lowering_config = #tile_config}
+      <mode = accumulate> {lowering_config = #tile_config}
       -> tensor<64x96xf32>
   return %result : tensor<64x96xf32>
 }
@@ -57,7 +57,7 @@ func.func @tile_ragged_unpack_grid(
   %result = iree_hexagon.hmx.tensor_unpack
       ins(%source : tensor<2x2x16x32x2xf16>)
       outs(%dest : tensor<35x37xf32>)
-      <dim = 0> {lowering_config = #tile_config}
+      <mode = accumulate> {lowering_config = #tile_config}
       -> tensor<35x37xf32>
   return %result : tensor<35x37xf32>
 }
@@ -114,7 +114,80 @@ func.func @tile_dynamic_unpack_dest(
   %result = iree_hexagon.hmx.tensor_unpack
       ins(%source : tensor<2x2x16x32x2xf16>)
       outs(%dest : tensor<35x?xf32>)
-      <dim = 0> {lowering_config = #tile_config}
+      <mode = accumulate> {lowering_config = #tile_config}
       -> tensor<35x?xf32>
   return %result : tensor<35x?xf32>
+}
+
+// -----
+
+#tile_config = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1]>
+
+// A pack tiles over its grid: each tile packs the 32x32 block of the source it
+// covers, clipped at the ragged edge (rows 35, columns 37).
+// CHECK-LABEL: func.func @tile_ragged_pack_grid(
+// CHECK:       scf.for %[[R:[a-z0-9_]+]] =
+// CHECK:         scf.for %[[C:[a-z0-9_]+]] =
+// CHECK-DAG:       %[[R_SIZE:.+]] = affine.min #{{.+}}(%[[R]])
+// CHECK-DAG:       %[[C_SIZE:.+]] = affine.min #{{.+}}(%[[C]])
+// CHECK:           %[[SOURCE_TILE:.+]] = tensor.extract_slice %{{.+}}[{{.+}}, {{.+}}] [%[[R_SIZE]], %[[C_SIZE]]] [1, 1] : tensor<35x37xf16> to tensor<?x?xf16>
+// CHECK:           %[[DEST_TILE:.+]] = tensor.extract_slice %{{.+}}[%[[R]], %[[C]], 0, 0, 0] [1, 1, 16, 32, 2]
+// CHECK:           iree_hexagon.hmx.tensor_pack ins(%[[SOURCE_TILE]] : tensor<?x?xf16>) outs(%[[DEST_TILE]] : tensor<1x1x16x32x2xf16>) <dim = 0>
+func.func @tile_ragged_pack_grid(
+    %source: tensor<35x37xf16>,
+    %dest: tensor<2x2x16x32x2xf16>) -> tensor<2x2x16x32x2xf16> {
+  %result = iree_hexagon.hmx.tensor_pack
+      ins(%source : tensor<35x37xf16>)
+      outs(%dest : tensor<2x2x16x32x2xf16>)
+      <dim = 0> {lowering_config = #tile_config}
+      -> tensor<2x2x16x32x2xf16>
+  return %result : tensor<2x2x16x32x2xf16>
+}
+
+// -----
+
+#tile_config = #iree_hexagon.lowering_config<vector_common_parallel = [2, 1]>
+
+// The matmul's domain is [M_tiles, N_tiles]; K is not a loop of the op. A
+// tile of 2 M tiles x 1 N tile reads all 4 K tiles of A and of B.
+// CHECK-LABEL: func.func @tile_matmul_block(
+// CHECK:       scf.for
+// CHECK:         scf.for
+// CHECK:           %[[LHS_TILE:.+]] = tensor.extract_slice %{{.+}}[{{.+}}, 0, 0, 0, 0] [2, 4, 16, 32, 2] [1, 1, 1, 1, 1]
+// CHECK:           %[[RHS_TILE:.+]] = tensor.extract_slice %{{.+}}[0, {{.+}}, 0, 0, 0] [4, 1, 16, 32, 2] [1, 1, 1, 1, 1]
+// CHECK:           %[[ACC_TILE:.+]] = tensor.extract_slice %{{.+}}[{{.+}}, {{.+}}, 0, 0, 0] [2, 1, 16, 32, 2] [1, 1, 1, 1, 1]
+// CHECK:           iree_hexagon.hmx.tensor_matmul ins(%[[LHS_TILE]], %[[RHS_TILE]] : tensor<2x4x16x32x2xf16>, tensor<4x1x16x32x2xf16>) outs(%[[ACC_TILE]] : tensor<2x1x16x32x2xf16>)
+func.func @tile_matmul_block(
+    %lhs: tensor<4x4x16x32x2xf16>,
+    %rhs: tensor<4x3x16x32x2xf16>,
+    %acc: tensor<4x3x16x32x2xf16>) -> tensor<4x3x16x32x2xf16> {
+  %result = iree_hexagon.hmx.tensor_matmul
+      ins(%lhs, %rhs : tensor<4x4x16x32x2xf16>, tensor<4x3x16x32x2xf16>)
+      outs(%acc : tensor<4x3x16x32x2xf16>)
+      {lowering_config = #tile_config}
+      -> tensor<4x3x16x32x2xf16>
+  return %result : tensor<4x3x16x32x2xf16>
+}
+
+// -----
+
+#tile_config = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1, 1]>
+
+// A batched unpack tiles over (batch, M tiles, N tiles) and keeps its mode.
+// CHECK-LABEL: func.func @tile_batched_unpack(
+// CHECK:       scf.for %[[B:[a-z0-9_]+]] =
+// CHECK:         scf.for
+// CHECK:           scf.for
+// CHECK:             %[[SOURCE_TILE:.+]] = tensor.extract_slice %{{.+}}[%[[B]], {{.+}}, {{.+}}, 0, 0, 0] [1, 1, 1, 16, 32, 2]
+// CHECK:             %[[DEST_TILE:.+]] = tensor.extract_slice %{{.+}}[%[[B]], {{.+}}, {{.+}}] [1, 32, 32] [1, 1, 1]
+// CHECK:             iree_hexagon.hmx.tensor_unpack ins(%[[SOURCE_TILE]] : tensor<1x1x1x16x32x2xf16>) outs(%[[DEST_TILE]] : tensor<1x32x32xf16>) <mode = narrow>
+func.func @tile_batched_unpack(
+    %source: tensor<3x2x2x16x32x2xf16>,
+    %dest: tensor<3x64x64xf16>) -> tensor<3x64x64xf16> {
+  %result = iree_hexagon.hmx.tensor_unpack
+      ins(%source : tensor<3x2x2x16x32x2xf16>)
+      outs(%dest : tensor<3x64x64xf16>)
+      <mode = narrow> {lowering_config = #tile_config}
+      -> tensor<3x64x64xf16>
+  return %result : tensor<3x64x64xf16>
 }

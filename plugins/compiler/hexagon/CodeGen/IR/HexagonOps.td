@@ -9,6 +9,7 @@
 
 include "hexagon/CodeGen/IR/HexagonAttrs.td"
 include "hexagon/CodeGen/IR/HexagonDialect.td"
+include "hexagon/CodeGen/IR/HexagonEnums.td"
 include "hexagon/CodeGen/IR/HexagonTypes.td"
 include "mlir/IR/OpBase.td"
 include "mlir/Interfaces/DestinationStyleOpInterface.td"
@@ -172,20 +173,31 @@ def IREEHexagon_VTCMEmptyOp :
 
 //===----------------------------------------------------------------------===//
 // HMX compute operations.
+//
+// Packed grids. HMX multiplies 32x32 tiles of f16. A logical matrix
+// [rows][cols], whose rows are the interleaved axis (M for A, K for B), is
+// packed into tiles of shape [16, 32, 2]:
+//   tile (r, c)[p, q, s] = matrix[32 * r + 2 * p + s, 32 * c + q],
+// zero outside the matrix. A grid holds the tiles in [row_tiles, col_tiles, 16, 32, 2] order. Every operand may have one leading
+// batch dimension; the batch dimensions of an op's operands agree.
+//
+// Operands of these ops live in VTCM. The tensor forms leave that to the code
+// that creates them (operands are slices of staged values); the buffer forms
+// check memory space 1.
 //===----------------------------------------------------------------------===//
+
+def IREEHexagon_HmxReadoutModeProp : EnumProp<IREEHexagon_HmxReadoutMode>;
 
 def IREEHexagon_HmxMatmulOp :
     IREEHexagon_Op<"hmx.matmul",
                    [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
-  let summary = [{
-    Buffer-level HMX matmul over operands already in the HMX tile layout.
-  }];
+  let summary = "Buffer form of hmx.tensor_matmul";
   let description = [{
-    Side-effecting buffer form of the HMX tensor-unit multiply. Tensor-level
-    tiling uses `hmx.tensor_matmul`; bufferization converts it to this op, which
-    writes the accumulator read-out into `acc`. `HexagonExpandHmxMatmulPass`
-    expands this op into the real HMX op sequence (`hmx.acc.zero`, K-loop of
-    `hmx.mma`, and `hmx.acc.read`).
+    Same semantics as `hmx.tensor_matmul`, on buffers: writes the f16
+    read-out grid into `acc`, which it does not read.
+    `HexagonExpandHmxMatmulPass` expands it into the HMX primitives
+    (`hmx.acc.zero`, a K loop of `hmx.mma`, `hmx.acc.read`); it must cover one
+    output tile by then. `acc` may also be the rank-3 read-out tile itself.
   }];
 
   let arguments = (ins
@@ -198,7 +210,7 @@ def IREEHexagon_HmxMatmulOp :
 
   let assemblyFormat = [{
     `ins` `(` $lhs `,` $rhs `:` type($lhs) `,` type($rhs) `)`
-    `outs` `(` $acc `:` type($acc) `)` attr-dict
+    `outs` `(` $acc `:` type($acc) `)` prop-dict attr-dict
   }];
 
   let hasVerifier = 1;
@@ -207,11 +219,12 @@ def IREEHexagon_HmxMatmulOp :
 def IREEHexagon_HmxPackOp :
     IREEHexagon_Op<"hmx.pack",
                    [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
-  let summary = "Buffer-level in-tile row-pair interleave into the HMX layout";
+  let summary = "Buffer form of hmx.tensor_pack";
   let description = [{
-    Side-effecting buffer form of the HMX input layout transform. Tensor-level
-    tiling uses `hmx.tensor_pack`; bufferization converts it to this op, which
-    writes into `dest`.
+    Same semantics as `hmx.tensor_pack`, on buffers: writes the packed grid
+    into `dest`, which it does not read. Lowered to a call of the HMX pack
+    kernel, whose argument contract (`checkHmxPackKernelCall`) the verifier
+    checks whenever the call is static.
   }];
 
   let arguments = (ins
@@ -233,17 +246,18 @@ def IREEHexagon_HmxPackOp :
 def IREEHexagon_HmxUnpackOp :
     IREEHexagon_Op<"hmx.unpack",
                    [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
-  let summary = "Buffer-level unpack HMX accumulator read-out into destination";
+  let summary = "Buffer form of hmx.tensor_unpack";
   let description = [{
-    Side-effecting buffer form of the HMX accumulator read-out layout transform.
-    Tensor-level tiling uses `hmx.tensor_unpack`; bufferization converts it to
-    this op, which adds the unpacked product into `dest`.
+    Same semantics as `hmx.tensor_unpack`, on buffers. Reads `dest` only in
+    `accumulate` mode. Lowered to a call of an HMX unpack kernel, whose
+    argument contract (`checkHmxUnpackKernelCall`) the verifier checks
+    whenever the call is static.
   }];
 
   let arguments = (ins
     AnyMemRef:$source,
     AnyMemRef:$dest,
-    I64Attr:$dim
+    IREEHexagon_HmxReadoutModeProp:$mode
   );
 
   let results = (outs);
@@ -269,19 +283,24 @@ def IREEHexagon_TensorHmxMatmulOp :
                         "getIterationDomainTileFromResultTile",
                         "generateResultTileValue"]>,
                     Pure]> {
-  let summary = [{
-    Tensor-level HMX matmul placeholder over packed operands.
-  }];
+  let summary = "HMX matmul of packed grids: one f16 read-out per output tile";
   let description = [{
-    Pure tensor form used for tiling/fusion before bufferization. It consumes
-    `lhs`/`rhs` operands in HMX tile-major layout and reduces over the whole K
-    tile grid into the accumulator-read tensor `acc`. The `acc` DPS operand
-    supplies the result shape and destination storage, but its contents are not
-    read: HMX accumulation starts from cleared hardware register state and fully
-    overwrites the accumulator-read tensor. A logical matmul initializer,
-    including bias or other non-zero contents, must instead be passed as the
-    destination of `hmx.tensor_unpack`, which adds the unpacked product to that
-    initializer.
+    `lhs` is A packed `row_major` ([B?, M_tiles, K_tiles, 16, 32, 2], rows =
+    M); `rhs` is B packed as [B?, K_tiles, N_tiles, ...] (rows = K); the result is the read-out grid
+    [B?, M_tiles, N_tiles, 16, 32, 2], which holds C = A x B in the packed
+    layout (rows = M).
+
+    For every output tile, HMX accumulates the products over **all** K tiles
+    in its accumulator, at f32 precision or more, then reads the accumulator
+    out once, rounded to f16. The op therefore cannot be split along K: its
+    iteration domain is [B?, M_tiles, N_tiles], all parallel, and K stays
+    inside each iteration. Splitting K (VTCM tiling does it on `linalg`, before
+    conversion) means one op, and one rounding, per K chunk.
+
+    The init `acc` is not read: it only provides the result's shape and
+    storage. An initial value of the matmul (a bias, or anything that is not
+    an empty buffer) is the destination of the `hmx.tensor_unpack` that reads
+    this result.
   }];
 
   let arguments = (ins
@@ -296,7 +315,7 @@ def IREEHexagon_TensorHmxMatmulOp :
 
   let assemblyFormat = [{
     `ins` `(` $lhs `,` $rhs `:` type($lhs) `,` type($rhs) `)`
-    `outs` `(` $acc `:` type($acc) `)` attr-dict `->` type($result)
+    `outs` `(` $acc `:` type($acc) `)` prop-dict attr-dict `->` type($result)
   }];
 
   let extraClassDeclaration = [{
@@ -309,12 +328,27 @@ def IREEHexagon_TensorHmxMatmulOp :
 def IREEHexagon_TensorHmxPackOp :
     IREEHexagon_Op<"hmx.tensor_pack",
                    [AllTypesMatch<["dest", "result"]>,
-                    DestinationStyleOpInterface, Pure]> {
-  let summary = "Tensor-level in-tile row-pair interleave into HMX layout";
+                    DestinationStyleOpInterface,
+                    DeclareOpInterfaceMethods<TilingInterface,
+                       ["getIterationDomain",
+                        "getLoopIteratorTypes",
+                        "getResultTilePosition",
+                        "getTiledImplementation",
+                        "getIterationDomainTileFromResultTile",
+                        "generateResultTileValue"]>,
+                    Pure]> {
+  let summary = "Packs an f16 matrix into an HMX tile grid";
   let description = [{
-    Pure tensor form of the HMX input layout transform. It interleaves `source`
-    along dimension `dim` by a factor of 2 into `dest`; bufferization converts
-    it to side-effecting `hmx.pack`.
+    Packs the logical matrix of `source` into the row-major grid `dest` (see the section comment). `source` is [B?, rows, cols]
+    when `dim` is 0 and [B?, cols, rows] (transposed) when `dim` is 1: `dim`
+    names the matrix dimension of the source that holds the interleaved rows.
+    Grid tiles beyond the matrix, and the parts of boundary tiles beyond it,
+    are zero, so the grid may be larger than ceil(extent / 32) tiles. The
+    destination is not read.
+
+    The iteration domain is the outer grid, in tiles: [B?, grid dim 0,
+    grid dim 1], all parallel. A tile of it reads the matching rows and
+    columns of the source, clipped to the source.
   }];
 
   let arguments = (ins
@@ -351,21 +385,33 @@ def IREEHexagon_TensorHmxUnpackOp :
                         "getIterationDomainTileFromOperandTiles",
                         "generateResultTileValue"]>,
                     Pure]> {
-  let summary = "Tensor-level unpack HMX accumulator read-out";
+  let summary = "Writes an HMX read-out grid into a row-major destination";
   let description = [{
-    Pure tensor form of the HMX accumulator read-out layout transform.
-    De-interleaves `source` along dimension `dim`
-    (splitting the trailing size-2 tile back out), the mirror of the input
-    interleave applied to the accumulator read-out. In the HMX matmul lowering,
-    the hardware accumulator is computed from zero; this tensor op models adding
-    the unpacked product into `dest`, preserving the original linalg.matmul
-    init value.
+    `source` is an f16 read-out grid [B?, M_tiles, N_tiles, 16, 32, 2]
+    (`row_major`, rows = M), as `hmx.tensor_matmul` produces; `dest` is the
+    row-major [B?, M, N] matrix it writes, of which only the elements inside
+    the matrix are written, so the grid may be larger than the matrix.
+    `mode` decides how:
+    - `accumulate`: dest + read-out, the read-out widened to an f32
+      destination or added in f16 to an f16 one. The destination is read:
+      this is how a matmul's initial value (zero, a bias) enters the result.
+    - `overwrite`: the read-out widened to the f32 destination, which is not
+      read. Equal to `accumulate` on a +0.0-filled destination, except that a
+      -0.0 read-out stays -0.0 (+0.0 + -0.0 is +0.0).
+    - `narrow`: the read-out stored as is into the f16 destination, which is
+      not read. Equal to rounding `accumulate`'s f32 result on a +0.0-filled
+      destination to f16 (default rounding), with the same exception for
+      -0.0: that result is the widened f16 read-out, which rounds back to
+      itself.
+
+    A rank-3 source ([16, 32, 2]) is one tile. The iteration domain is the
+    outer grid, in tiles: [B?, M_tiles, N_tiles], all parallel.
   }];
 
   let arguments = (ins
     AnyRankedTensor:$source,
     AnyRankedTensor:$dest,
-    I64Attr:$dim
+    IREEHexagon_HmxReadoutModeProp:$mode
   );
 
   let results = (outs AnyRankedTensor:$result);

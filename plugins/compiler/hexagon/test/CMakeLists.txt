@@ -29,6 +29,7 @@ iree_lit_test_suite(
     "codegen/ir/hmx_fusion_interface.mlir"
     "codegen/ir/hmx_ops.mlir"
     "codegen/ir/hmx_ops_invalid.mlir"
+    "codegen/ir/hmx_tile_and_fuse.mlir"
     "codegen/ir/hmx_tiling_interface.mlir"
     "codegen/ir/lowering_config.mlir"
     "codegen/ir/profiler_marker_ops.mlir"

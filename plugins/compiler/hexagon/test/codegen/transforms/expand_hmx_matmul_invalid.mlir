@@ -9,7 +9,7 @@ func.func @reject_untiled_output_grid(
     %lhs: memref<2x16x16x32x2xf16, 1>,
     %rhs: memref<16x3x16x32x2xf16, 1>,
     %acc: memref<2x3x16x32x2xf16, 1>) {
-  // expected-error @+1 {{hmx.matmul expansion expects singleton M and N tile grids}}
+  // expected-error @+1 {{hmx.matmul expansion expects singleton batch, M and N tile grids}}
   iree_hexagon.hmx.matmul
       ins(%lhs, %rhs : memref<2x16x16x32x2xf16, 1>,
                        memref<16x3x16x32x2xf16, 1>)

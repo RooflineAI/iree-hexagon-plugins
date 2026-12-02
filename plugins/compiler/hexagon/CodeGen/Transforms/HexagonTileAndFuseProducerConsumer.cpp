@@ -9,6 +9,7 @@
 // preserved for fixed tile sizes.
 
 #include "hexagon/CodeGen/IR/HexagonAttrs.h"
+#include "hexagon/CodeGen/IR/HexagonOps.h"
 #include "hexagon/CodeGen/Passes.h"
 #include "iree/compiler/Codegen/Common/TileAndFuseUtils.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
@@ -220,6 +221,12 @@ static FailureOr<Operation *> tileRootAndFuseProducerConsumer(
           bool isDestinationOperand)
       -> std::optional<scf::SCFTileAndFuseOptions::ControlFnResult> {
     Operation *owner = originalProducer.getOwner();
+    // Pack placement is decided where the packs are created: a pack fused into
+    // the HMX output-tile loop would pack the same tiles of A (or B) again for
+    // every tile of N (or M). So HMX packs stay where they are.
+    if (isa<IREE::Hexagon::TensorHmxPackOp>(owner)) {
+      return std::nullopt;
+    }
     bool yieldProducerReplacement = yieldReplacementsFor.contains(owner);
     // Do not fuse destination operands if onlyFuseProducerInputOperands is
     // true.

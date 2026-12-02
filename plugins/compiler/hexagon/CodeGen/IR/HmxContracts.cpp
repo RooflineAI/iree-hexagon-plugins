@@ -7,6 +7,7 @@
 #include "hexagon/CodeGen/IR/HmxContracts.h"
 
 #include "hexagon/CodeGen/IR/HexagonTypes.h"
+#include "hexagon/dsp/ukernel/hmx/abi.h"
 
 #include "hexagon/Dialect/HexagonMem/IR/HexagonMemDialect.h"
 
@@ -20,24 +21,6 @@
 
 namespace mlir::iree_compiler::IREE::Hexagon {
 namespace {
-
-LogicalResult verifyStaticGridCovers(Operation *op, ShapedType gridType,
-                                     ShapedType matrixType, bool transpose,
-                                     StringRef role) {
-  int64_t rows = matrixType.getDimSize(transpose ? 1 : 0);
-  int64_t columns = matrixType.getDimSize(transpose ? 0 : 1);
-  if (!ShapedType::isDynamic(rows) &&
-      gridType.getDimSize(0) < getHmxTileCount(rows)) {
-    return op->emitOpError()
-           << role << " does not cover ceil(rows/32) logical tiles";
-  }
-  if (!ShapedType::isDynamic(columns) &&
-      gridType.getDimSize(1) < getHmxTileCount(columns)) {
-    return op->emitOpError()
-           << role << " does not cover ceil(columns/32) logical tiles";
-  }
-  return success();
-}
 
 // Fails closed for operations without an integer-divisibility model, including
 // index casts. Add an upstream model if such offsets become part of the HMX
@@ -171,47 +154,136 @@ LogicalResult verifyHmxSingleF16Tile(Operation *op, ShapedType type,
   return success();
 }
 
+int64_t getHmxBatchRank(ShapedType type, int64_t unbatchedRank) {
+  int64_t batchRank = type.getRank() - unbatchedRank;
+  return batchRank == 0 || batchRank == 1 ? batchRank : -1;
+}
+
+namespace {
+
+// Verifies an f16 grid [B?, g0, g1, 16, 32, 2] with `batchRank` leading batch
+// dims and positive static outer grid dims.
+LogicalResult verifyHmxF16Grid(Operation *op, ShapedType type, StringRef role,
+                               int64_t batchRank) {
+  if (type.getRank() != kHmxTileGridRank + batchRank ||
+      !type.getElementType().isF16()) {
+    return op->emitOpError()
+           << role << " must be a rank-" << kHmxTileGridRank + batchRank
+           << " f16 HMX tile grid";
+  }
+  if (!hasStaticHmxTileSuffix(type)) {
+    return op->emitOpError()
+           << role << " must have the static physical suffix [16, 32, 2]";
+  }
+  for (int64_t dim : {batchRank, batchRank + 1}) {
+    int64_t size = type.getDimSize(dim);
+    if (ShapedType::isDynamic(size) || size <= 0) {
+      return op->emitOpError()
+             << role << " must have positive static tile-grid dimensions";
+    }
+  }
+  return success();
+}
+
+// Verifies that two batch dims agree when both are static.
+LogicalResult verifyBatchMatches(Operation *op, ShapedType a, StringRef aRole,
+                                 ShapedType b, StringRef bRole,
+                                 int64_t batchRank) {
+  if (batchRank == 0) {
+    return success();
+  }
+  int64_t aBatch = a.getDimSize(0), bBatch = b.getDimSize(0);
+  if (!ShapedType::isDynamic(aBatch) && !ShapedType::isDynamic(bBatch) &&
+      aBatch != bBatch) {
+    return op->emitOpError()
+           << aRole << " and " << bRole << " batch dimensions must match";
+  }
+  return success();
+}
+
+// Verifies that `tiles` tiles cover a static `extent`.
+LogicalResult verifyTilesCover(Operation *op, int64_t tiles, int64_t extent,
+                               StringRef what) {
+  if (!ShapedType::isDynamic(extent) && tiles < getHmxTileCount(extent)) {
+    return op->emitOpError() << what << " (" << tiles << ") do not cover ceil("
+                             << extent << "/32) = " << getHmxTileCount(extent);
+  }
+  return success();
+}
+
+} // namespace
+
 LogicalResult verifyHmxPackContract(Operation *op, ShapedType sourceType,
                                     ShapedType destType, int64_t dim) {
-  if (sourceType.getRank() != 2 || !sourceType.getElementType().isF16()) {
-    return op->emitOpError("source must be a rank-2 f16 shaped value");
+  int64_t batchRank = getHmxBatchRank(sourceType, 2);
+  if (batchRank < 0 || !sourceType.getElementType().isF16()) {
+    return op->emitOpError(
+        "source must be a rank-2 f16 matrix or a rank-3 batch of them");
   }
-  if (failed(verifyHmxF16Tile(op, destType, "destination",
-                              /*requireGrid=*/true))) {
+  if (failed(verifyHmxF16Grid(op, destType, "destination", batchRank)) ||
+      failed(verifyBatchMatches(op, sourceType, "source", destType,
+                                "destination", batchRank))) {
     return failure();
   }
   if (dim != 0 && dim != 1) {
     return op->emitOpError("dim must be 0 or 1");
   }
-  return verifyStaticGridCovers(op, destType, sourceType, dim == 1,
-                                "destination grid");
+  int64_t rows = sourceType.getDimSize(batchRank + dim);
+  int64_t cols = sourceType.getDimSize(batchRank + 1 - dim);
+
+  int64_t rowTiles = destType.getDimSize(batchRank);
+  int64_t colTiles = destType.getDimSize(batchRank + 1);
+  if (failed(verifyTilesCover(op, rowTiles, rows,
+                              "destination grid's row tiles")) ||
+      failed(verifyTilesCover(op, colTiles, cols,
+                              "destination grid's column tiles"))) {
+    return failure();
+  }
+  return success();
 }
 
 LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
                                       ShapedType rhsType, ShapedType accType,
                                       bool allowSingleTileAccumulator) {
-  if (failed(verifyHmxF16Tile(op, lhsType, "lhs", /*requireGrid=*/true)) ||
-      failed(verifyHmxF16Tile(op, rhsType, "rhs", /*requireGrid=*/true))) {
+  int64_t batchRank = getHmxBatchRank(lhsType, kHmxTileGridRank);
+  if (batchRank < 0) {
+    return op->emitOpError("lhs must be a rank-5 f16 HMX tile grid or a "
+                           "rank-6 batch of them");
+  }
+  if (failed(verifyHmxF16Grid(op, lhsType, "lhs", batchRank)) ||
+      failed(verifyHmxF16Grid(op, rhsType, "rhs", batchRank)) ||
+      failed(
+          verifyBatchMatches(op, lhsType, "lhs", rhsType, "rhs", batchRank))) {
     return failure();
   }
-  bool singleTileAcc =
-      allowSingleTileAccumulator && accType.getRank() == kHmxTileRank;
-  if (failed(verifyHmxF16Tile(op, accType, "accumulator",
-                              /*requireGrid=*/!singleTileAcc))) {
-    return failure();
-  }
-  if (lhsType.getDimSize(1) != rhsType.getDimSize(0)) {
+
+  int64_t mTiles = lhsType.getDimSize(batchRank);
+  int64_t kTiles = lhsType.getDimSize(batchRank + 1);
+  int64_t rhsKTiles = rhsType.getDimSize(batchRank);
+  int64_t nTiles = rhsType.getDimSize(batchRank + 1);
+  if (kTiles != rhsKTiles) {
     return op->emitOpError("lhs and rhs K tile counts must match");
   }
+  bool singleTileAcc = allowSingleTileAccumulator && batchRank == 0 &&
+                       accType.getRank() == kHmxTileRank;
   if (singleTileAcc) {
-    if (lhsType.getDimSize(0) != 1 || rhsType.getDimSize(1) != 1) {
+    if (failed(verifyHmxF16Tile(op, accType, "accumulator",
+                                /*requireGrid=*/false))) {
+      return failure();
+    }
+    if (mTiles != 1 || nTiles != 1) {
       return op->emitOpError(
           "a rank-3 accumulator requires singleton lhs M and rhs N grids");
     }
     return success();
   }
-  if (lhsType.getDimSize(0) != accType.getDimSize(0) ||
-      rhsType.getDimSize(1) != accType.getDimSize(1)) {
+  if (failed(verifyHmxF16Grid(op, accType, "accumulator", batchRank)) ||
+      failed(verifyBatchMatches(op, lhsType, "lhs", accType, "accumulator",
+                                batchRank))) {
+    return failure();
+  }
+  if (accType.getDimSize(batchRank) != mTiles ||
+      accType.getDimSize(batchRank + 1) != nTiles) {
     return op->emitOpError(
         "accumulator grid must match lhs M and rhs N tile counts");
   }
@@ -219,33 +291,164 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
 }
 
 LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
-                                      ShapedType destType, int64_t dim) {
-  // `verifyHmxF16Tile` checks the rank against the form selected here, so a
-  // source that is neither a rank-3 tile nor a rank-5 grid is reported as a
-  // rank-3 tile mismatch rather than through a separate pre-check.
-  bool sourceIsGrid = isHmxTileGrid(sourceType);
-  if (failed(verifyHmxF16Tile(op, sourceType, "source", sourceIsGrid))) {
+                                      ShapedType destType,
+                                      HmxReadoutMode mode) {
+  bool singleTile = sourceType.getRank() == kHmxTileRank;
+  int64_t batchRank =
+      singleTile ? 0 : getHmxBatchRank(sourceType, kHmxTileGridRank);
+  if (batchRank < 0) {
+    return op->emitOpError("source must be a rank-3 HMX tile, a rank-5 tile "
+                           "grid or a rank-6 batch of grids");
+  }
+  if (singleTile
+          ? failed(verifyHmxF16Tile(op, sourceType, "source",
+                                    /*requireGrid=*/false))
+          : failed(verifyHmxF16Grid(op, sourceType, "source", batchRank))) {
     return failure();
   }
-  if (destType.getRank() != 2 || (!destType.getElementType().isF16() &&
-                                  !destType.getElementType().isF32())) {
-    return op->emitOpError("destination must be a rank-2 f16 or f32 value");
+  Type element = destType.getElementType();
+  if (destType.getRank() != 2 + batchRank ||
+      (!element.isF16() && !element.isF32())) {
+    return op->emitOpError() << "destination must be a rank-" << 2 + batchRank
+                             << " f16 or f32 value";
   }
-  if (dim != 0) {
-    return op->emitOpError("dim must be 0");
+  if (failed(verifyBatchMatches(op, sourceType, "source", destType,
+                                "destination", batchRank))) {
+    return failure();
   }
-  if (sourceIsGrid) {
-    return verifyStaticGridCovers(op, sourceType, destType,
-                                  /*transpose=*/false, "source grid");
-  }
-  for (unsigned destDim : {0u, 1u}) {
-    int64_t size = destType.getDimSize(destDim);
-    if (!ShapedType::isDynamic(size) && size > kHmxLogicalTileSize) {
-      return op->emitOpError(
-          "a rank-3 source can unpack at most one logical 32x32 tile");
+  switch (mode) {
+  case HmxReadoutMode::Accumulate:
+    break;
+  case HmxReadoutMode::Overwrite:
+    if (!element.isF32()) {
+      return op->emitOpError("overwrite mode requires an f32 destination; an "
+                             "f16 destination takes narrow mode");
     }
+    break;
+  case HmxReadoutMode::Narrow:
+    if (!element.isF16()) {
+      return op->emitOpError("narrow mode requires an f16 destination");
+    }
+    break;
+  }
+  int64_t rows = destType.getDimSize(batchRank);
+  int64_t cols = destType.getDimSize(batchRank + 1);
+  if (singleTile) {
+    for (int64_t size : {rows, cols}) {
+      if (!ShapedType::isDynamic(size) && size > kHmxLogicalTileSize) {
+        return op->emitOpError(
+            "a rank-3 source can unpack at most one logical 32x32 tile");
+      }
+    }
+    return success();
+  }
+  if (failed(verifyTilesCover(op, sourceType.getDimSize(batchRank), rows,
+                              "source grid's row tiles")) ||
+      failed(verifyTilesCover(op, sourceType.getDimSize(batchRank + 1), cols,
+                              "source grid's column tiles"))) {
+    return failure();
   }
   return success();
+}
+
+LogicalResult verifyHmxBufferInVTCM(Operation *op, Value buffer,
+                                    StringRef role) {
+  auto type = cast<MemRefType>(buffer.getType());
+  auto space = dyn_cast_if_present<IntegerAttr>(type.getMemorySpace());
+  if (!space || space.getInt() != 1) {
+    return op->emitOpError() << role << " must be in VTCM (memory space 1)";
+  }
+  return success();
+}
+
+namespace {
+
+// A static size or stride, or kUnknownHmxKernelArgument.
+int64_t known(int64_t value) {
+  return ShapedType::isDynamic(value) ? kUnknownHmxKernelArgument : value;
+}
+
+// Strides of `type`, all unknown when it has no strided layout.
+SmallVector<int64_t> getKnownStrides(MemRefType type) {
+  SmallVector<int64_t> strides;
+  int64_t offset;
+  if (failed(type.getStridesAndOffset(strides, offset))) {
+    return SmallVector<int64_t>(type.getRank(), kUnknownHmxKernelArgument);
+  }
+  for (int64_t &stride : strides) {
+    stride = known(stride);
+  }
+  return strides;
+}
+
+} // namespace
+
+HmxPackKernelCall getHmxPackKernelCall(MemRefType sourceType,
+                                       MemRefType destType, int64_t dim,
+                                       std::optional<int64_t> rows,
+                                       std::optional<int64_t> cols) {
+  int64_t batchRank = sourceType.getRank() - 2;
+  SmallVector<int64_t> sourceStrides = getKnownStrides(sourceType);
+  SmallVector<int64_t> destStrides = getKnownStrides(destType);
+
+  HmxPackKernelCall call;
+  call.batchCount = batchRank ? known(sourceType.getDimSize(0)) : 1;
+  call.sourceBatchStride = batchRank ? sourceStrides[0] : 0;
+  call.destBatchStride = batchRank ? destStrides[0] : 0;
+  // The kernel walks the stored rows of the source, whichever axis they are.
+  call.sourceStride = sourceStrides[batchRank];
+  call.sourceElementStride = sourceStrides[batchRank + 1];
+  call.actualRows =
+      rows.value_or(known(sourceType.getDimSize(batchRank + dim)));
+  call.actualCols =
+      cols.value_or(known(sourceType.getDimSize(batchRank + 1 - dim)));
+  call.rowTiles = destType.getDimSize(batchRank);
+  call.colTiles = destType.getDimSize(batchRank + 1);
+  call.flags = (dim == 1 ? IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED : 0u);
+  return call;
+}
+
+HmxUnpackKernelCall getHmxUnpackKernelCall(MemRefType sourceType,
+                                           MemRefType destType,
+                                           HmxReadoutMode mode,
+                                           std::optional<int64_t> rows,
+                                           std::optional<int64_t> cols) {
+  bool singleTile = sourceType.getRank() == kHmxTileRank;
+  int64_t batchRank = destType.getRank() - 2;
+  SmallVector<int64_t> sourceStrides = getKnownStrides(sourceType);
+  SmallVector<int64_t> destStrides = getKnownStrides(destType);
+  HmxUnpackKernelCall call;
+  call.batchCount = batchRank ? known(destType.getDimSize(0)) : 1;
+  call.sourceBatchStride = batchRank ? sourceStrides[0] : 0;
+  call.destBatchStride = batchRank ? destStrides[0] : 0;
+  call.destStride = destStrides[batchRank];
+  call.destElementStride = destStrides[batchRank + 1];
+  call.actualRows = rows.value_or(known(destType.getDimSize(batchRank)));
+  call.actualCols = cols.value_or(known(destType.getDimSize(batchRank + 1)));
+  call.rowTiles = singleTile ? 1 : sourceType.getDimSize(batchRank);
+  call.colTiles = singleTile ? 1 : sourceType.getDimSize(batchRank + 1);
+  call.mode = mode == HmxReadoutMode::Accumulate
+                  ? IREE_HEXAGON_HMX_UNPACK_ACCUMULATE
+                  : IREE_HEXAGON_HMX_UNPACK_OVERWRITE;
+  return call;
+}
+
+bool isKnownHmxKernelCall(const HmxPackKernelCall &call) {
+  return llvm::none_of(
+      std::initializer_list<int64_t>{
+          call.batchCount, call.destBatchStride, call.sourceBatchStride,
+          call.sourceStride, call.sourceElementStride, call.actualRows,
+          call.actualCols, call.rowTiles, call.colTiles, call.flags},
+      [](int64_t v) { return v == kUnknownHmxKernelArgument; });
+}
+
+bool isKnownHmxKernelCall(const HmxUnpackKernelCall &call) {
+  return llvm::none_of(
+      std::initializer_list<int64_t>{
+          call.batchCount, call.destBatchStride, call.sourceBatchStride,
+          call.destStride, call.destElementStride, call.actualRows,
+          call.actualCols, call.rowTiles, call.colTiles, call.mode},
+      [](int64_t v) { return v == kUnknownHmxKernelArgument; });
 }
 
 Value getHmxMemRefViewSource(Value value) {

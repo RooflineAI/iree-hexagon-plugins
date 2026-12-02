@@ -92,9 +92,6 @@ void addHexagonBufferizePasses(mlir::OpPassManager &funcPassManager,
         HexagonPipelineVTCMTransfersPassOptions{
             isHexagonDoubleBufferingOfOuterTileLoopsEnabled()}));
   }
-  // ConvertToHexagonmem drops the alignment of the VTCM allocations it
-  // converts; lower the ones with an explicit alignment first.
-  funcPassManager.addPass(createHexagonLowerAlignedVTCMAllocsPass());
   funcPassManager.addPass(::mlir::hexagon::createConvertToHexagonmemPass());
 }
 

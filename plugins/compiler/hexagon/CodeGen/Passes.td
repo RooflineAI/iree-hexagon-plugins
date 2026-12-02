@@ -153,20 +153,6 @@ def HexagonLowerVTCMStagingPass :
   }];
 }
 
-def HexagonLowerAlignedVTCMAllocsPass :
-    InterfacePass<"iree-hexagon-lower-aligned-vtcm-allocs",
-                  "mlir::FunctionOpInterface"> {
-  let summary = "Lowers aligned VTCM memref.alloc to hexagonmem.alloc";
-  let description = [{
-    A static `memref.alloc` in VTCM (memory space 1) with an explicit
-    alignment becomes a `hexagonmem.alloc` with that alignment.
-    `ConvertToHexagonmem` lowers VTCM allocations too, but drops their
-    alignment; running this first keeps the alignment that bufferization gave
-    the allocation (2048 bytes for the HMX tile buffers). Allocations without
-    an explicit alignment are left to `ConvertToHexagonmem`.
-  }];
-}
-
 def HexagonPeelPass :
     InterfacePass<"iree-hexagon-peel", "mlir::FunctionOpInterface"> {
   let summary = "Pass to perform peeling on non-distributed loops.";

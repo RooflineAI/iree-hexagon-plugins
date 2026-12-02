@@ -7,24 +7,24 @@
 // epilogue was vectorized over the whole VTCM tile (vector<2048xf32>), which
 // produced an 86 KB stack frame of register spills.
 
-// RUN: iree-opt \
+// RUN: iree-opt --mlir-print-assume-verified \
 // RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(builtin.module(func.func(iree-hexagon-lower-executable-target)))))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-vtcm-tiling \
 // RUN:   --mlir-print-ir-after=iree-codegen-generic-vectorization \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 
-// RUN: iree-opt \
+// RUN: iree-opt --mlir-print-assume-verified \
 // RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(builtin.module(func.func(iree-hexagon-lower-executable-target)))))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-lower-aligned-vtcm-allocs \
+// RUN:   --mlir-print-ir-before=iree-hexagon-expand-hmx-matmul \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=BUFFERS
 
 // The same dispatch's HMX buffers after bufferization. The packed operands are
 // allocated once per VTCM tile, 2048-aligned, outside the output-tile loop.
 // The matmul result is one 2 KB tile that the unpack reads out; there is no
 // full-size grid for it and no copy into or out of it.
-// BUFFERS-LABEL: IR Dump After HexagonLowerAlignedVTCMAllocsPass
+// BUFFERS-LABEL: IR Dump Before HexagonExpandHmxMatmulPass
 // BUFFERS:       %[[LHS:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<1x8x16x32x2xf16, 1>
 // BUFFERS:       iree_hexagon.hmx.pack {{.*}} outs(%[[LHS]] :
 // BUFFERS:       %[[RHS:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<8x64x16x32x2xf16, 1>

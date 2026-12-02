@@ -81,7 +81,6 @@ iree_lit_test_suite(
     "codegen/transforms/expand_hmx_matmul_invalid.mlir"
     "codegen/transforms/form_async_threads.mlir"
     "codegen/transforms/insert_profiler_markers.mlir"
-    "codegen/transforms/lower_aligned_vtcm_allocs.mlir"
     "codegen/transforms/lower_vtcm_staging.mlir"
     "codegen/transforms/peel.mlir"
     "codegen/transforms/peel_boundaries.mlir"

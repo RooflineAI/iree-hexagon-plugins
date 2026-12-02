@@ -11,10 +11,7 @@ inside `third-party/`.
   `third_party/tracy` checkout.
 - [LLVM](llvm-project/README.md): no active source patches after the upgrade.
 
-hexagon-mlir is not patched here. Its changes (LLVM compatibility, conversion
-APIs reused by the plugin, and runtime/compiler fixes) are carried as commits on
-a branch of the [iree-org/hexagon-mlir](https://github.com/iree-org/hexagon-mlir)
-fork; see [hexagon-mlir fork](#hexagon-mlir-fork) below.
+The pinned [hexagon-mlir fork](https://github.com/iree-org/hexagon-mlir) preserves VTCM allocation alignment.
 
 Patches directly in this folder are applied by Bazel module overrides in
 [`MODULE.bazel`](../MODULE.bazel), rather than the submodule patch helper.

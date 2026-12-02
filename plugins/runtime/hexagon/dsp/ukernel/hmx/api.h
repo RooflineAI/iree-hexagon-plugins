@@ -27,6 +27,7 @@ void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config);
 // Clears the hardware accumulator.
 void iree_hexagon_hmx_acc_clear_f16(void);
 
+// Aligned pack loads can fetch 64 extra bytes from the following row.
 // Packs a batch of f16 matrices, zero-filling padding. SOURCE_TRANSPOSED
 // selects a source stored as [cols][rows].
 void iree_hexagon_hmx_pack_f16_batch(

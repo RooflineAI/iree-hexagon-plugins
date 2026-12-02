@@ -187,6 +187,20 @@ static inline HVX_Vector iree_hexagon_hmx_load_aligned_row_pair_f16(
   return Q6_V_vmux_QVV(low_half, first, second);
 }
 
+// A half-vector load can compile to vmemu, which reads 128 bytes. It may
+// fetch 64 bytes from the next row. Use the bounded path for the final pair
+// of each tile so even a tile ending at the allocation boundary is safe.
+static inline HVX_Vector
+iree_hexagon_hmx_pack_row_pair(const _Float16 *first, const _Float16 *second,
+                               bool final_pair, HVX_VectorPred low_half) {
+  if (final_pair)
+    return iree_hexagon_hmx_load_aligned_row_pair_f16(first, second, low_half);
+  hmx_vector_halves_t rows;
+  rows.halves[0] = *(const hmx_half_vector_t *)first;
+  rows.halves[1] = *(const hmx_half_vector_t *)second;
+  return rows.vector;
+}
+
 //===----------------------------------------------------------------------===//
 // Pack.
 //===----------------------------------------------------------------------===//
@@ -228,9 +242,9 @@ iree_hexagon_hmx_pack_tile(HVX_Vector *packed, const _Float16 *source,
   HVX_VectorPred low_half = iree_hexagon_hmx_lanes_below(HMX_VECTOR_BYTES / 2u);
   for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
     const _Float16 *row0 = source + (size_t)(2u * row_pair) * source_stride;
-    packed[row_pair] =
-        Q6_Vh_vshuff_Vh(iree_hexagon_hmx_load_aligned_row_pair_f16(
-            row0, row0 + source_stride, low_half));
+    packed[row_pair] = Q6_Vh_vshuff_Vh(iree_hexagon_hmx_pack_row_pair(
+        row0, row0 + source_stride, row_pair + 1 == HMX_TILE_VECTORS,
+        low_half));
   }
 }
 
@@ -293,8 +307,8 @@ static void iree_hexagon_hmx_pack_transposed_tile(
         iree_hexagon_hmx_lanes_below(HMX_VECTOR_BYTES / 2u);
     for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p) {
       const _Float16 *o0 = source + (size_t)(2u * p) * source_stride;
-      v[p] = iree_hexagon_hmx_load_aligned_row_pair_f16(o0, o0 + source_stride,
-                                                        low_half);
+      v[p] = iree_hexagon_hmx_pack_row_pair(
+          o0, o0 + source_stride, p + 1 == HMX_TILE_VECTORS, low_half);
     }
   } else {
     iree_hexagon_hmx_load_transposed_general(v, source, source_stride,

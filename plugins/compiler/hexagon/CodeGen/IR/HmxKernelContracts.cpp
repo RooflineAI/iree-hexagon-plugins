@@ -1,0 +1,163 @@
+// Copyright 2026 RooflineAI GmbH
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "hexagon/CodeGen/IR/HmxKernelContracts.h"
+
+#include "hexagon/dsp/ukernel/hmx/abi.h"
+
+#include <limits>
+
+namespace mlir::iree_compiler::IREE::Hexagon {
+namespace {
+
+constexpr int64_t kTile = IREE_HEXAGON_HMX_TILE;
+constexpr int64_t kTileElements = IREE_HEXAGON_HMX_TILE_ELEMENTS;
+
+std::string unknown(const char *name) {
+  return std::string(name) + " must be known at compile time";
+}
+
+// The kernels take every argument as uint32_t.
+std::optional<std::string> checkUint32(const char *name, int64_t value) {
+  if (value == kUnknownHmxKernelArgument) {
+    return unknown(name);
+  }
+  if (value < 0 || value > std::numeric_limits<uint32_t>::max()) {
+    return std::string(name) + " (" + std::to_string(value) +
+           ") does not fit the kernel's uint32_t argument";
+  }
+  return std::nullopt;
+}
+
+// At least one batch and one tile per axis, and a grid that covers the
+// logical extents.
+std::optional<std::string> checkGrid(int64_t batchCount, int64_t actualRows,
+                                     int64_t actualCols, int64_t rowTiles,
+                                     int64_t colTiles) {
+  if (batchCount < 1) {
+    return "batch count must be at least 1";
+  }
+  if (rowTiles < 1 || colTiles < 1) {
+    return "tile grid must have at least one tile on each axis";
+  }
+  if (actualRows > rowTiles * kTile) {
+    return "row tiles (" + std::to_string(rowTiles) +
+           ") do not cover ceil(rows/32) for rows = " +
+           std::to_string(actualRows);
+  }
+  if (actualCols > colTiles * kTile) {
+    return "column tiles (" + std::to_string(colTiles) +
+           ") do not cover ceil(columns/32) for columns = " +
+           std::to_string(actualCols);
+  }
+  return std::nullopt;
+}
+
+// With several batches, packed grids must be whole tiles apart, which keeps
+// every grid as aligned as the first, and must not overlap.
+std::optional<std::string>
+checkPackedBatchStride(const char *name, int64_t batchCount, int64_t stride,
+                       int64_t rowTiles, int64_t colTiles) {
+  if (batchCount == 1) {
+    return std::nullopt;
+  }
+  if (stride % kTileElements != 0) {
+    return std::string(name) + " (" + std::to_string(stride) +
+           ") must be a multiple of one tile (1024 elements)";
+  }
+  if (stride < rowTiles * colTiles * kTileElements) {
+    return std::string(name) + " (" + std::to_string(stride) +
+           ") is smaller than one grid; packed batches would overlap";
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+std::optional<std::string>
+checkHmxPackKernelCall(const HmxPackKernelCall &call) {
+  for (auto [name, value] :
+       {std::pair{"batch count", call.batchCount},
+        std::pair{"destination batch stride", call.destBatchStride},
+        std::pair{"source batch stride", call.sourceBatchStride},
+        std::pair{"source stride", call.sourceStride},
+        std::pair{"rows", call.actualRows},
+        std::pair{"columns", call.actualCols},
+        std::pair{"row tiles", call.rowTiles},
+        std::pair{"column tiles", call.colTiles},
+        std::pair{"pack flags", call.flags}}) {
+    if (call.batchCount == 1 &&
+        std::string(name).find("batch stride") != std::string::npos) {
+      continue; // Not read with one batch.
+    }
+    if (std::optional<std::string> error = checkUint32(name, value)) {
+      return error;
+    }
+  }
+  if ((call.flags & ~int64_t{IREE_HEXAGON_HMX_PACK_VALID_FLAGS}) != 0) {
+    return "pack flags (" + std::to_string(call.flags) +
+           ") have bits other than SOURCE_TRANSPOSED";
+  }
+  if (std::optional<std::string> error =
+          checkGrid(call.batchCount, call.actualRows, call.actualCols,
+                    call.rowTiles, call.colTiles)) {
+    return error;
+  }
+  return checkPackedBatchStride("destination batch stride", call.batchCount,
+                                call.destBatchStride, call.rowTiles,
+                                call.colTiles);
+}
+
+std::optional<std::string>
+checkHmxUnpackKernelCall(const HmxUnpackKernelCall &call) {
+  for (auto [name, value] :
+       {std::pair{"batch count", call.batchCount},
+        std::pair{"destination batch stride", call.destBatchStride},
+        std::pair{"source batch stride", call.sourceBatchStride},
+        std::pair{"destination stride", call.destStride},
+        std::pair{"rows", call.actualRows},
+        std::pair{"columns", call.actualCols},
+        std::pair{"row tiles", call.rowTiles},
+        std::pair{"column tiles", call.colTiles},
+        std::pair{"unpack mode", call.mode}}) {
+    if (call.batchCount == 1 &&
+        std::string(name).find("batch stride") != std::string::npos) {
+      continue; // Not read with one batch.
+    }
+    if (std::optional<std::string> error = checkUint32(name, value)) {
+      return error;
+    }
+  }
+  if (call.mode != IREE_HEXAGON_HMX_UNPACK_ACCUMULATE &&
+      call.mode != IREE_HEXAGON_HMX_UNPACK_OVERWRITE) {
+    return "unpack mode (" + std::to_string(call.mode) +
+           ") is neither ACCUMULATE nor OVERWRITE";
+  }
+  if (std::optional<std::string> error =
+          checkGrid(call.batchCount, call.actualRows, call.actualCols,
+                    call.rowTiles, call.colTiles)) {
+    return error;
+  }
+  if (call.actualRows > 1 && call.destStride < call.actualCols) {
+    return "destination stride (" + std::to_string(call.destStride) +
+           ") is smaller than the columns (" + std::to_string(call.actualCols) +
+           "); destination rows would overlap";
+  }
+  if (call.batchCount > 1 && call.actualRows > 0 && call.actualCols > 0) {
+    int64_t span = (call.actualRows - 1) * call.destStride + call.actualCols;
+    if (call.destBatchStride < span) {
+      return "destination batch stride (" +
+             std::to_string(call.destBatchStride) +
+             ") is smaller than one destination matrix (" +
+             std::to_string(span) + " elements); batches would overlap";
+    }
+  }
+  return checkPackedBatchStride("source batch stride", call.batchCount,
+                                call.sourceBatchStride, call.rowTiles,
+                                call.colTiles);
+}
+
+} // namespace mlir::iree_compiler::IREE::Hexagon

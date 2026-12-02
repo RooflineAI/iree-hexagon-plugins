@@ -22,6 +22,8 @@ LogicalResult initHexagonLaunchConfig(FunctionOpInterface funcOp) {
   if (options.doubleBuffering)
     options.vtcmTileBudgetBytes /= 2;
   options.enableHmxMatmul = isHexagonHmxMatmulEnabled();
+  options.hmxVTCMTileBudgetBytes = getHexagonHmxVTCMTileBudgetBytes();
+  options.vtcmCapacityBytes = getHexagonVTCMCapacityBytes();
   return planning::configureDispatch(funcOp, options);
 }
 

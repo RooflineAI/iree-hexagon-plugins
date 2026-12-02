@@ -115,6 +115,12 @@ struct PlanningOptions {
   /// Whether VTCM tile loops are double-buffered. `vtcmTileBudgetBytes` is
   /// then already halved.
   bool doubleBuffering = false;
+  /// VTCM bytes the HMX matmul tile search plans for, in total: it counts
+  /// second buffers and the HMX lowering's buffers itself, so this is not
+  /// halved for double buffering.
+  int64_t hmxVTCMTileBudgetBytes;
+  /// VTCM bytes of the target. No HMX tile the search counts exceeds it.
+  int64_t vtcmCapacityBytes;
   bool enableHmxMatmul;
 };
 

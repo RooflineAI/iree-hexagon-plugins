@@ -208,10 +208,13 @@ int64_t getHmxLoweringVTCMBytes(const TargetInfo &target, int64_t batchTile,
 /// allocates in VTCM (`getHmxLoweringVTCMBytes`): with per-tile padding, a
 /// packed grid can be many times its operand (32x for an 8x4 f16 operand).
 ///
+/// The budget is the HMX budget (`hmxVTCMTileBudgetBytes`), for everything
+/// this search counts; the HVX budget of other dispatches does not apply.
 /// Tiles within the budget win over tiles that overrun it. A deep K can leave
 /// no HMX-aligned tile within the budget, so overrunning it is allowed up to
-/// a fixed factor: the budget is not the VTCM size, and the runtime only runs
-/// a dispatch that declares more with fewer others at the same time.
+/// a fixed factor, and never past the VTCM capacity: the budget is not the
+/// VTCM size, and the runtime only runs a dispatch that declares more with
+/// fewer others at the same time.
 std::optional<SmallVector<int64_t>>
 selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
                    ArrayRef<int64_t> loopUpperBounds) {
@@ -237,15 +240,16 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
     batch = dimensions->batch.front();
   SmallVector<int64_t> tiles(ranges);
 
-  // The planning budget is halved for double buffering; this search counts
-  // the second buffers per operand instead.
+  // This search counts the second buffers per operand itself, so the HMX
+  // budget is the total, not halved for double buffering.
   const bool doubleBuffering = context.options.doubleBuffering;
-  const int64_t budgetBytes =
-      context.options.vtcmTileBudgetBytes * (doubleBuffering ? 2 : 1);
+  const int64_t budgetBytes = context.options.hmxVTCMTileBudgetBytes;
   // if a double buffered tile does not fit HMX: allow overrun:
   // "steal" vtcm from other dispatches, since the HMX part is on the critical
   // path rt will manage vtcm and dont start other dispatches, if they dont fit
   constexpr int64_t kMaxBudgetOverrun = 2;
+  const int64_t maxBytes = std::min(kMaxBudgetOverrun * budgetBytes,
+                                    context.options.vtcmCapacityBytes);
 
   std::optional<SmallVector<int64_t>> best;
   // to compare against other tiles in order:
@@ -292,7 +296,7 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
         }
         vtcmBytes +=
             getHmxLoweringVTCMBytes(context.target, batchTile, mTile, nTile, k);
-        if (vtcmBytes > kMaxBudgetOverrun * budgetBytes)
+        if (vtcmBytes > maxBytes)
           continue; // too large
         // Ties in traffic prefer fewer tiles, then the larger N.
         auto rank = std::make_tuple(vtcmBytes > budgetBytes, trafficBytes,

@@ -1,10 +1,18 @@
 // Non-root compute tiles are selected from each operation's own shape. They do
 // not inherit root tiles, cache tiles, or distribution tiles.
 //
+// The cases are sized for a 2 MiB HMX budget; the second RUN line checks a
+// case at the default 4 MiB.
+//
+// RUN: iree-opt \
+// RUN:   --iree-hexagon-enable-hmx-matmul \
+// RUN:   --iree-hexagon-hmx-vtcm-tile-budget-bytes=2097152 \
+// RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
+// RUN:   --split-input-file %s | FileCheck %s
 // RUN: iree-opt \
 // RUN:   --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
-// RUN:   --split-input-file %s | FileCheck %s
+// RUN:   --split-input-file %s | FileCheck %s --check-prefix=DEFAULT
 
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
@@ -123,6 +131,10 @@ func.func @hmx_dynamic_m_bounded(%lhs: tensor<4096x2048xf16>, %rhs: tensor<2048x
   return %result : tensor<?x1024xf32>
 }
 // CHECK-DAG: #[[DYNAMIC_M_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [64, 64, 2048]>
+// DEFAULT-DAG: #[[DYNAMIC_M_DEFAULT_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [128, 128, 2048]>
+// DEFAULT: func.func @hmx_dynamic_m_bounded(
+// DEFAULT: linalg.matmul
+// DEFAULT-SAME: lowering_config = #[[DYNAMIC_M_DEFAULT_ROOT]]
 // CHECK: func.func @hmx_dynamic_m_bounded(
 // CHECK: linalg.matmul
 // CHECK-SAME: lowering_config = #[[DYNAMIC_M_ROOT]]

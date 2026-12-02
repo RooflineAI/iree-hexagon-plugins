@@ -87,10 +87,10 @@ func.func @expand_bufferized_singleton_grid(
       outs(%acc_grid : memref<1x1x16x32x2xf16, 1>)
   iree_hexagon.hmx.unpack
       ins(%acc_tile_0 : memref<16x32x2xf16, strided<[64, 2, 1], offset: 0>, 1>)
-      outs(%dest_0 : memref<32x32xf32, 1>) <dim = 0>
+      outs(%dest_0 : memref<32x32xf32, 1>) <mode = accumulate>
   iree_hexagon.hmx.unpack
       ins(%acc_tile_1 : memref<16x32x2xf16, strided<[64, 2, 1], offset: 0>, 1>)
-      outs(%dest_1 : memref<32x32xf32, 1>) <dim = 0>
+      outs(%dest_1 : memref<32x32xf32, 1>) <mode = accumulate>
   return
 }
 
@@ -144,7 +144,7 @@ func.func @expand_with_nested_consumer(
         to memref<16x32x2xf16, strided<[64, 2, 1], offset: 0>, 1>
     iree_hexagon.hmx.unpack
         ins(%acc_tile : memref<16x32x2xf16, strided<[64, 2, 1], offset: 0>, 1>)
-        outs(%dest : memref<32x32xf32, 1>) <dim = 0>
+        outs(%dest : memref<32x32xf32, 1>) <mode = accumulate>
   }
   return
 }

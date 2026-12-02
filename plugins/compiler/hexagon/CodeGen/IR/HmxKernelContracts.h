@@ -37,6 +37,8 @@ struct HmxPackKernelCall {
   int64_t destBatchStride = 0;
   int64_t sourceBatchStride = 0;
   int64_t sourceStride = 0;
+  /// Elements between neighbours in a source row; the kernel needs 1.
+  int64_t sourceElementStride = 1;
   int64_t actualRows = 0;
   int64_t actualCols = 0;
   int64_t rowTiles = 0;
@@ -51,6 +53,8 @@ struct HmxUnpackKernelCall {
   int64_t destBatchStride = 0;
   int64_t sourceBatchStride = 0;
   int64_t destStride = 0;
+  /// Elements between neighbours in a destination row; the kernel needs 1.
+  int64_t destElementStride = 1;
   int64_t actualRows = 0;
   int64_t actualCols = 0;
   int64_t rowTiles = 0;
@@ -61,6 +65,7 @@ struct HmxUnpackKernelCall {
 /// Returns why `call` violates the pack kernel's contract, or std::nullopt:
 /// - every argument fits the kernel's uint32_t parameter;
 /// - `flags` has only IREE_HEXAGON_HMX_PACK_* bits;
+/// - source rows are contiguous (element stride 1);
 /// - at least one batch and one tile per grid axis, and the grid covers
 ///   ceil(actual / 32) tiles on each axis;
 /// - with several batches, the destination grids are whole tiles apart
@@ -73,6 +78,7 @@ checkHmxPackKernelCall(const HmxPackKernelCall &call);
 /// Returns why `call` violates an unpack kernel's contract, or std::nullopt:
 /// - every argument fits the kernel's uint32_t parameter;
 /// - `mode` is IREE_HEXAGON_HMX_UNPACK_ACCUMULATE or _OVERWRITE;
+/// - destination rows are contiguous (element stride 1);
 /// - at least one batch and one tile per grid axis, and the grid covers
 ///   ceil(actual / 32) tiles on each axis;
 /// - destination rows do not overlap (stride >= columns when there is more

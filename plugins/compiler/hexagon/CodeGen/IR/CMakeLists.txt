@@ -140,6 +140,7 @@ iree_cc_library(
     MLIRValueBoundsOpInterface
     hexagon_mlir::HexagonLoweringSupport
     iree::compiler::Codegen::Dialect::Codegen::IR::IREECodegenDialect
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::ukernel::hmx::hmx_abi
   ALWAYSLINK
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../..>"

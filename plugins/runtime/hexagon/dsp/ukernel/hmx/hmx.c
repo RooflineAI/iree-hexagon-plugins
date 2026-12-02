@@ -54,6 +54,9 @@ void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config) {
   // Program bias set 0 as a raw pass-through for FP16 accumulator read-out:
   // scale=1.0 and all additive terms zero. The later convert/read instruction
   // selects this state with Rs=0.
+  // TODO: Measure the table layout and test per-output-column bias and scale
+  // during f16 conversion before adding a compiler rule for linear-layer
+  // bias broadcast across M.
   Q6_bias_mxmem2_A(config);
 }
 

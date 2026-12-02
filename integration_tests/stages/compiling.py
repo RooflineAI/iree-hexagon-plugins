@@ -39,6 +39,14 @@ COMPILE_CASES: tuple[CompileCase, ...] = (
         extra_flags=(
             "--iree-hexagon-enable-vtcm-tiling=true",
             "--iree-hexagon-enable-hmx-matmul=true",
+            # Prepack matmul weights into the HMX tile layout on the host
+            # (the Hexagon encoding resolver, attached only with HMX). Data
+            # tiling is set up in global optimization so that constant
+            # evaluation and the parameter encoder see the encodings; the
+            # dispatch-creation path would pack embedded weights at module load
+            # on the DSP. --iree-opt-data-tiling stays false: it overrides both.
+            "--iree-global-opt-data-tiling=true",
+            "--iree-dispatch-creation-data-tiling=false",
         ),
     ),
 )

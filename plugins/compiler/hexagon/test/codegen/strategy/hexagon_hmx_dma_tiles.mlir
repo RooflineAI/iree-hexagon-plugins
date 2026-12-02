@@ -58,3 +58,23 @@ func.func @non_unit_columns(%a: tensor<64x128xf16>, %b: tensor<64x64xf16>, %init
   %result = linalg.matmul ins(%slice, %b : tensor<64x64xf16>, tensor<64x64xf16>) outs(%init : tensor<64x64xf32>) -> tensor<64x64xf32>
   return %result : tensor<64x64xf32>
 }
+
+// -----
+
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", target_triple = "hexagon-unknown-unknown-elf"}>
+
+// A partial batch leaves gaps between rows of the physical [M, B, N] store.
+// CHECK: vtcm = [32, 128, 64, 128]
+// CHECK: func.func @transposed_attention_result(
+func.func @transposed_attention_result(%a: tensor<32x128x128xf16>, %b: tensor<32x128x64xf16>,
+    %init: tensor<32x128x64xf32>, %dst: tensor<128x32x64xf16>) -> tensor<128x32x64xf16> attributes {hal.executable.target = #target} {
+  %p = linalg.batch_matmul ins(%a, %b : tensor<32x128x128xf16>, tensor<32x128x64xf16>)
+      outs(%init : tensor<32x128x64xf32>) -> tensor<32x128x64xf32>
+  %result = linalg.generic {indexing_maps = [affine_map<(b,m,n)->(b,m,n)>, affine_map<(b,m,n)->(m,b,n)>],
+      iterator_types = ["parallel", "parallel", "parallel"]} ins(%p : tensor<32x128x64xf32>) outs(%dst : tensor<128x32x64xf16>) {
+    ^bb0(%x: f32, %out: f16):
+      %n = arith.truncf %x : f32 to f16
+      linalg.yield %n : f16
+  } -> tensor<128x32x64xf16>
+  return %result : tensor<128x32x64xf16>
+}

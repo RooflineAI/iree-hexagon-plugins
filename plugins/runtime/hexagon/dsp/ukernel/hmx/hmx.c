@@ -362,17 +362,14 @@ static void iree_hexagon_hmx_pack_grid(_Float16 *dest, const _Float16 *source,
                                        uint32_t actual_rows,
                                        uint32_t actual_cols, uint32_t row_tiles,
                                        uint32_t col_tiles, uint32_t flags) {
-#define IREE_HEXAGON_HMX_PACK_GRID_CASE(FLAGS)                                 \
-  case FLAGS:                                                                  \
-    iree_hexagon_hmx_pack_grid_flags(dest, source, source_stride, actual_rows, \
-                                     actual_cols, row_tiles, col_tiles,        \
-                                     FLAGS);                                   \
-    return;
-  switch (flags & IREE_HEXAGON_HMX_PACK_VALID_FLAGS) {
-    IREE_HEXAGON_HMX_PACK_GRID_CASE(0u)
-    IREE_HEXAGON_HMX_PACK_GRID_CASE(IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED)
+  if (flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED) {
+    iree_hexagon_hmx_pack_grid_flags(dest, source, source_stride, actual_rows,
+                                     actual_cols, row_tiles, col_tiles,
+                                     IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED);
+  } else {
+    iree_hexagon_hmx_pack_grid_flags(dest, source, source_stride, actual_rows,
+                                     actual_cols, row_tiles, col_tiles, 0u);
   }
-#undef IREE_HEXAGON_HMX_PACK_GRID_CASE
 }
 
 void iree_hexagon_hmx_pack_f16_batch(
@@ -542,65 +539,70 @@ iree_hexagon_hmx_unpack_tile_f32(float *dest, const HVX_Vector *src,
 // One batch of an unpack: walks the row-major tile grid and the valid region
 // of each tile; padding tiles are skipped, so the destination stays exactly
 // its logical size.
-#define IREE_HEXAGON_HMX_DEFINE_UNPACK_GRID(SUFFIX, DEST_T)                    \
-  static inline __attribute__((always_inline)) void                            \
-      iree_hexagon_hmx_unpack_grid_mode_##SUFFIX(                              \
-          DEST_T *dest, const _Float16 *source, uint32_t dest_stride,          \
-          uint32_t actual_rows, uint32_t actual_cols, uint32_t row_tiles,      \
-          uint32_t col_tiles, uint32_t mode) {                                 \
-    const uint8_t *src_tiles = (const uint8_t *)source;                        \
-    /* All tile rows are aligned exactly when the first one is. */             \
-    bool aligned = iree_hexagon_hmx_rows_aligned(                              \
-        dest, dest_stride, sizeof(DEST_T),                                     \
-        sizeof(DEST_T) == sizeof(float) ? HMX_VECTOR_BYTES                     \
-                                        : HMX_VECTOR_BYTES / 2u);              \
-    for (uint32_t row_tile = 0; row_tile < row_tiles; ++row_tile) {            \
-      uint32_t valid_rows =                                                    \
-          iree_hexagon_hmx_tile_extent(actual_rows, row_tile);                 \
-      if (valid_rows == 0u) {                                                  \
-        continue;                                                              \
-      }                                                                        \
-      for (uint32_t col_tile = 0; col_tile < col_tiles; ++col_tile) {          \
-        uint32_t valid_cols =                                                  \
-            iree_hexagon_hmx_tile_extent(actual_cols, col_tile);               \
-        if (valid_cols == 0u) {                                                \
-          continue;                                                            \
-        }                                                                      \
-        const HVX_Vector *src =                                                \
-            (const HVX_Vector *)(src_tiles +                                   \
-                                 (size_t)(row_tile * col_tiles + col_tile) *   \
-                                     HMX_TILE_BYTES);                          \
-        iree_hexagon_hmx_unpack_tile_##SUFFIX(                                 \
-            dest + (size_t)(row_tile * HMX_TILE) * dest_stride +               \
-                col_tile * HMX_TILE,                                           \
-            src, dest_stride, valid_rows, valid_cols, mode, aligned);          \
-      }                                                                        \
-    }                                                                          \
+static inline __attribute__((always_inline)) void
+iree_hexagon_hmx_unpack_grid_mode(void *dest, const _Float16 *source,
+                                  uint32_t dest_stride, uint32_t actual_rows,
+                                  uint32_t actual_cols, uint32_t row_tiles,
+                                  uint32_t col_tiles, uint32_t mode,
+                                  uint32_t element_bytes) {
+  bool aligned = iree_hexagon_hmx_rows_aligned(dest, dest_stride, element_bytes,
+                                               HMX_TILE * element_bytes);
+  for (uint32_t r = 0; r < row_tiles; ++r) {
+    uint32_t rows = iree_hexagon_hmx_tile_extent(actual_rows, r);
+    if (!rows)
+      break;
+    for (uint32_t c = 0; c < col_tiles; ++c) {
+      uint32_t cols = iree_hexagon_hmx_tile_extent(actual_cols, c);
+      if (!cols)
+        break;
+      const HVX_Vector *tile =
+          (const HVX_Vector *)(source + ((size_t)r * col_tiles + c) *
+                                            IREE_HEXAGON_HMX_TILE_ELEMENTS);
+      size_t offset = ((size_t)r * dest_stride + c) * HMX_TILE;
+      if (element_bytes == sizeof(float)) {
+        iree_hexagon_hmx_unpack_tile_f32((float *)dest + offset, tile,
+                                         dest_stride, rows, cols, mode,
+                                         aligned);
+      } else {
+        iree_hexagon_hmx_unpack_tile_f16((_Float16 *)dest + offset, tile,
+                                         dest_stride, rows, cols, mode,
+                                         aligned);
+      }
+    }
   }
+}
 
-IREE_HEXAGON_HMX_DEFINE_UNPACK_GRID(f16, _Float16)
-IREE_HEXAGON_HMX_DEFINE_UNPACK_GRID(f32, float)
-
-// Instantiates the grid walk once per mode, so that `mode` is a constant in
-// the tile loops.
-#define IREE_HEXAGON_HMX_DEFINE_UNPACK_DISPATCH(SUFFIX, DEST_T)                \
-  static void iree_hexagon_hmx_unpack_grid_##SUFFIX(                           \
-      DEST_T *dest, const _Float16 *source, uint32_t dest_stride,              \
-      uint32_t actual_rows, uint32_t actual_cols, uint32_t row_tiles,          \
-      uint32_t col_tiles, uint32_t mode) {                                     \
-    if (mode == IREE_HEXAGON_HMX_UNPACK_ACCUMULATE) {                          \
-      iree_hexagon_hmx_unpack_grid_mode_##SUFFIX(                              \
-          dest, source, dest_stride, actual_rows, actual_cols, row_tiles,      \
-          col_tiles, IREE_HEXAGON_HMX_UNPACK_ACCUMULATE);                      \
-    } else {                                                                   \
-      iree_hexagon_hmx_unpack_grid_mode_##SUFFIX(                              \
-          dest, source, dest_stride, actual_rows, actual_cols, row_tiles,      \
-          col_tiles, IREE_HEXAGON_HMX_UNPACK_OVERWRITE);                       \
-    }                                                                          \
+static void
+iree_hexagon_hmx_unpack_grid_f32(float *dest, const _Float16 *source,
+                                 uint32_t dest_stride, uint32_t actual_rows,
+                                 uint32_t actual_cols, uint32_t row_tiles,
+                                 uint32_t col_tiles, uint32_t mode) {
+  if (mode == IREE_HEXAGON_HMX_UNPACK_ACCUMULATE) {
+    iree_hexagon_hmx_unpack_grid_mode(
+        dest, source, dest_stride, actual_rows, actual_cols, row_tiles,
+        col_tiles, IREE_HEXAGON_HMX_UNPACK_ACCUMULATE, sizeof(float));
+  } else {
+    iree_hexagon_hmx_unpack_grid_mode(
+        dest, source, dest_stride, actual_rows, actual_cols, row_tiles,
+        col_tiles, IREE_HEXAGON_HMX_UNPACK_OVERWRITE, sizeof(float));
   }
+}
 
-IREE_HEXAGON_HMX_DEFINE_UNPACK_DISPATCH(f16, _Float16)
-IREE_HEXAGON_HMX_DEFINE_UNPACK_DISPATCH(f32, float)
+static void
+iree_hexagon_hmx_unpack_grid_f16(_Float16 *dest, const _Float16 *source,
+                                 uint32_t dest_stride, uint32_t actual_rows,
+                                 uint32_t actual_cols, uint32_t row_tiles,
+                                 uint32_t col_tiles, uint32_t mode) {
+  if (mode == IREE_HEXAGON_HMX_UNPACK_ACCUMULATE) {
+    iree_hexagon_hmx_unpack_grid_mode(
+        dest, source, dest_stride, actual_rows, actual_cols, row_tiles,
+        col_tiles, IREE_HEXAGON_HMX_UNPACK_ACCUMULATE, sizeof(_Float16));
+  } else {
+    iree_hexagon_hmx_unpack_grid_mode(
+        dest, source, dest_stride, actual_rows, actual_cols, row_tiles,
+        col_tiles, IREE_HEXAGON_HMX_UNPACK_OVERWRITE, sizeof(_Float16));
+  }
+}
 
 void iree_hexagon_hmx_unpack_f16_to_f32_batch(
     float *dest, const _Float16 *source, uint32_t batch_count,

@@ -379,13 +379,16 @@ static void iree_hexagon_hmx_pack_grid(_Float16 *dest, const _Float16 *source,
                                        uint32_t actual_rows,
                                        uint32_t actual_cols, uint32_t row_tiles,
                                        uint32_t col_tiles, uint32_t flags) {
-  if (flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED) {
+  switch (flags & IREE_HEXAGON_HMX_PACK_VALID_FLAGS) {
+  case 0u:
+    iree_hexagon_hmx_pack_grid_flags(dest, source, source_stride, actual_rows,
+                                     actual_cols, row_tiles, col_tiles, 0u);
+    return;
+  case IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED:
     iree_hexagon_hmx_pack_grid_flags(dest, source, source_stride, actual_rows,
                                      actual_cols, row_tiles, col_tiles,
                                      IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED);
-  } else {
-    iree_hexagon_hmx_pack_grid_flags(dest, source, source_stride, actual_rows,
-                                     actual_cols, row_tiles, col_tiles, 0u);
+    return;
   }
 }
 
@@ -567,15 +570,15 @@ iree_hexagon_hmx_unpack_grid_mode(void *dest, const _Float16 *source,
   for (uint32_t r = 0; r < row_tiles; ++r) {
     uint32_t rows = iree_hexagon_hmx_tile_extent(actual_rows, r);
     if (!rows)
-      break;
+      continue;
     for (uint32_t c = 0; c < col_tiles; ++c) {
       uint32_t cols = iree_hexagon_hmx_tile_extent(actual_cols, c);
       if (!cols)
-        break;
+        continue;
       const HVX_Vector *tile =
-          (const HVX_Vector *)(source + ((size_t)r * col_tiles + c) *
-                                            IREE_HEXAGON_HMX_TILE_ELEMENTS);
-      size_t offset = ((size_t)r * dest_stride + c) * HMX_TILE;
+          (const HVX_Vector *)((const uint8_t *)source +
+                               (size_t)(r * col_tiles + c) * HMX_TILE_BYTES);
+      size_t offset = (size_t)(r * HMX_TILE) * dest_stride + c * HMX_TILE;
       if (element_bytes == sizeof(float)) {
         iree_hexagon_hmx_unpack_tile_f32((float *)dest + offset, tile,
                                          dest_stride, rows, cols, mode,

@@ -56,8 +56,11 @@ typedef uint32_t hexagon_executable_library_version_t;
 // Dispatch attrs gain persistent per-worker storage and prepare/execute.
 #define HEXAGON_EXECUTABLE_LIBRARY_VERSION_4 0x48580004u
 
+// Dispatch attrs gain weight-ring VTCM offset and size.
+#define HEXAGON_EXECUTABLE_LIBRARY_VERSION_5 0x48580005u
+
 #define HEXAGON_EXECUTABLE_LIBRARY_VERSION_LATEST                              \
-  HEXAGON_EXECUTABLE_LIBRARY_VERSION_4
+  HEXAGON_EXECUTABLE_LIBRARY_VERSION_5
 
 // A header present at the top of all versions of the library API used by the
 // runtime to ensure version compatibility.
@@ -226,12 +229,16 @@ typedef struct hexagon_executable_dispatch_attrs_t {
   // Fixed prefix within vtcm_bytes for buffers that survive an entry call.
   // The remaining private allocator is reset for every prepare/execute call.
   uint64_t persistent_vtcm_bytes;
+  // Shared VTCM weight ring for a merged dispatch's master-owned DMA stream.
+  // Zero when unused. Lies inside [0, shared_vtcm_bytes) at 2 KiB alignment.
+  uint32_t ring_vtcm_offset;
+  uint32_t ring_vtcm_bytes;
 } hexagon_executable_dispatch_attrs_t;
 static_assert(sizeof(hexagon_executable_dispatch_attrs_t) <= 64,
               "try keeping dispatch attrs small enough to fit in a cache line");
 // The compiler's LibraryBuilder emits this layout as an LLVM struct
 // (makeDispatchAttrsType); keep both in sync.
-static_assert(sizeof(hexagon_executable_dispatch_attrs_t) == 48,
+static_assert(sizeof(hexagon_executable_dispatch_attrs_t) == 56,
               "Hexagon dispatch attrs layout changed");
 static_assert(offsetof(hexagon_executable_dispatch_attrs_t, hexagon_flags) == 0,
               "Hexagon dispatch attrs layout changed");

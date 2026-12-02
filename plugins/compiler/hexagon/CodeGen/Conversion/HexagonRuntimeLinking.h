@@ -31,6 +31,8 @@ inline constexpr llvm::StringLiteral kVtcmSharedFnName =
     "hexagon_runtime_vtcm_shared";
 inline constexpr llvm::StringLiteral kVtcmPersistentFnName =
     "hexagon_runtime_vtcm_persistent";
+inline constexpr llvm::StringLiteral kVtcmInputFnName =
+    "hexagon_runtime_vtcm_input";
 inline constexpr llvm::StringLiteral kWorkgroupStageFnName =
     "hexagon_runtime_workgroup_stage";
 inline constexpr llvm::StringLiteral kWorkgroupDmaSaveFnName =
@@ -65,6 +67,17 @@ inline constexpr llvm::StringLiteral kWorkgroupPrepareLateFnName =
     "hexagon_runtime_workgroup_prepare_late";
 inline constexpr llvm::StringLiteral kWorkgroupPreparedFnName =
     "hexagon_runtime_workgroup_prepared";
+// Master-owned cross-op weight ring hooks for merged dispatches.
+inline constexpr llvm::StringLiteral kRingIsMasterFnName =
+    "hexagon_runtime_ring_is_master";
+inline constexpr llvm::StringLiteral kRingSkipFnName =
+    "hexagon_runtime_ring_skip";
+inline constexpr llvm::StringLiteral kRingAllocFnName =
+    "hexagon_runtime_ring_alloc";
+inline constexpr llvm::StringLiteral kRingAcquireFnName =
+    "hexagon_runtime_ring_acquire";
+inline constexpr llvm::StringLiteral kRingReleaseFnName =
+    "hexagon_runtime_ring_release";
 // Allocator of the coroutine frames of the async threads, in DDR:
 //   void *(int64_t alignment, int64_t size) and void (void *)
 inline constexpr llvm::StringLiteral kCoroAllocFnName =

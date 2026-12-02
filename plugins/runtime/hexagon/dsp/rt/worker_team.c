@@ -13,9 +13,10 @@
 #include "HAP_perf.h"
 #include "qurt.h"
 
-// UserDMA runtime import.
-// rt/dma.h: generated code's tokens, HEXAGON_RT_DMA_DONE among them.
+// UserDMA runtime imports (rt/dma.h).
+#define HEXAGON_RT_DMA_ERROR (UINT32_MAX - 1u)
 extern void hexagon_runtime_dma_finish(uint32_t token);
+extern bool hexagon_runtime_dma_poll(uint32_t token);
 
 #define STACK_BYTES (64 * 1024)
 // An idle worker spins this long for the next task, then sleeps until the
@@ -28,6 +29,7 @@ typedef struct hexagon_rt_hmx_request_s {
   void *argument;
   uint32_t pending;
   bool leased; // Worker only; completion does not release an unawaited token.
+  bool consumes_ring; // False for setup/config requests like load_read_config.
   // A profile's timeline: when the worker posted it, the master ran it.
   uint64_t posted, began, ended;
   uint64_t storage[HEXAGON_RT_HMX_ARGUMENT_BYTES / sizeof(uint64_t)];
@@ -58,6 +60,11 @@ typedef struct hexagon_rt_worker_s {
   // AHEAD_PENDING until then, NO_KEY if none.
   uint32_t ahead;
   uint32_t slice;
+  // Index into task->ring.entries for the executing ring workgroup, or
+  // UINT32_MAX when none is held. When ring_release_left > 0, the master
+  // releases the ring entry immediately after that many HMX requests complete.
+  uint32_t ring_entry_idx;
+  uint32_t ring_release_left;
   struct {
     uint32_t tokens[HEXAGON_RT_CHANNEL_TRANSFERS];
     uint32_t count;
@@ -87,7 +94,18 @@ struct hexagon_rt_team_s {
   // work, so it can't miss a wake.
   uint32_t idle_wake;
   uint32_t sleeping;
+  // Idle master sleeps on `master_wake` instead of spinning alongside active
+  // HVX workers.
+  uint32_t master_wake;
+  uint32_t master_sleeping;
+  uint32_t ring_waiters;
 };
+
+static inline void wake_master(hexagon_rt_team_t *team) {
+  __atomic_fetch_add(&team->master_wake, 1, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&team->master_sleeping, __ATOMIC_SEQ_CST))
+    qurt_futex_wake(&team->master_wake, 1);
+}
 
 // Initialized once when the DSP skeleton is loaded, before any RPC opens.
 static int worker_key;
@@ -98,6 +116,10 @@ __attribute__((constructor)) static void create_worker_key(void) {
 __attribute__((destructor)) static void delete_worker_key(void) {
   if (!worker_key_error)
     qurt_tls_delete_key(worker_key);
+}
+
+bool hexagon_rt_is_worker_thread(void) {
+  return !worker_key_error && qurt_tls_get_specific(worker_key) != NULL;
 }
 
 // The team's contract checks stay in release builds, which compile asserts
@@ -211,6 +233,8 @@ static void execute_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
   worker->workgroup = index;
   worker->base = 0;
   worker->published = false;
+  worker->ring_entry_idx = UINT32_MAX;
+  worker->ring_release_left = 0;
   if (task->prepare && worker->prepare_error[slot]) {
     await_dma(worker, slot, 0);
   } else {
@@ -219,6 +243,12 @@ static void execute_workgroup(hexagon_rt_worker_t *worker, uint32_t index,
     hexagon_rt_team_event(HEXAGON_RT_EVENT_EXECUTE, index, started,
                           hexagon_rt_timeline_now());
   }
+  if (worker->ring_entry_idx != UINT32_MAX) {
+    hexagon_rt_ring_entry_t *e = &task->ring.entries[worker->ring_entry_idx];
+    __atomic_store_n(&e->released, 1, __ATOMIC_RELEASE);
+    worker->ring_entry_idx = UINT32_MAX;
+  }
+  worker->ring_release_left = 0;
   CHECK(!worker->hmx.leased);
   CHECK(!worker->dma[slot][0].busy);
   worker->key[slot] = NO_KEY;
@@ -286,7 +316,7 @@ static void worker_main(void *argument) {
         if (index < task->workgroups) {
           prepare_workgroup(worker, index, slice, slot);
           for (;;) {
-            uint32_t next;
+            uint32_t next = 0;
             // Waiting for its level with nothing prepared, this workgroup
             // claims only a later level's before the wait, else its next one
             // past it (returned_wait).
@@ -350,7 +380,8 @@ static void worker_main(void *argument) {
     // Every worker acknowledges a task, including those without a slice.
     // Its slot can only be reused after all workers have left it. A faster
     // worker can claim the next dispatch while others finish this one.
-    __atomic_fetch_sub(&task->remaining, 1, __ATOMIC_RELEASE);
+    if (__atomic_fetch_sub(&task->remaining, 1, __ATOMIC_SEQ_CST) == 1)
+      wake_master(team);
     __atomic_store_n(&worker->retired, cursor, __ATOMIC_RELEASE);
   }
   qurt_tls_set_specific(worker_key, NULL);
@@ -371,6 +402,12 @@ int hexagon_rt_team_create(hexagon_rt_team_t **out_team) {
   uint32_t workers = (qurt_hvx_get_units() >> 8) & 0xFF;
   if (workers > HEXAGON_RT_TEAM_WORKERS)
     workers = HEXAGON_RT_TEAM_WORKERS;
+  // On 6-HVX Hexagon V79, running 6 active HVX worker threads concurrently
+  // with an active master thread (7 concurrent hardware threads) causes
+  // intermittent HVX corruption. Cap the team to 5 workers so at most 6
+  // hardware threads are ever active team-wide across concurrent dispatches.
+  if (workers > 5)
+    workers = 5;
   if (!workers) {
     FARF(ERROR, "HEXAGON-RUNTIME-ERROR: no HVX contexts for the worker team");
     free(team);
@@ -380,6 +417,8 @@ int hexagon_rt_team_create(hexagon_rt_team_t **out_team) {
     hexagon_rt_worker_t *worker = &team->workers[i];
     worker->team = team;
     worker->index = i;
+    worker->ring_entry_idx = UINT32_MAX;
+    worker->ring_release_left = 0;
     worker->stack = memalign(128, STACK_BYTES);
     if (!worker->stack) {
       error = AEE_ENOMEMORY;
@@ -443,25 +482,255 @@ bool hexagon_rt_team_complete(const hexagon_rt_team_task_t *task) {
   return __atomic_load_n(&task->remaining, __ATOMIC_ACQUIRE) == 0;
 }
 
-void hexagon_rt_team_poll(hexagon_rt_team_t *team) {
-  for (uint32_t i = 0; i < team->created; ++i) {
-    hexagon_rt_hmx_request_t *request = &team->workers[i].hmx;
-    if (__atomic_load_n(&request->pending, __ATOMIC_ACQUIRE)) {
-      hexagon_rt_team_task_t *task = team->workers[i].task;
-      uint64_t began = hexagon_runtime_zone_begin();
-      request->run(request->argument);
-      publish();
-      uint64_t ended = hexagon_runtime_zone_begin();
-      request->began = began;
-      request->ended = ended;
-      if (task) {
-        if (!task->first_product_at)
-          task->first_product_at = began;
-        task->last_product_end = ended;
-        task->product_ticks += ended - began;
+static void master_ring_reclaim(hexagon_rt_ring_t *r) {
+  while (r->tail != r->poll_idx) {
+    hexagon_rt_ring_entry_t *e = &r->entries[r->tail & HEXAGON_RT_RING_MASK];
+    if (!__atomic_load_n(&e->released, __ATOMIC_ACQUIRE))
+      break;
+    r->used_bytes -= e->reserved_bytes;
+    r->tail_byte = (r->tail_byte + e->reserved_bytes) % r->cap;
+    __atomic_store_n(&e->workgroup, UINT32_MAX, __ATOMIC_RELEASE);
+    __atomic_store_n(&r->tail, r->tail + 1, __ATOMIC_RELEASE);
+  }
+  if (r->tail == r->head) {
+    r->head_byte = r->tail_byte = 0;
+    CHECK(r->used_bytes == 0);
+  }
+}
+
+static void master_ring_poll_dma(hexagon_rt_ring_t *r) {
+  while (r->poll_idx != r->head) {
+    hexagon_rt_ring_entry_t *e =
+        &r->entries[r->poll_idx & HEXAGON_RT_RING_MASK];
+    bool all_done = true;
+    for (uint32_t i = 0; i < e->token_count; ++i) {
+      if (!hexagon_runtime_dma_poll(e->tokens[i])) {
+        all_done = false;
+        break;
       }
-      __atomic_store_n(&request->pending, 0, __ATOMIC_RELEASE);
     }
+    if (!all_done)
+      break;
+    publish();
+    __atomic_store_n(&e->ready, 1, __ATOMIC_RELEASE);
+    ++r->poll_idx;
+  }
+}
+
+static bool ring_try_alloc_bytes(hexagon_rt_ring_t *r, uint32_t aligned,
+                                 uint32_t *out_offset, uint32_t *out_reserved,
+                                 uint32_t *out_new_head_byte) {
+  uint32_t offset = r->head_byte;
+  uint32_t reserved = aligned;
+  uint32_t new_head_byte = offset + aligned;
+  if (new_head_byte > r->cap) {
+    uint32_t end_pad = r->cap - r->head_byte;
+    offset = 0;
+    reserved = end_pad + aligned;
+    new_head_byte = aligned;
+  } else if (new_head_byte == r->cap) {
+    new_head_byte = 0;
+  }
+  if (r->used_bytes + reserved > r->cap) {
+    r->needed_bytes = reserved;
+    return false;
+  }
+  *out_offset = offset;
+  *out_reserved = reserved;
+  *out_new_head_byte = new_head_byte;
+  return true;
+}
+
+static bool master_ring_pump(hexagon_rt_team_task_t *task, uint32_t max_steps) {
+  hexagon_rt_ring_t *r = &task->ring;
+  if (!r->base)
+    return false;
+  master_ring_reclaim(r);
+  if (r->needed_bytes && r->cap - r->used_bytes < r->needed_bytes) {
+    master_ring_poll_dma(r);
+    return false;
+  }
+  r->needed_bytes = 0;
+  uint32_t steps = 0;
+  while (r->next_wg < task->workgroups &&
+         (r->head - r->tail) < HEXAGON_RT_RING_CAPACITY &&
+         steps < max_steps) {
+    if (__atomic_load_n(&task->error, __ATOMIC_ACQUIRE))
+      break;
+    // Throttle lookahead when workers are still executing an earlier non-ring
+    // call (e.g. attention or rms_norm) so we don't contend on DDR/HMX with
+    // that call, while still pre-buffering up to `workers` blocks just before
+    // workers reach the next ring call.
+    uint32_t cur_wg = __atomic_load_n(&task->next, __ATOMIC_RELAXED);
+    if (r->next_wg > cur_wg) {
+      uint32_t buffered = r->head - r->tail;
+      if (buffered == 0) {
+        if (r->next_wg - cur_wg > 12)
+          break;
+      } else {
+        uint32_t tail_wg =
+            r->entries[r->tail & HEXAGON_RT_RING_MASK].workgroup;
+        if (tail_wg > cur_wg && buffered >= task->workers)
+          break;
+      }
+    }
+    uint32_t idx = r->head & HEXAGON_RT_RING_MASK;
+    hexagon_rt_ring_entry_t *e = &r->entries[idx];
+    __atomic_store_n(&e->workgroup, UINT32_MAX, __ATOMIC_RELAXED);
+    e->offset = 0;
+    e->usable_bytes = 0;
+    e->reserved_bytes = 0;
+    e->token_count = 0;
+    __atomic_store_n(&e->ready, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&e->released, 0, __ATOMIC_RELAXED);
+    r->active_idx = idx;
+    r->active_ptr = NULL;
+    r->active_reserved = 0;
+    r->skip_to = 0;
+    r->alloc_failed = false;
+    r->alloc_called = false;
+    int err = task->ring_prepare(task->context, r->next_wg);
+    if (err || __atomic_load_n(&task->error, __ATOMIC_ACQUIRE)) {
+      // Wait for any DMA transfers already started before the failure so no
+      // in-flight write can outlive this VTCM partition.
+      for (uint32_t i = 0; i < e->token_count; ++i)
+        hexagon_runtime_dma_finish(e->tokens[i]);
+      e->token_count = 0;
+      if (err)
+        record_error(task, err);
+      __atomic_store_n(&r->next_wg, task->workgroups, __ATOMIC_RELEASE);
+      break;
+    }
+    if (r->alloc_failed) {
+      break;
+    }
+    if (r->skip_to > r->next_wg) {
+      uint32_t target =
+          r->skip_to > task->workgroups ? task->workgroups : r->skip_to;
+      __atomic_store_n(&r->next_wg, target, __ATOMIC_RELEASE);
+      continue;
+    }
+    if (!r->alloc_called || e->token_count == 0) {
+      __atomic_store_n(&r->next_wg, r->next_wg + 1, __ATOMIC_RELEASE);
+      continue;
+    }
+    // Commit ring allocation and entry before publishing head and next_wg.
+    __atomic_store_n(&e->workgroup, r->next_wg, __ATOMIC_RELEASE);
+    r->head_byte = r->active_reserved;
+    r->used_bytes += e->reserved_bytes;
+    __atomic_store_n(&r->head, r->head + 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&r->next_wg, r->next_wg + 1, __ATOMIC_RELEASE);
+    ++steps;
+  }
+  master_ring_poll_dma(r);
+  return steps > 0;
+}
+
+void hexagon_rt_ring_drain(hexagon_rt_team_task_t *task) {
+  hexagon_rt_ring_t *r = &task->ring;
+  if (!r->base)
+    return;
+  while (r->poll_idx != r->head) {
+    hexagon_rt_ring_entry_t *e =
+        &r->entries[r->poll_idx & HEXAGON_RT_RING_MASK];
+    for (uint32_t i = 0; i < e->token_count; ++i)
+      hexagon_runtime_dma_finish(e->tokens[i]);
+    __atomic_store_n(&e->ready, 1, __ATOMIC_RELEASE);
+    ++r->poll_idx;
+  }
+  r->base = NULL;
+  r->cap = 0;
+}
+
+static void poll_active_rings_dma(hexagon_rt_team_t *team) {
+  for (uint32_t t = team->retired; t != team->published; ++t) {
+    hexagon_rt_team_task_t *task = team->tasks[t % HEXAGON_RT_TEAM_CAPACITY];
+    if (task->ring.base) {
+      master_ring_reclaim(&task->ring);
+      master_ring_poll_dma(&task->ring);
+    }
+  }
+}
+
+static bool pump_active_rings(hexagon_rt_team_t *team, uint32_t max_steps,
+                              uint32_t low_water) {
+  bool pumped = false;
+  for (uint32_t t = team->retired; t != team->published; ++t) {
+    hexagon_rt_team_task_t *task = team->tasks[t % HEXAGON_RT_TEAM_CAPACITY];
+    hexagon_rt_ring_t *r = &task->ring;
+    if (!r->base)
+      continue;
+    uint32_t buffered = r->head - r->tail;
+    if (low_water && buffered >= low_water)
+      continue;
+    if (master_ring_pump(task, max_steps))
+      pumped = true;
+  }
+  return pumped;
+}
+
+void hexagon_rt_team_poll(hexagon_rt_team_t *team) {
+  // Snapshot master_wake before polling so any wakeup triggered by a worker
+  // racing with our poll is observed before we attempt to park.
+  uint32_t wake_before = __atomic_load_n(&team->master_wake, __ATOMIC_SEQ_CST);
+  // Mark completed DMAs ready (~5 cycles) so waiting workers can post HMX.
+  poll_active_rings_dma(team);
+  // Service all pending HMX requests first (smallest workgroup first so the
+  // oldest ring tail entry releases first). Only pump during back-to-back HMX
+  // if the ring dips below a low-water mark (keeps HMX-bound dispatches fed
+  // without stalling attention or small-M linears behind ring_prepare bursts).
+  bool ran_hmx = false;
+  for (;;) {
+    uint32_t best = UINT32_MAX;
+    uint32_t best_wg = UINT32_MAX;
+    for (uint32_t i = 0; i < team->created; ++i) {
+      hexagon_rt_hmx_request_t *request = &team->workers[i].hmx;
+      if (__atomic_load_n(&request->pending, __ATOMIC_ACQUIRE)) {
+        uint32_t wg = team->workers[i].workgroup;
+        if (best == UINT32_MAX || wg < best_wg) {
+          best = i;
+          best_wg = wg;
+        }
+      }
+    }
+    if (best == UINT32_MAX)
+      break;
+    ran_hmx = true;
+    hexagon_rt_hmx_request_t *request = &team->workers[best].hmx;
+    hexagon_rt_team_task_t *task = team->workers[best].task;
+    uint64_t began = hexagon_runtime_zone_begin();
+    request->run(request->argument);
+    publish();
+    uint64_t ended = hexagon_runtime_zone_begin();
+    request->began = began;
+    request->ended = ended;
+    if (task) {
+      if (!task->first_product_at)
+        task->first_product_at = began;
+      task->last_product_end = ended;
+      task->product_ticks += ended - began;
+    }
+    bool freed_ring_slot = false;
+    if (task && request->consumes_ring &&
+        team->workers[best].ring_release_left > 0 &&
+        --team->workers[best].ring_release_left == 0 &&
+        team->workers[best].ring_entry_idx != UINT32_MAX) {
+      hexagon_rt_ring_entry_t *e =
+          &task->ring.entries[team->workers[best].ring_entry_idx];
+      __atomic_store_n(&e->released, 1, __ATOMIC_RELEASE);
+      team->workers[best].ring_entry_idx = UINT32_MAX;
+      freed_ring_slot = true;
+    }
+    __atomic_store_n(&request->pending, 0, __ATOMIC_RELEASE);
+    poll_active_rings_dma(team);
+    if (freed_ring_slot)
+      pump_active_rings(team, 1, /*low_water=*/8);
+  }
+  bool pumped_ring = false;
+  if (!ran_hmx) {
+    // Master is otherwise idle: pump 1 entry and return immediately so any
+    // newly posted HMX request is serviced on the next poll without delay.
+    pumped_ring = pump_active_rings(team, 1, /*low_water=*/0);
   }
   uint32_t count = team->published - team->retired;
   for (uint32_t i = 0; i < team->created; ++i) {
@@ -472,6 +741,39 @@ void hexagon_rt_team_poll(hexagon_rt_team_t *team) {
       count = retired;
   }
   team->retired += count;
+  // When the master has no HMX request, no ring progress, and no in-flight ring
+  // DMA to poll, park on a futex instead of spinning alongside active workers.
+  if (!ran_hmx && !pumped_ring && team->published != team->retired) {
+    __atomic_store_n(&team->master_sleeping, 1, __ATOMIC_SEQ_CST);
+    bool busy =
+        __atomic_load_n(&team->master_wake, __ATOMIC_SEQ_CST) != wake_before ||
+        __atomic_load_n(&team->ring_waiters, __ATOMIC_SEQ_CST) != 0;
+    for (uint32_t i = 0; i < team->created && !busy; ++i) {
+      if (__atomic_load_n(&team->workers[i].hmx.pending, __ATOMIC_SEQ_CST)) {
+        busy = true;
+        break;
+      }
+    }
+    for (uint32_t t = team->retired; t != team->published && !busy; ++t) {
+      hexagon_rt_team_task_t *task = team->tasks[t % HEXAGON_RT_TEAM_CAPACITY];
+      if (__atomic_load_n(&task->remaining, __ATOMIC_SEQ_CST) == 0) {
+        busy = true;
+      } else if (task->ring.base) {
+        hexagon_rt_ring_t *r = &task->ring;
+        if (r->poll_idx != r->head) {
+          busy = true;
+        } else if (r->tail != r->poll_idx &&
+                   __atomic_load_n(
+                       &r->entries[r->tail & HEXAGON_RT_RING_MASK].released,
+                       __ATOMIC_SEQ_CST)) {
+          busy = true;
+        }
+      }
+    }
+    if (!busy)
+      qurt_futex_wait(&team->master_wake, (int)wake_before);
+    __atomic_store_n(&team->master_sleeping, 0, __ATOMIC_SEQ_CST);
+  }
 }
 
 static void wake_idle(hexagon_rt_team_t *team) {
@@ -498,6 +800,23 @@ void hexagon_rt_team_submit(hexagon_rt_team_t *team,
     // context on the master while the six workers own them.
     for (uint32_t i = 0; i < HEXAGON_RT_COMPLETION_WINDOW; ++i)
       __atomic_store_n(&task->completed[i], 0, __ATOMIC_RELAXED);
+  }
+  if (task->ring.base) {
+    CHECK(task->ring_prepare && task->ring.cap > 0);
+    task->ring.head_byte = 0;
+    task->ring.tail_byte = 0;
+    task->ring.used_bytes = 0;
+    __atomic_store_n(&task->ring.head, 0, __ATOMIC_RELAXED);
+    task->ring.poll_idx = 0;
+    __atomic_store_n(&task->ring.tail, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&task->ring.next_wg, 0, __ATOMIC_RELAXED);
+    task->ring.needed_bytes = 0;
+    for (uint32_t i = 0; i < HEXAGON_RT_RING_CAPACITY; ++i) {
+      __atomic_store_n(&task->ring.entries[i].workgroup, UINT32_MAX,
+                       __ATOMIC_RELAXED);
+      __atomic_store_n(&task->ring.entries[i].ready, 0, __ATOMIC_RELAXED);
+      __atomic_store_n(&task->ring.entries[i].released, 0, __ATOMIC_RELAXED);
+    }
   }
   // A dispatch with one workgroup must not pin all such dispatches to the
   // same worker. Rotate the participating workers across the command buffer.
@@ -709,14 +1028,159 @@ void hexagon_runtime_workgroup_prepared(
 uint32_t hexagon_runtime_workgroup_stage(
     const struct hexagon_executable_workgroup_state_t *workgroup_state) {
   hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
-  CHECK(worker && worker->task);
+  if (!worker) {
+    CHECK(workgroup_state->vtcm_partition->task &&
+          workgroup_state->vtcm_partition->task->ring.base);
+    return 0;
+  }
+  CHECK(worker->task);
   return worker->stage;
+}
+
+void *hexagon_runtime_vtcm_input(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    size_t scratch_end, size_t nbytes) {
+  const hexagon_rt_vtcm_partition_t *partition =
+      workgroup_state->vtcm_partition;
+  if (partition->input_base) {
+    CHECK(nbytes <= partition->input_size);
+    return partition->input_base;
+  }
+  size_t slot = partition->worker ? (partition->worker->stage >> 1) : 0;
+  size_t aligned = (nbytes + 2047u) & ~(size_t)2047u;
+  CHECK(aligned <= partition->persistent_size);
+  size_t offset = slot ? (partition->persistent_size - aligned) : scratch_end;
+  return hexagon_runtime_vtcm_persistent(workgroup_state, offset, nbytes);
+}
+
+uint32_t hexagon_runtime_ring_is_master(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state) {
+  return workgroup_state->vtcm_partition->worker == NULL ? 1u : 0u;
+}
+
+void hexagon_runtime_ring_skip(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t end_workgroup) {
+  hexagon_rt_team_task_t *task = workgroup_state->vtcm_partition->task;
+  CHECK(workgroup_state->vtcm_partition->worker == NULL && task &&
+        task->ring.base);
+  task->ring.skip_to = end_workgroup;
+}
+
+uint32_t hexagon_runtime_ring_alloc(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t bytes, uint32_t fast_end_workgroup) {
+  (void)fast_end_workgroup;
+  hexagon_rt_vtcm_partition_t *partition = workgroup_state->vtcm_partition;
+  hexagon_rt_team_task_t *task = partition->task;
+  CHECK(partition->worker == NULL && task && task->ring.base);
+  hexagon_rt_ring_t *r = &task->ring;
+  uint32_t aligned = (bytes + 2047u) & ~2047u;
+  CHECK(aligned > 0 && aligned <= r->cap);
+  uint32_t offset, reserved, new_head_byte;
+  if (!ring_try_alloc_bytes(r, aligned, &offset, &reserved, &new_head_byte)) {
+    r->alloc_failed = true;
+    return 0u;
+  }
+  hexagon_rt_ring_entry_t *e = &r->entries[r->active_idx];
+  e->offset = offset;
+  e->usable_bytes = aligned;
+  e->reserved_bytes = reserved;
+  r->active_ptr = r->base + offset;
+  r->active_reserved = new_head_byte;
+  r->alloc_called = true;
+  partition->input_base = r->active_ptr;
+  partition->input_size = aligned;
+  return 1u;
+}
+
+uint32_t hexagon_runtime_ring_acquire(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t workgroup, uint32_t release_hmx_count) {
+  hexagon_rt_vtcm_partition_t *partition = workgroup_state->vtcm_partition;
+  hexagon_rt_worker_t *worker = partition->worker;
+  CHECK(worker && worker->task && worker->task->ring.base);
+  hexagon_rt_ring_t *r = &worker->task->ring;
+  if (__atomic_load_n(&r->next_wg, __ATOMIC_ACQUIRE) <= workgroup) {
+    __atomic_fetch_add(&worker->team->ring_waiters, 1, __ATOMIC_SEQ_CST);
+    wake_master(worker->team);
+    while (__atomic_load_n(&r->next_wg, __ATOMIC_ACQUIRE) <= workgroup &&
+           !__atomic_load_n(&worker->task->error, __ATOMIC_ACQUIRE))
+      relax();
+    __atomic_fetch_sub(&worker->team->ring_waiters, 1, __ATOMIC_SEQ_CST);
+  }
+  int err = __atomic_load_n(&worker->task->error, __ATOMIC_ACQUIRE);
+  if (err) {
+    worker->ring_entry_idx = UINT32_MAX;
+    worker->ring_release_left = 0;
+    partition->input_base = NULL;
+    partition->input_size = 0;
+    return (uint32_t)err;
+  }
+  for (;;) {
+    uint32_t tail = __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE);
+    uint32_t head = __atomic_load_n(&r->head, __ATOMIC_ACQUIRE);
+    if (head - tail > HEXAGON_RT_RING_CAPACITY)
+      continue;
+    for (uint32_t i = tail; i != head; ++i) {
+      uint32_t idx = i & HEXAGON_RT_RING_MASK;
+      hexagon_rt_ring_entry_t *e = &r->entries[idx];
+      if (__atomic_load_n(&e->workgroup, __ATOMIC_ACQUIRE) == workgroup) {
+        worker->ring_entry_idx = idx;
+        worker->ring_release_left = release_hmx_count;
+        partition->input_base = r->base + e->offset;
+        partition->input_size = e->usable_bytes;
+        return 0u;
+      }
+    }
+    break;
+  }
+  // Master skipped this workgroup (e.g. an A-staging workgroup with 0 DMAs).
+  // Provide a valid aligned VTCM pointer for dead entry-block vtcm_input calls;
+  // this workgroup will not dereference it or call dma_await(0).
+  worker->ring_entry_idx = UINT32_MAX;
+  worker->ring_release_left = 0;
+  partition->input_base = r->base;
+  partition->input_size = SIZE_MAX;
+  return 0u;
+}
+
+void hexagon_runtime_ring_release(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state) {
+  hexagon_rt_vtcm_partition_t *partition = workgroup_state->vtcm_partition;
+  hexagon_rt_worker_t *worker = partition->worker;
+  CHECK(worker && worker->task);
+  partition->input_base = NULL;
+  partition->input_size = 0;
+  worker->ring_release_left = 0;
+  if (worker->ring_entry_idx != UINT32_MAX) {
+    hexagon_rt_ring_entry_t *e =
+        &worker->task->ring.entries[worker->ring_entry_idx];
+    __atomic_store_n(&e->released, 1, __ATOMIC_SEQ_CST);
+    worker->ring_entry_idx = UINT32_MAX;
+    wake_master(worker->team);
+  }
 }
 
 void hexagon_runtime_workgroup_dma_save(
     const struct hexagon_executable_workgroup_state_t *workgroup_state,
     uint32_t token, uint32_t channel) {
   hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
+  if (!worker) {
+    hexagon_rt_team_task_t *task = workgroup_state->vtcm_partition->task;
+    CHECK(task && task->ring.base && channel == 0);
+    if (token == HEXAGON_RT_DMA_ERROR) {
+      record_error(task, AEE_EFAILED);
+      return;
+    }
+    hexagon_rt_ring_entry_t *e = &task->ring.entries[task->ring.active_idx];
+    CHECK(e->token_count < HEXAGON_RT_CHANNEL_TRANSFERS);
+    e->tokens[e->token_count++] = token;
+    return;
+  }
+  if (token == HEXAGON_RT_DMA_ERROR) {
+    record_error(worker->task, AEE_EFAILED);
+  }
   CHECK(worker && worker->task && worker->task->prepare && channel < 2);
   CHECK((worker->stage & 1) == channel);
   unsigned slot = worker->stage >> 1;
@@ -762,6 +1226,17 @@ void hexagon_runtime_workgroup_dma_await(
   hexagon_rt_worker_t *worker = workgroup_state->vtcm_partition->worker;
   CHECK(worker && worker->task && worker->task->prepare && channel < 2);
   CHECK(worker->stage & 1);
+  if (channel == 0 && worker->ring_entry_idx != UINT32_MAX) {
+    hexagon_rt_ring_entry_t *e =
+        &worker->task->ring.entries[worker->ring_entry_idx];
+    if (!__atomic_load_n(&e->ready, __ATOMIC_ACQUIRE)) {
+      uint64_t began = hexagon_runtime_zone_begin();
+      while (!__atomic_load_n(&e->ready, __ATOMIC_ACQUIRE))
+        relax();
+      hexagon_runtime_zone_end("dma_wait", began);
+    }
+    return;
+  }
   unsigned slot = worker->stage >> 1;
   // The first await of a workgroup's inputs waits for all of them.
   CHECK(channel || worker->dma[slot][0].owner == worker->workgroup);
@@ -777,16 +1252,18 @@ void hexagon_runtime_workgroup_dma_drain(void) {
 }
 
 static void *post(hexagon_rt_worker_t *worker, void (*run)(void *),
-                  void *argument) {
+                  void *argument, bool consumes_ring) {
   CHECK(worker->stage & 1);
   hexagon_rt_hmx_request_t *request = &worker->hmx;
   CHECK(!request->leased);
   request->leased = true;
+  request->consumes_ring = consumes_ring;
   request->run = run;
   request->argument = argument;
   request->posted = hexagon_rt_timeline_now();
   publish();
-  __atomic_store_n(&request->pending, 1, __ATOMIC_RELEASE);
+  __atomic_store_n(&request->pending, 1, __ATOMIC_SEQ_CST);
+  wake_master(worker->team);
   return request;
 }
 
@@ -796,7 +1273,16 @@ void *hexagon_runtime_hmx_post(void (*run)(void *), void *argument) {
     run(argument);
     return NULL;
   }
-  return post(worker, run, argument);
+  return post(worker, run, argument, /*consumes_ring=*/true);
+}
+
+void *hexagon_runtime_hmx_post_config(void (*run)(void *), void *argument) {
+  hexagon_rt_worker_t *worker = qurt_tls_get_specific(worker_key);
+  if (!worker) {
+    run(argument);
+    return NULL;
+  }
+  return post(worker, run, argument, /*consumes_ring=*/false);
 }
 
 void *hexagon_runtime_hmx_post_copy(void (*run)(void *), const void *argument,
@@ -810,7 +1296,7 @@ void *hexagon_runtime_hmx_post_copy(void (*run)(void *), const void *argument,
   CHECK(worker->stage & 1);
   CHECK(!worker->hmx.leased);
   memcpy(worker->hmx.storage, argument, bytes);
-  return post(worker, run, worker->hmx.storage);
+  return post(worker, run, worker->hmx.storage, /*consumes_ring=*/true);
 }
 
 void hexagon_runtime_hmx_await(void *opaque) {
@@ -833,3 +1319,4 @@ void hexagon_runtime_hmx_await(void *opaque) {
                           hexagon_rt_timeline_now());
   }
 }
+

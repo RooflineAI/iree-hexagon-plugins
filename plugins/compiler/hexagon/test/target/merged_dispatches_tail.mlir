@@ -35,7 +35,7 @@ hal.executable private @ex1 {
       %c1 = arith.constant 1 : index
       %c6 = arith.constant 6 : index
       hal.return %c6, %c1, %c1 : index, index, index
-    } <workgroup_size = [1 : index, 1 : index, 1 : index]> attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 1, vtcm_bytes = 1048576>}
+    } <workgroup_size = [1 : index, 1 : index, 1 : index]> attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 1, vtcm_bytes = 1048576, shared_vtcm_bytes = 0, ordered_workgroups = false, persistent_vtcm_bytes = 0, pipelined_workgroups = true, persistent_slot_bytes = 0, constant_prepare = false>}
     builtin.module {
       llvm.func @mid(%arg0: !llvm.ptr, %arg1: !llvm.ptr, %arg2: !llvm.ptr) -> i32 {
         %0 = llvm.mlir.constant(0 : i32) : i32

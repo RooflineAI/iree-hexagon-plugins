@@ -49,7 +49,7 @@ hal.executable private @ex1 {
 
 // CHECK: remark: merged 2 dispatches into 1; cut at stream.cmd.copy ×1
 // CHECK: remark: kept transient values resident: 128 bytes of bindings
-// CHECK: remark: merged dispatch tc_mk0: 2 calls, shared VTCM 0, 2048 bytes a worker: 6 of 6 workers, 2048 bytes of values resident
+// CHECK: remark: merged dispatch tc_mk0: 2 calls, shared VTCM 2048, 2048 bytes a worker: 6 of 6 workers, 2048 bytes of values resident from 0
 
 // CHECK-LABEL: hal.executable private @tc_megakernel
 // CHECK:           attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 1, vtcm_bytes = 2048, shared_vtcm_bytes = 2048>}

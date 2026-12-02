@@ -209,6 +209,10 @@ void *hexagon_rt_vtcm_partition_alloc(hexagon_rt_vtcm_partition_t *partition,
 void *hexagon_runtime_vtcm_alloc(
     const hexagon_executable_workgroup_state_t *workgroup_state, size_t nbytes,
     uint64_t alignment) {
+  const hexagon_rt_vtcm_partition_t *partition =
+      workgroup_state->vtcm_partition;
+  if (!partition->worker && partition->input_base)
+    return partition->input_base;
   return hexagon_rt_vtcm_partition_alloc(workgroup_state->vtcm_partition,
                                          nbytes, alignment);
 }
@@ -229,6 +233,8 @@ void *hexagon_runtime_vtcm_persistent(
     size_t nbytes) {
   const hexagon_rt_vtcm_partition_t *partition =
       workgroup_state->vtcm_partition;
+  if (!partition->worker && partition->input_base)
+    return partition->input_base;
   if (offset % 128 || offset > partition->persistent_size ||
       nbytes > partition->persistent_size - offset)
     partition_overflow(partition, nbytes);
@@ -245,6 +251,24 @@ void hexagon_runtime_vtcm_view(
     size_t persistent_offset) {
   const hexagon_rt_vtcm_partition_t *partition =
       workgroup_state->vtcm_partition;
+  if (persistent_offset == (size_t)UINT32_MAX) {
+    // Non-pipelined call taking its per-worker scratch from the shared VTCM
+    // region so large non-pipelined scratch shares space across barriers with
+    // other levels' shared VTCM.
+    if (offset % 2048 || offset > partition->shared_size ||
+        nbytes > partition->shared_size - offset || !partition->shared_base)
+      partition_overflow(partition, nbytes);
+    *view = *partition;
+    view->base = partition->shared_base + offset;
+    view->size = nbytes;
+    view->front = 0;
+    view->back = 0;
+    view->persistent_base = nullptr;
+    view->persistent_size = 0;
+    view->shared_base = nullptr;
+    view->shared_size = 0;
+    return;
+  }
   if (offset % 128 || offset > partition->shared_size ||
       nbytes > partition->shared_size - offset || persistent_offset % 2048 ||
       persistent_offset > partition->persistent_size)

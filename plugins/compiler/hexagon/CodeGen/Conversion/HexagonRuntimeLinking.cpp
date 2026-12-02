@@ -19,7 +19,7 @@ namespace mlir::iree_compiler::hexagon::codegen {
 
 std::optional<RuntimeExecution> getRuntimeExecution(llvm::StringRef name) {
   return llvm::StringSwitch<std::optional<RuntimeExecution>>(name)
-      .Cases({kVtcmPersistentFnName, kWorkgroupStageFnName,
+      .Cases({kVtcmPersistentFnName, kVtcmInputFnName, kWorkgroupStageFnName,
               kWorkgroupDmaSaveFnName, kWorkgroupDmaAwaitFnName},
              RuntimeExecution::Scalar)
       .Cases({kVtcmSharedFnName, kWorkgroupWaitFnName, kWorkgroupPublishFnName},
@@ -27,7 +27,9 @@ std::optional<RuntimeExecution> getRuntimeExecution(llvm::StringRef name) {
       .Cases({kWorkgroupRebaseFnName, kReturnedAddFnName, kReturnedWaitFnName,
               kVtcmViewFnName, kWorkgroupLevelFnName,
               kWorkgroupPrepareNowFnName, kWorkgroupPrepareLateFnName,
-              kWorkgroupPreparedFnName, kCallEndFnName},
+              kWorkgroupPreparedFnName, kCallEndFnName, kRingIsMasterFnName,
+              kRingSkipFnName, kRingAllocFnName, kRingAcquireFnName,
+              kRingReleaseFnName},
              RuntimeExecution::Scalar)
       .Cases({"hexagon_runtime_dma_start", "hexagon_runtime_dma_wait",
               "hexagon_runtime_dma2d_start",
@@ -86,6 +88,7 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert(kVtcmAllocFnName);
     set.insert(kVtcmSharedFnName);
     set.insert(kVtcmPersistentFnName);
+    set.insert(kVtcmInputFnName);
     set.insert(kWorkgroupStageFnName);
     set.insert(kWorkgroupDmaSaveFnName);
     set.insert(kWorkgroupDmaAwaitFnName);
@@ -100,6 +103,11 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert(kWorkgroupPrepareNowFnName);
     set.insert(kWorkgroupPrepareLateFnName);
     set.insert(kWorkgroupPreparedFnName);
+    set.insert(kRingIsMasterFnName);
+    set.insert(kRingSkipFnName);
+    set.insert(kRingAllocFnName);
+    set.insert(kRingAcquireFnName);
+    set.insert(kRingReleaseFnName);
     // Threads inside a VTCM tile. The skel links hexagon-mlir's MLIR async
     // runtime, whose token, reference counting and error functions the
     // generated code calls directly. Group creation, thread launch and the

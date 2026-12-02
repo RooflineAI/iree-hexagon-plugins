@@ -27,7 +27,8 @@ std::string refuseMergedLevels(
 // of the resident values.
 std::optional<int64_t> mergedResidentBytes(
     ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels,
-    ArrayRef<SmallVector<bool>> inPlace, ArrayRef<bool> live);
+    ArrayRef<SmallVector<bool>> inPlace, ArrayRef<bool> live,
+    SmallVectorImpl<int64_t> *outLevelCaps = nullptr);
 // TargetBackend::mergedStagedBinding: dispatch_resources' staged_binding.
 std::optional<IREE::HAL::MegakernelStaging>
 mergedStagedBinding(IREE::HAL::ExecutableExportOp exportOp);

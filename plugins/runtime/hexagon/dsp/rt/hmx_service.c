@@ -28,7 +28,8 @@ void hexagon_runtime_hmx_setup_read_f16(uint8_t *config) {
   memset(config, 0, 256);
   for (uint32_t c = 0; c < 32; ++c)
     config[c * 4 + 1] = 0x3c;
-  hexagon_runtime_hmx_await(hexagon_runtime_hmx_post(load_read_config, config));
+  hexagon_runtime_hmx_await(
+      hexagon_runtime_hmx_post_config(load_read_config, config));
 }
 
 typedef struct {

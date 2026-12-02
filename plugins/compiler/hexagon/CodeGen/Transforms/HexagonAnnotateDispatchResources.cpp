@@ -189,6 +189,9 @@ struct DispatchResources {
   bool pipelinedWorkgroups = false;
   int64_t persistentVtcmBytes = 0;
   int64_t persistentSlotBytes = 0;
+  int64_t inputSlotBytes = 0;
+  int64_t ringReleaseHmxCount = 0;
+  int64_t ringLeadingProducers = -1;
   /// Whether every pipelined entry's prepare reads only constants; unset
   /// without one.
   std::optional<bool> constantPrepare;
@@ -221,6 +224,19 @@ LogicalResult collectResources(FunctionOpInterface funcOp, SymbolTable &symbols,
         std::max(resources.persistentSlotBytes, slot.getInt());
     resources.constantPrepare = resources.constantPrepare.value_or(true) &&
                                 funcOp->hasAttr("hexagon.constant_prepare");
+  }
+  if (auto input = funcOp->getAttrOfType<IntegerAttr>(
+          "hexagon.input_slot_bytes")) {
+    resources.inputSlotBytes =
+        std::max(resources.inputSlotBytes, input.getInt());
+  }
+  if (auto rel = funcOp->getAttrOfType<IntegerAttr>(
+          "hexagon.ring_release_hmx_count")) {
+    resources.ringReleaseHmxCount = rel.getInt();
+  }
+  if (auto lead = funcOp->getAttrOfType<IntegerAttr>(
+          "hexagon.ring_leading_producers")) {
+    resources.ringLeadingProducers = lead.getInt();
   }
   WalkResult walkResult = funcOp.walk([&](Operation *op) {
     if (isHmxOp(op)) {
@@ -291,6 +307,29 @@ LogicalResult collectResources(FunctionOpInterface funcOp, SymbolTable &symbols,
                                   : resources.persistentVtcmBytes;
         fixedBytes = std::max<int64_t>(fixedBytes, offset.getZExtValue() +
                                                        bytes.getZExtValue());
+        return WalkResult::advance();
+      }
+      if (name == kVtcmInputFnName) {
+        APInt scratchEnd, bytes;
+        if (callOp.getNumOperands() != 3 ||
+            !matchPattern(callOp.getOperand(1), m_ConstantInt(&scratchEnd)) ||
+            !matchPattern(callOp.getOperand(2), m_ConstantInt(&bytes)) ||
+            scratchEnd.isNegative() || bytes.isNegative() ||
+            scratchEnd.getLimitedValue() > UINT32_MAX - 2047 ||
+            bytes.getLimitedValue() >
+                (UINT32_MAX - 2047 - scratchEnd.getLimitedValue()) / 2 ||
+            scratchEnd.getZExtValue() % 128) {
+          op->emitError(
+              "input VTCM needs constant, nonnegative bounds fitting "
+              "the DSP address space and a 128-byte aligned offset");
+          return WalkResult::interrupt();
+        }
+        int64_t aligned = llvm::alignTo<2048>(bytes.getZExtValue());
+        resources.inputSlotBytes = std::max<int64_t>(resources.inputSlotBytes,
+                                                     aligned);
+        resources.persistentVtcmBytes = std::max<int64_t>(
+            resources.persistentVtcmBytes,
+            scratchEnd.getZExtValue() + 2 * aligned);
         return WalkResult::advance();
       }
       if (name == kVtcmAllocFnName) {
@@ -425,7 +464,9 @@ struct HexagonAnnotateDispatchResourcesPass
               resources.persistentSlotBytes,
               resources.pipelinedWorkgroups &&
                   resources.constantPrepare.value_or(false),
-              stagedBinding, stagingWorkgroups));
+              stagedBinding, stagingWorkgroups, resources.inputSlotBytes,
+              resources.ringReleaseHmxCount, resources.ringLeadingProducers,
+              /*ringVtcmOffset=*/0, /*ringVtcmBytes=*/0));
     }
   }
 };

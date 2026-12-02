@@ -18,6 +18,7 @@ extern "C" {
 #endif // __cplusplus
 
 struct hexagon_rt_worker_s;
+struct hexagon_rt_team_task_s;
 
 /**
  * @brief Contiguous piece of VTCM the runtime carves out of the global VTCM
@@ -49,6 +50,11 @@ typedef struct hexagon_rt_vtcm_partition_s {
   size_t shared_size;
   char *persistent_base;
   size_t persistent_size;
+  /// Master-ring weight slot for the current workgroup (NULL off the ring).
+  char *input_base;
+  size_t input_size;
+  /// Owning team task when running on the worker team or master ring.
+  struct hexagon_rt_team_task_s *task;
   /// the team worker running the workgroup, NULL off the team: the workgroup
   /// runtime calls find their worker here (worker_team.h), not in QuRT's TLS
   struct hexagon_rt_worker_s *worker;
@@ -197,6 +203,13 @@ void *hexagon_runtime_vtcm_shared(
 void *hexagon_runtime_vtcm_persistent(
     const hexagon_executable_workgroup_state_t *workgroup_state, size_t offset,
     size_t nbytes);
+
+// Immutable input storage (weights): from the master-owned weight ring when
+// active on a merged dispatch, else at scratch_end + slot * align_up(nbytes)
+// inside the worker's persistent storage.
+void *hexagon_runtime_vtcm_input(
+    const hexagon_executable_workgroup_state_t *workgroup_state,
+    size_t scratch_end, size_t nbytes);
 
 // A merged dispatch's view of its partition for one call: the partition, its
 // dispatch-shared storage the call's nbytes from offset on, its persistent

@@ -42,13 +42,14 @@ uint32_t hexagon_runtime_dma2d_start_counted(
 // The token of a transfer that is done: what hexagon_runtime_dma2d_start_now
 // returns for a copy it made at once. UserDMA's tokens are a thread's
 // wrapping count, and a wait reads only their index in its ring of a
-// power-of-two capacity (hexagon-mlir's RingBuffer), so generated code holds
-// a real token of this value as 0x7FFFFFFF, the same slot
-// (hexagon_rt_dma_token).
+// power-of-two capacity (hexagon-mlir's RingBuffer), so generated code masks
+// real tokens with 0x7FFFFFFF, the same slot (hexagon_rt_dma_token), leaving
+// HEXAGON_RT_DMA_DONE and HEXAGON_RT_DMA_ERROR disjoint from all real tokens.
 #define HEXAGON_RT_DMA_DONE UINT32_MAX
+#define HEXAGON_RT_DMA_ERROR (UINT32_MAX - 1u)
 
 static inline uint32_t hexagon_rt_dma_token(uint32_t token) {
-  return token == HEXAGON_RT_DMA_DONE ? 0x7FFFFFFFu : token;
+  return token & 0x7FFFFFFFu;
 }
 
 // hexagon_runtime_dma2d_start_counted for a copy its workgroup waits on at
@@ -69,5 +70,9 @@ uint32_t hexagon_runtime_dma2d_start_now(
 // hexagon_runtime_dma_wait for the tokens generated code holds: returns at
 // once for HEXAGON_RT_DMA_DONE.
 void hexagon_runtime_dma_finish(uint32_t token);
+
+// Non-blocking completion check on the issuing thread: true for
+// HEXAGON_RT_DMA_DONE or a completed transfer.
+bool hexagon_runtime_dma_poll(uint32_t token);
 
 #endif // HEXAGON_DSP_RT_DMA_H

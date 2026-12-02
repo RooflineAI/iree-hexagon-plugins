@@ -151,7 +151,12 @@ def IREEHexagon_DispatchResourcesAttr :
     DefaultValuedParameter<"int64_t", "0">:$persistent_slot_bytes,
     DefaultValuedParameter<"bool", "false">:$constant_prepare,
     DefaultValuedParameter<"int64_t", "-1">:$staged_binding,
-    DefaultValuedParameter<"int64_t", "0">:$staging_workgroups
+    DefaultValuedParameter<"int64_t", "0">:$staging_workgroups,
+    DefaultValuedParameter<"int64_t", "0">:$input_slot_bytes,
+    DefaultValuedParameter<"int64_t", "0">:$ring_release_hmx_count,
+    DefaultValuedParameter<"int64_t", "-1">:$ring_leading_producers,
+    DefaultValuedParameter<"int64_t", "0">:$ring_vtcm_offset,
+    DefaultValuedParameter<"int64_t", "0">:$ring_vtcm_bytes
   );
   let assemblyFormat = [{
     `<` `hvx` `=` $hvx `,` `hmx` `=` $hmx `,`
@@ -163,7 +168,12 @@ def IREEHexagon_DispatchResourcesAttr :
     (`,` `persistent_slot_bytes` `=` $persistent_slot_bytes^)?
     (`,` `constant_prepare` `=` $constant_prepare^)?
     (`,` `staged_binding` `=` $staged_binding^)?
-    (`,` `staging_workgroups` `=` $staging_workgroups^)? `>`
+    (`,` `staging_workgroups` `=` $staging_workgroups^)?
+    (`,` `input_slot_bytes` `=` $input_slot_bytes^)?
+    (`,` `ring_release_hmx_count` `=` $ring_release_hmx_count^)?
+    (`,` `ring_leading_producers` `=` $ring_leading_producers^)?
+    (`,` `ring_vtcm_offset` `=` $ring_vtcm_offset^)?
+    (`,` `ring_vtcm_bytes` `=` $ring_vtcm_bytes^)? `>`
   }];
   let genVerifyDecl = 1;
   let extraClassDeclaration = [{

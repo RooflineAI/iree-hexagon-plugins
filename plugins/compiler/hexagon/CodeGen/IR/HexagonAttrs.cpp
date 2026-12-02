@@ -49,7 +49,9 @@ LogicalResult DispatchResourcesAttr::verify(
     int64_t threads, int64_t vtcmBytes, int64_t sharedVtcmBytes,
     bool orderedWorkgroups, int64_t persistentVtcmBytes,
     bool pipelinedWorkgroups, int64_t persistentSlotBytes, bool constantPrepare,
-    int64_t stagedBinding, int64_t stagingWorkgroups) {
+    int64_t stagedBinding, int64_t stagingWorkgroups, int64_t inputSlotBytes,
+    int64_t ringReleaseHmxCount, int64_t ringLeadingProducers,
+    int64_t ringVtcmOffset, int64_t ringVtcmBytes) {
   if (threads < 1)
     return emitError() << "threads must be at least 1, got " << threads;
   if (sharedVtcmBytes < 0 || sharedVtcmBytes > UINT32_MAX - 2047)
@@ -73,6 +75,21 @@ LogicalResult DispatchResourcesAttr::verify(
     return emitError() << "staged_binding needs shared_vtcm_bytes";
   if (stagingWorkgroups < 0 || (stagingWorkgroups && stagedBinding < 0))
     return emitError() << "staging_workgroups needs staged_binding";
+  if (inputSlotBytes < 0 || inputSlotBytes > persistentVtcmBytes / 2)
+    return emitError()
+           << "input_slot_bytes must fit twice within persistent_vtcm_bytes";
+  if (ringReleaseHmxCount < 0)
+    return emitError() << "ring_release_hmx_count must be nonnegative";
+  if (ringLeadingProducers < -1)
+    return emitError() << "ring_leading_producers must be at least -1";
+  if (ringVtcmOffset < 0 || ringVtcmBytes < 0 ||
+      (ringVtcmBytes &&
+       ((ringVtcmOffset & 2047) || (ringVtcmBytes & 2047) ||
+        ringVtcmOffset > sharedVtcmBytes ||
+        ringVtcmBytes > sharedVtcmBytes - ringVtcmOffset)))
+    return emitError()
+           << "ring_vtcm_offset/bytes must be 2 KiB aligned inside "
+              "shared_vtcm_bytes";
 
   return success();
 }

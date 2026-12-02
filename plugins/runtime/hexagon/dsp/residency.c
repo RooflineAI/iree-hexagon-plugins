@@ -176,6 +176,13 @@ int hexagon_dsp_residency_set_budget(hexagon_dsp_residency_t *residency,
   return AEE_SUCCESS;
 }
 
+uint64_t hexagon_dsp_residency_get_budget(hexagon_dsp_residency_t *residency) {
+  qurt_mutex_lock(&residency->mutex);
+  uint64_t budget = residency->budget;
+  qurt_mutex_unlock(&residency->mutex);
+  return budget;
+}
+
 /// hexagon_dsp_residency_acquire with the mutex held
 static int
 hexa_residency_acquire_locked(hexagon_dsp_residency_t *residency, int fd,

@@ -65,7 +65,7 @@ static_assert(static_cast<uint32_t>(LibraryBuilder::Version::LATEST) ==
 
 // guard against struct layout changes
 static_assert(
-    sizeof(hexagon_executable_dispatch_attrs_t) == 48 &&
+    sizeof(hexagon_executable_dispatch_attrs_t) == 56 &&
         offsetof(hexagon_executable_dispatch_attrs_t, hexagon_flags) == 0 &&
         offsetof(hexagon_executable_dispatch_attrs_t, vtcm_bytes) == 8 &&
         offsetof(hexagon_executable_dispatch_attrs_t, threads) == 16 &&
@@ -74,7 +74,9 @@ static_assert(
         offsetof(hexagon_executable_dispatch_attrs_t, shared_vtcm_bytes) ==
             32 &&
         offsetof(hexagon_executable_dispatch_attrs_t, persistent_vtcm_bytes) ==
-            40,
+            40 &&
+        offsetof(hexagon_executable_dispatch_attrs_t, ring_vtcm_offset) == 48 &&
+        offsetof(hexagon_executable_dispatch_attrs_t, ring_vtcm_bytes) == 52,
     "dispatch attrs layout differs from LibraryBuilder");
 static_assert(
     static_cast<uint64_t>(
@@ -300,6 +302,10 @@ static void buildExecutableMetadata(llvm::Module &llvmModule,
       dispatchAttrs.hexagonFlags = flags;
       dispatchAttrs.persistentVtcmBytes = resources.getPersistentVtcmBytes();
       dispatchAttrs.sharedVtcmBytes = resources.getSharedVtcmBytes();
+      dispatchAttrs.ringVtcmOffset =
+          static_cast<uint32_t>(resources.getRingVtcmOffset());
+      dispatchAttrs.ringVtcmBytes =
+          static_cast<uint32_t>(resources.getRingVtcmBytes());
       dispatchAttrs.vtcmBytes = static_cast<uint64_t>(resources.getVtcmBytes());
       dispatchAttrs.threads = static_cast<uint64_t>(resources.getThreads());
     }

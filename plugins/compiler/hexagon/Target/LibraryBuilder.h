@@ -49,10 +49,14 @@ public:
     // Dispatch-shared VTCM and ordered workgroups.
     HEXAGON_3 = 0x4858'0003u,
 
+    // Persistent per-worker storage and prepare/execute.
+    HEXAGON_4 = 0x4858'0004u,
+    // Weight-ring VTCM offset and size.
+    HEXAGON_5 = 0x4858'0005u,
+
     // Pinned to the latest version.
     // Requires that the runtime be compiled with the same version.
-    HEXAGON_4 = 0x4858'0004u,
-    LATEST = HEXAGON_4,
+    LATEST = HEXAGON_5,
   };
 
   // hexagon_dispatch_flags_t
@@ -85,6 +89,8 @@ public:
     uint64_t readOnlyBindings = 0;
     uint64_t sharedVtcmBytes = 0;
     uint64_t persistentVtcmBytes = 0;
+    uint32_t ringVtcmOffset = 0;
+    uint32_t ringVtcmBytes = 0;
   };
 
   LibraryBuilder(llvm::Module *module, Version version = Version::LATEST)

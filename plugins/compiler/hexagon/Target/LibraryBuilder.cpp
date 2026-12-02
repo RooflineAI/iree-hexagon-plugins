@@ -53,6 +53,8 @@ static llvm::StructType *makeImportTableType(llvm::LLVMContext &context) {
 //   i64,     // read_only_bindings
 //   i64,     // shared_vtcm_bytes
 //   i64,     // persistent_vtcm_bytes
+//   i32,     // ring_vtcm_offset
+//   i32,     // ring_vtcm_bytes
 // }
 // Must match hexagon/dsp/rt/executable_library.h;
 // HexagonExecutableSerialization checks the offsets at build time.
@@ -61,6 +63,7 @@ static llvm::StructType *makeDispatchAttrsType(llvm::LLVMContext &context) {
           context, "hexagon_executable_dispatch_attrs_t")) {
     return existingType;
   }
+  auto *i32Type = llvm::IntegerType::getInt32Ty(context);
   auto *i64Type = llvm::IntegerType::getInt64Ty(context);
   auto *type = llvm::StructType::create(context,
                                         {
@@ -70,6 +73,8 @@ static llvm::StructType *makeDispatchAttrsType(llvm::LLVMContext &context) {
                                             i64Type, // read_only_bindings
                                             i64Type, // shared_vtcm_bytes
                                             i64Type, // persistent_vtcm_bytes
+                                            i32Type, // ring_vtcm_offset
+                                            i32Type, // ring_vtcm_bytes
                                         },
                                         "hexagon_executable_dispatch_attrs_t",
                                         /*isPacked=*/false);
@@ -279,6 +284,8 @@ LibraryBuilder::buildLibraryV0ExportTable(std::string libraryName) {
             // shared_vtcm_bytes=
             llvm::ConstantInt::get(i64Type, dispatch.attrs.sharedVtcmBytes),
             llvm::ConstantInt::get(i64Type, dispatch.attrs.persistentVtcmBytes),
+            llvm::ConstantInt::get(i32Type, dispatch.attrs.ringVtcmOffset),
+            llvm::ConstantInt::get(i32Type, dispatch.attrs.ringVtcmBytes),
         }));
   }
   llvm::Constant *exportAttrs = createArrayConstant(

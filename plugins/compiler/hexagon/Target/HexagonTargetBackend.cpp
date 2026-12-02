@@ -119,8 +119,9 @@ public:
   std::optional<int64_t> mergedResidentBytes(
       llvm::ArrayRef<llvm::SmallVector<HAL::ExecutableExportOp>> levels,
       llvm::ArrayRef<llvm::SmallVector<bool>> inPlace,
-      llvm::ArrayRef<bool> live) const override {
-    return target::mergedResidentBytes(levels, inPlace, live);
+      llvm::ArrayRef<bool> live,
+      llvm::SmallVectorImpl<int64_t> *outLevelCaps = nullptr) const override {
+    return target::mergedResidentBytes(levels, inPlace, live, outLevelCaps);
   }
 
   std::optional<HAL::MegakernelStaging>

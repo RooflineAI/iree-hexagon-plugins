@@ -90,6 +90,10 @@ typedef struct hexagon_dsp_command_buffer_s {
   int *const_reads;
   uint32_t *const_read_cmds;
   uint32_t num_const_reads;
+  /// true once this command buffer is known to exceed the residency budget
+  /// so subsequent executions skip the non-paged attempt (avoiding futile
+  /// HAP_mmap2/munmap2 thrashing and preserving the Belady cache across calls)
+  bool pages_constants;
 } hexagon_dsp_command_buffer_t;
 
 /**
@@ -524,6 +528,7 @@ int hexagon_dsp_command_buffer_create(remote_handle64 rpc_handle,
   command_buffer->const_reads = NULL;
   command_buffer->const_read_cmds = NULL;
   command_buffer->num_const_reads = 0;
+  command_buffer->pages_constants = false;
   err = hexa_cmd_buf_collect(command_buffer->cmd_buf_data, cmd_buf_size,
                              /*read_only_constants=*/false,
                              &command_buffer->direct_bufs,
@@ -709,6 +714,8 @@ typedef struct hexa_cmd_buf_task_s {
   size_t slice_bytes;
   size_t shared_bytes;
   size_t persistent_bytes;
+  uint32_t ring_vtcm_offset;
+  uint32_t ring_vtcm_bytes;
   bool pipelined_workgroups;
   hexagon_rt_prof_zones_t worker_zones[HEXAGON_RT_TEAM_WORKERS];
   /// each worker's timed call of a merged dispatch, when profiled
@@ -920,6 +927,8 @@ static int hexa_cmd_buf_prepare_dispatch(
       hexagon_dsp_function_get_attrs(function);
   task->shared_bytes = 0;
   task->persistent_bytes = 0;
+  task->ring_vtcm_offset = 0;
+  task->ring_vtcm_bytes = 0;
   task->pipelined_workgroups = false;
   task->ordered_workgroups = false;
   *out_vtcm_bytes = HEXAGON_RT_VTCM_PARTITION_ALL;
@@ -944,6 +953,16 @@ static int hexa_cmd_buf_prepare_dispatch(
       return AEE_EBADPARM;
     task->persistent_bytes =
         (attrs->persistent_vtcm_bytes + 2047) & ~(size_t)2047;
+    if (attrs->ring_vtcm_bytes) {
+      if ((attrs->ring_vtcm_offset & 2047u) ||
+          (attrs->ring_vtcm_bytes & 2047u) ||
+          (size_t)attrs->ring_vtcm_offset > task->shared_bytes ||
+          (size_t)attrs->ring_vtcm_bytes >
+              task->shared_bytes - (size_t)attrs->ring_vtcm_offset)
+        return AEE_EBADPARM;
+      task->ring_vtcm_offset = attrs->ring_vtcm_offset;
+      task->ring_vtcm_bytes = attrs->ring_vtcm_bytes;
+    }
     if (task->pipelined_workgroups && (*out_uses_hmx || attrs->threads != 1))
       return AEE_EBADPARM;
     if (task->ordered_workgroups && attrs->threads != 1)
@@ -1054,6 +1073,7 @@ static void hexa_cmd_buf_finish_dispatch(hexa_cmd_buf_sched_t *sched,
   if (task->state == HEXA_CMD_BUF_TASK_FAILED) {
     sched->status = AEE_EFAILED;
   }
+  hexagon_rt_ring_drain(&task->team_task);
   sched->vtcm_in_use -= task->vtcm_partition.size;
   hexagon_rt_release_vtcm_partition(&sched->vtcm_spare, &task->vtcm_partition);
   hexa_cmd_buf_release_paged(task);
@@ -1081,11 +1101,22 @@ static int hexa_cmd_buf_run_workgroup(void *argument, uint32_t index,
   HEXAGON_ALIGNAS(16)
   hexagon_executable_dispatch_state_t dispatch = task->dispatch_state;
   hexagon_rt_vtcm_partition_t partition = task->vtcm_partition;
-  if (partition.base)
-    partition.base += task->shared_bytes + worker * task->slice_bytes;
+  if (partition.base) {
+    // When a weight ring is active, place worker slices right after the
+    // base shared region (at ring_vtcm_offset) and the ring at the top of the
+    // partition so non-pipelined shared-scratch calls can span across the
+    // inactive resident region and idle worker slices behind a barrier.
+    size_t workers_offset = task->ring_vtcm_bytes
+                                ? (size_t)task->ring_vtcm_offset
+                                : task->shared_bytes;
+    partition.base += workers_offset + worker * task->slice_bytes;
+  }
   partition.size = task->slice_bytes;
   partition.persistent_base = partition.base;
   partition.persistent_size = task->persistent_bytes;
+  partition.input_base = NULL;
+  partition.input_size = 0;
+  partition.task = &task->team_task;
   partition.worker = self;
   hexagon_rt_vtcm_partition_reset(&partition);
   uint32_t x = index % dispatch.workgroup_count_x;
@@ -1144,6 +1175,33 @@ static int hexa_cmd_buf_run_workgroup(void *argument, uint32_t index,
       __atomic_fetch_sub(&task->workgroups_left, 1, __ATOMIC_ACQ_REL) == 1)
     hexa_cmd_buf_finish_kernel_record(task);
   return error;
+}
+
+static int hexa_cmd_buf_ring_prepare(void *argument, uint32_t index) {
+  hexa_cmd_buf_task_t *task = argument;
+  HEXAGON_ALIGNAS(16)
+  hexagon_executable_dispatch_state_t dispatch = task->dispatch_state;
+  hexagon_rt_vtcm_partition_t partition = task->vtcm_partition;
+  partition.base = NULL;
+  partition.size = 0;
+  partition.persistent_base = NULL;
+  partition.persistent_size = 0;
+  partition.input_base = NULL;
+  partition.input_size = 0;
+  partition.task = &task->team_task;
+  partition.worker = NULL;
+  uint32_t x = index % dispatch.workgroup_count_x;
+  index /= dispatch.workgroup_count_x;
+  uint32_t y = index % dispatch.workgroup_count_y;
+  uint32_t z = index / dispatch.workgroup_count_y;
+  HEXAGON_ALIGNAS(16)
+  hexagon_executable_workgroup_state_t workgroup = {.workgroup_id_x = x,
+                                                    .workgroup_id_y = y,
+                                                    .workgroup_id_z = z,
+                                                    .processor_id = 0,
+                                                    .vtcm_partition =
+                                                        &partition};
+  return task->dispatch_func(task->environment, &dispatch, &workgroup);
 }
 
 static void hexa_cmd_buf_finish_worker(void *argument, uint32_t worker) {
@@ -1363,7 +1421,17 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
       if (workers > slices)
         workers = (uint32_t)slices;
     }
-    vtcm_bytes = task->shared_bytes + task->slice_bytes * workers;
+    // When the worker team is capped below HEXAGON_RT_TEAM_WORKERS (e.g., 5
+    // workers on 6-HVX V79), keep the full 6-slice VTCM reservation when it
+    // fits so compiler-planned shared-scratch and ring offsets stay in bounds.
+    uint32_t vtcm_slices = workers;
+    if (workers == team_workers && team_workers < HEXAGON_RT_TEAM_WORKERS &&
+        task->slice_bytes &&
+        task->shared_bytes + task->slice_bytes * HEXAGON_RT_TEAM_WORKERS <=
+            sched->vtcm_pool_size) {
+      vtcm_slices = HEXAGON_RT_TEAM_WORKERS;
+    }
+    vtcm_bytes = task->shared_bytes + task->slice_bytes * vtcm_slices;
   } else {
     if (vtcm_bytes != HEXAGON_RT_VTCM_PARTITION_ALL)
       vtcm_bytes += task->shared_bytes;
@@ -1419,7 +1487,10 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
   }
   sched->vtcm_in_use += task->vtcm_partition.size;
   task->vtcm_partition.shared_base = task->vtcm_partition.base;
-  task->vtcm_partition.shared_size = task->shared_bytes;
+  task->vtcm_partition.shared_size =
+      (use_team && task->ring_vtcm_bytes)
+          ? (task->vtcm_partition.size - task->ring_vtcm_bytes)
+          : task->shared_bytes;
   task->vtcm_partition.persistent_base =
       task->vtcm_partition.base ? task->vtcm_partition.base + task->shared_bytes
                                 : NULL;
@@ -1463,6 +1534,16 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
       task->pipelined_workgroups ? hexa_cmd_buf_run_workgroup : NULL;
   task->team_task.finish =
       task->pipelined_workgroups ? hexa_cmd_buf_finish_worker : NULL;
+  task->team_task.ring_prepare =
+      task->ring_vtcm_bytes ? hexa_cmd_buf_ring_prepare : NULL;
+  task->team_task.ring.base =
+      task->ring_vtcm_bytes && task->vtcm_partition.shared_base
+          ? task->vtcm_partition.shared_base +
+                (use_team
+                     ? (task->vtcm_partition.size - task->ring_vtcm_bytes)
+                     : (size_t)task->ring_vtcm_offset)
+          : NULL;
+  task->team_task.ring.cap = task->ring_vtcm_bytes;
   task->team_task.context = task;
   task->team_task.workgroups = (uint32_t)workgroups;
   task->team_task.workers = workers;
@@ -1803,7 +1884,7 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
  * reads several allocations, which get unmapped between their reads.
  */
 static int
-hexa_cmd_buf_exec_buf(const hexagon_dsp_command_buffer_t *command_buffer,
+hexa_cmd_buf_exec_buf(hexagon_dsp_command_buffer_t *command_buffer,
                       const uint8_t *bind_tab_data, int bind_tab_size,
                       hexagon_rt_prof_context_t *prof_context) {
   // Set up binding table for access by index.
@@ -1838,8 +1919,24 @@ hexa_cmd_buf_exec_buf(const hexagon_dsp_command_buffer_t *command_buffer,
   // map and invalidate cache of all buffers used by the command buffer
   hexagon_rt_prof_record_t *prof_invalidate_record =
       profiler_measurement_start(prof_context, MEMORY_MANAGEMENT, NULL);
+  bool start_paged =
+      __atomic_load_n(&command_buffer->pages_constants, __ATOMIC_RELAXED);
+  if (!start_paged && command_buffer->num_const_bufs > 0) {
+    uint64_t budget = hexagon_dsp_residency_get_budget(bufs.residency);
+    uint64_t const_bytes = 0;
+    for (uint32_t idx = 0; idx < command_buffer->num_const_bufs; ++idx) {
+      if (command_buffer->const_bufs[idx].fd != -1) {
+        const_bytes += command_buffer->const_bufs[idx].alloc_size;
+      }
+    }
+    if (budget > 0 && const_bytes > budget) {
+      start_paged = true;
+      __atomic_store_n(&command_buffer->pages_constants, true,
+                       __ATOMIC_RELAXED);
+    }
+  }
   int err = AEE_SUCCESS;
-  for (int attempt = 0; attempt < 2; ++attempt) {
+  for (int attempt = start_paged ? 1 : 0; attempt < 2; ++attempt) {
     // The second attempt pages the constants: each dispatch that reads one
     // holds it.
     bool page = attempt == 1;
@@ -1856,6 +1953,7 @@ hexa_cmd_buf_exec_buf(const hexagon_dsp_command_buffer_t *command_buffer,
     if (err != AEE_EWOULDBLOCK) {
       break;
     }
+    __atomic_store_n(&command_buffer->pages_constants, true, __ATOMIC_RELAXED);
   }
   if (err == AEE_EWOULDBLOCK) {
     err = hexa_cmd_buf_residency_exceeded("command buffer");

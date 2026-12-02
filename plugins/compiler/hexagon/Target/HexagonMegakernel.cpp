@@ -64,10 +64,23 @@
 #include "hexagon/CodeGen/IR/HexagonAttrs.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/MathExtras.h"
 
 namespace mlir::iree_compiler::hexagon::target {
 namespace {
+
+static llvm::cl::opt<bool> clMegakernelWeightRing(
+    "iree-hexagon-megakernel-weight-ring",
+    llvm::cl::desc("Stream constant-prepare weights across a merged dispatch "
+                   "through a master-owned shared VTCM ring"),
+    llvm::cl::init(true));
+
+static llvm::cl::opt<unsigned> clMegakernelRingReserveKib(
+    "iree-hexagon-megakernel-ring-reserve-kib",
+    llvm::cl::desc("Minimum VTCM (KiB) reserved for the master-owned weight "
+                   "ring when sizing resident activations (0 = 6-slot minimum)"),
+    llvm::cl::init(0));
 
 using hexagon::codegen::HexagonDispatchABI;
 using IREE::Hexagon::DispatchResourcesAttr;
@@ -80,6 +93,7 @@ constexpr int64_t kViewBytes = 64;
 // shortcut: the OnePlus 13's v79 VTCM pool, as iree-v2's
 // --roof-hexagon-vtcm-bytes; read it from the target once the target carries it.
 constexpr int64_t kVtcmPoolBytes = 8 << 20;
+constexpr int64_t kMaxWeightRingBytes = 4 << 20;
 
 DispatchResourcesAttr resourcesOf(IREE::HAL::ExecutableExportOp exportOp) {
   return exportOp->getAttrOfType<DispatchResourcesAttr>(
@@ -88,24 +102,67 @@ DispatchResourcesAttr resourcesOf(IREE::HAL::ExecutableExportOp exportOp) {
 
 // How many workers the pool holds slices of |own| bytes for beside |shared|.
 int64_t workersFor(int64_t own, int64_t shared) {
-  int64_t left = std::max<int64_t>(kVtcmPoolBytes - shared, 0);
+  if (shared > kVtcmPoolBytes) {
+    return 0;
+  }
+  int64_t left = kVtcmPoolBytes - shared;
   return own ? std::min(kWorkers, left / own) : kWorkers;
 }
 
+// Whether a call's immutable inputs can stream through the master-owned ring.
+bool isRingCandidate(DispatchResourcesAttr r) {
+  return clMegakernelWeightRing && r && r.getPipelinedWorkgroups() &&
+         r.getConstantPrepare() && r.getInputSlotBytes() > 0;
+}
+
+int64_t inputOf(DispatchResourcesAttr r) {
+  return llvm::alignTo(r.getInputSlotBytes(), 2048);
+}
+
 // A worker's slice: its persistent slots first, the bytes it allocates
-// after them (HexagonAnnotateDispatchResources).
-int64_t persistentOf(DispatchResourcesAttr r) {
-  return llvm::alignTo(r.getPersistentVtcmBytes(), 2048);
+// after them (HexagonAnnotateDispatchResources). When the master-owned ring
+// carries a call's immutable inputs, the two input slots leave per-worker VTCM.
+int64_t persistentOf(DispatchResourcesAttr r, bool useRing = false) {
+  int64_t bytes = llvm::alignTo(r.getPersistentVtcmBytes(), 2048);
+  if (useRing && isRingCandidate(r)) {
+    bytes -= 2 * inputOf(r);
+  }
+  return bytes;
 }
 int64_t scratchOf(DispatchResourcesAttr r) {
-  return llvm::alignTo(r.getVtcmBytes(), 2048) - persistentOf(r);
+  return llvm::alignTo(r.getVtcmBytes(), 2048) - persistentOf(r, false);
+}
+
+// A non-pipelined call with no shared VTCM of its own and large per-worker
+// scratch (> 256 KiB) takes its scratch from the shared VTCM region (one
+// slice per worker) so it shares space across barriers with other levels'
+// shared VTCM instead of inflating every worker's private slice across the
+// whole megakernel.
+bool usesSharedScratch(DispatchResourcesAttr r) {
+  if (!r || r.getPipelinedWorkgroups() || r.getSharedVtcmBytes() > 0) {
+    return false;
+  }
+  int64_t sc = scratchOf(r);
+  return sc > (256 << 10) && workersFor(sc, 0) >= kWorkers;
+}
+
+int64_t sharedWidthOf(DispatchResourcesAttr r) {
+  if (usesSharedScratch(r)) {
+    return kWorkers * scratchOf(r);
+  }
+  return llvm::alignTo(r.getSharedVtcmBytes(), 2048);
 }
 
 // What each of a call's two slots takes of its pool, the first bytes or the
 // last (pipeline_workgroups' persistent_slot_bytes): all of it if unknown.
-int64_t slotOf(DispatchResourcesAttr r) {
+int64_t slotOf(DispatchResourcesAttr r, bool useRing = false) {
   int64_t bytes = r.getPersistentSlotBytes();
-  return bytes ? int64_t(llvm::alignTo(bytes, 2048)) : persistentOf(r);
+  int64_t slot = bytes ? int64_t(llvm::alignTo(bytes, 2048))
+                       : persistentOf(r, false);
+  if (useRing && isRingCandidate(r)) {
+    slot = std::min(slot, persistentOf(r, true));
+  }
+  return slot;
 }
 
 // The merged area of persistent slots: the largest pool, and room for any
@@ -113,30 +170,61 @@ int64_t slotOf(DispatchResourcesAttr r) {
 // to the end. Calls of one dispatch share its layout, which keeps its slots
 // apart in its own pool.
 template <typename Exports>
-int64_t mergedPersistent(const Exports &exports) {
-  int64_t pool = 0, first = 0, second = 0;
+int64_t mergedPersistent(const Exports &exports, bool useRing = false) {
+  int64_t pool = 0, ringPool = 0, first = 0, second = 0;
   llvm::SmallPtrSet<Operation *, 8> seen;
   for (IREE::HAL::ExecutableExportOp exportOp : exports) {
     DispatchResourcesAttr r = resourcesOf(exportOp);
-    if (!r.getPipelinedWorkgroups() || !seen.insert(exportOp.getOperation()).second) {
+    if (!r.getPipelinedWorkgroups() ||
+        !seen.insert(exportOp.getOperation()).second) {
       continue;
     }
-    pool = std::max(pool, persistentOf(r));
-    int64_t slot = slotOf(r);
+    int64_t ownPool = persistentOf(r, useRing);
+    pool = std::max(pool, ownPool);
+    // Ring calls do not prepare on workers, so two sequential ring calls never
+    // overlap slots, though a ring call executing in either slot may coexist
+    // with a non-ring pipelined call preparing/retiring in the opposite slot
+    // (ringPool + first; slot 1 moves to persistent - ownPool).
+    if (useRing && isRingCandidate(r)) {
+      ringPool = std::max(ringPool, ownPool);
+      continue;
+    }
+    int64_t slot = slotOf(r, useRing);
+    if (r.getInputSlotBytes() > 0) {
+      pool = std::max(pool, 2 * slot);
+    }
     second = std::max(second, std::min(first, slot));
     first = std::max(first, slot);
   }
-  return std::max(pool, first + second);
+  return std::max({pool, first + second, first ? ringPool + first : int64_t(0)});
 }
 
 // The merged slice: the slots' area, then the most any call allocates.
 template <typename Exports>
-int64_t mergedSlice(const Exports &exports) {
+int64_t mergedSlice(const Exports &exports, bool useRing = false,
+                    ArrayRef<bool> sharedScratchFlags = {}) {
   int64_t scratch = 0;
-  for (IREE::HAL::ExecutableExportOp exportOp : exports) {
-    scratch = std::max(scratch, scratchOf(resourcesOf(exportOp)));
+  for (auto [i, exportOp] : llvm::enumerate(exports)) {
+    DispatchResourcesAttr r = resourcesOf(exportOp);
+    bool isShared = i < sharedScratchFlags.size() ? sharedScratchFlags[i]
+                                                  : usesSharedScratch(r);
+    if (!isShared) {
+      scratch = std::max(scratch, scratchOf(r));
+    }
   }
-  return mergedPersistent(exports) + scratch;
+  return mergedPersistent(exports, useRing) + scratch;
+}
+
+template <typename Exports>
+int64_t maxRingInput(const Exports &exports) {
+  int64_t maxInput = 0;
+  for (IREE::HAL::ExecutableExportOp exportOp : exports) {
+    DispatchResourcesAttr r = resourcesOf(exportOp);
+    if (isRingCandidate(r)) {
+      maxInput = std::max(maxInput, inputOf(r));
+    }
+  }
+  return maxInput;
 }
 
 } // namespace
@@ -166,31 +254,88 @@ namespace {
 // widest level's, without the calls |inPlace| flags), the widest of the
 // levels |live| flags (all if empty), and the most workers a call has alone.
 struct Fit {
-  int64_t slice = 0, shared = 0, liveShared = 0, alone = 0;
+  int64_t slice = 0, shared = 0, liveShared = 0, liveWindow = 0, alone = 0,
+          minRing = 0;
+  bool useRing = false;
+  SmallVector<int64_t> levelNormal;
+  SmallVector<int64_t> levelScratch;
 };
 Fit fitOf(ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels,
           ArrayRef<SmallVector<bool>> inPlace = {},
           ArrayRef<bool> live = {}) {
   Fit f;
   SmallVector<IREE::HAL::ExecutableExportOp> all;
+  SmallVector<bool> sharedFlags;
+  f.levelNormal.assign(levels.size(), 0);
+  f.levelScratch.assign(levels.size(), 0);
   for (auto [l, level] : llvm::enumerate(levels)) {
-    int64_t width = 0;
     for (auto [i, exportOp] : llvm::enumerate(level)) {
       DispatchResourcesAttr r = resourcesOf(exportOp);
       int64_t o = llvm::alignTo(r.getVtcmBytes(), 2048);
-      int64_t s = llvm::alignTo(r.getSharedVtcmBytes(), 2048);
+      int64_t sOrig = llvm::alignTo(r.getSharedVtcmBytes(), 2048);
+      // Only allow shared-scratch overlay when the call is sole in its level so
+      // it cannot overlap a concurrent sibling call's private worker slices.
+      bool sharedScratch = level.size() == 1 && usesSharedScratch(r);
+      int64_t s = sharedScratch ? sharedWidthOf(r) : sOrig;
       if (l >= inPlace.size() || !inPlace[l][i]) {
-        width += s;
+        if (sharedScratch) {
+          f.levelScratch[l] += s;
+        } else {
+          f.levelNormal[l] += s;
+        }
       }
-      f.alone = std::max(f.alone, workersFor(o, s));
+      f.alone = std::max(f.alone, workersFor(o, sOrig));
       all.push_back(exportOp);
+      sharedFlags.push_back(sharedScratch);
     }
+    if (l >= live.size() || live[l]) {
+      f.liveWindow = std::max(f.liveWindow, f.levelNormal[l]);
+    }
+  }
+  int64_t maxInput = maxRingInput(all);
+  if (maxInput > 0) {
+    int64_t ringSlice = mergedSlice(all, /*useRing=*/true, sharedFlags);
+    // When the weight ring is active, it sits at the top of the VTCM pool so
+    // non-pipelined shared-scratch calls can span across inactive resident
+    // VTCM and idle worker slices behind their barrier.
+    int64_t ringShared = 0, ringLiveScratchExtra = 0;
+    for (size_t l = 0; l < levels.size(); ++l) {
+      int64_t scratchExtra =
+          std::max<int64_t>(0, f.levelScratch[l] - kWorkers * ringSlice);
+      ringShared = std::max(ringShared, f.levelNormal[l] + scratchExtra);
+      if (l >= live.size() || live[l]) {
+        ringLiveScratchExtra = std::max(ringLiveScratchExtra, scratchExtra);
+      }
+    }
+    // Require room for at least one block per worker (up to 6) so all workers
+    // can execute ring workgroups concurrently without stalling in ring_acquire.
+    // Match emission's 2048-byte alignment, kWorkers slice reservation, and
+    // kMaxWeightRingBytes cap so planning never accepts a ring that emission
+    // cannot place.
+    int64_t minRing = std::min<int64_t>(kWorkers, 6) * maxInput;
+    int64_t ringOffset = llvm::alignTo(ringShared, 2048);
+    int64_t ringAvail = llvm::alignDown(
+        std::max<int64_t>(kVtcmPoolBytes - ringOffset - kWorkers * ringSlice,
+                          0),
+        2048);
+    if (std::min(ringAvail, kMaxWeightRingBytes) >= minRing &&
+        workersFor(ringSlice, ringOffset + minRing) >= f.alone) {
+      f.slice = ringSlice;
+      f.shared = ringOffset;
+      f.liveShared = f.liveWindow + ringLiveScratchExtra;
+      f.minRing = minRing;
+      f.useRing = true;
+      return f;
+    }
+  }
+  for (size_t l = 0; l < levels.size(); ++l) {
+    int64_t width = f.levelNormal[l] + f.levelScratch[l];
     f.shared = std::max(f.shared, width);
     if (l >= live.size() || live[l]) {
       f.liveShared = std::max(f.liveShared, width);
     }
   }
-  f.slice = mergedSlice(all);
+  f.slice = mergedSlice(all, /*useRing=*/false, sharedFlags);
   return f;
 }
 } // namespace
@@ -200,9 +345,10 @@ std::string refuseMergedLevels(
   // The runtime runs a dispatch on as many workers as the pool holds its
   // slices beside its shared bytes (dsp/command_buffer.c). A merged
   // dispatch's slice is mergedSlice's and its shared bytes its widest
-  // level's, so it must hold as many workers as each call would alone.
+  // level's (plus minRing when using the master-owned weight ring), so it must
+  // hold as many workers as each call would alone.
   Fit f = fitOf(levels);
-  if (workersFor(f.slice, f.shared) < f.alone) {
+  if (workersFor(f.slice, f.shared + f.minRing) < f.alone) {
     return "VTCM for fewer workers than a call alone";
   }
   return "";
@@ -210,11 +356,56 @@ std::string refuseMergedLevels(
 
 std::optional<int64_t> mergedResidentBytes(
     ArrayRef<SmallVector<IREE::HAL::ExecutableExportOp>> levels,
-    ArrayRef<SmallVector<bool>> inPlace, ArrayRef<bool> live) {
-  // The values go past the live levels' shared VTCM; the other levels' may
-  // run over them.
+    ArrayRef<SmallVector<bool>> inPlace, ArrayRef<bool> live,
+    SmallVectorImpl<int64_t> *outLevelCaps) {
+  // Resident values start at 0, and each level's non-in-place shared VTCM
+  // overlays inactive resident bytes starting past that level's live resident
+  // high-water mark. Reserve room for the master-owned weight ring so resident
+  // activations do not starve cross-op weight prefetch.
   Fit f = fitOf(levels, inPlace, live);
+  int64_t baseLeft = kVtcmPoolBytes - f.alone * f.slice;
   int64_t left = kVtcmPoolBytes - f.liveShared - f.alone * f.slice;
+  int64_t ringReserve = 0;
+  if (f.useRing) {
+    // Reserve the 6-slot minimum ring plus a 256 KiB prefetch cushion (or an
+    // explicit CLI floor) so resident activations never starve cross-op weight
+    // prefetch while still allowing large in-place activations (e.g. fc1 -> fc2)
+    // to stay resident in VTCM.
+    int64_t floor = clMegakernelRingReserveKib
+                        ? int64_t(clMegakernelRingReserveKib) << 10
+                        : f.minRing + (256 << 10);
+    int64_t reserve = std::max<int64_t>(f.minRing, floor);
+    ringReserve =
+        std::min(reserve, std::max<int64_t>(baseLeft - f.minRing, f.minRing));
+    baseLeft -= ringReserve;
+    left -= std::min(reserve, std::max<int64_t>(left - f.minRing, f.minRing));
+  }
+  if (outLevelCaps) {
+    outLevelCaps->resize(levels.size());
+    int64_t alignedBase = llvm::alignDown(std::max<int64_t>(baseLeft, 0), 2048);
+    for (size_t l = 0; l < levels.size(); ++l) {
+      int64_t cap = llvm::alignDown(
+          std::max<int64_t>(baseLeft - f.levelNormal[l], 0), 2048);
+      if (f.levelScratch[l] > 0) {
+        if (f.useRing) {
+          // Non-pipelined shared-scratch starts past residentLiveEnd[l] +
+          // levelNormal[l] and must finish before the ring at
+          // kVtcmPoolBytes - ringReserve.
+          int64_t avail = kVtcmPoolBytes - ringReserve - f.levelNormal[l] -
+                          f.levelScratch[l];
+          cap = std::min<int64_t>(
+              cap, llvm::alignDown(std::max<int64_t>(avail, 0), 2048));
+        } else {
+          cap = llvm::alignDown(
+              std::max<int64_t>(baseLeft - f.levelNormal[l] - f.levelScratch[l],
+                                0),
+              2048);
+        }
+      }
+      (*outLevelCaps)[l] = cap;
+    }
+    return alignedBase;
+  }
   return llvm::alignDown(std::max<int64_t>(left, 0), 2048);
 }
 
@@ -269,11 +460,209 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
   for (const Call &call : calls) {
     exports.push_back(call.exportOp);
   }
-  int64_t persistent = mergedPersistent(exports);
+  // A call in place: the value its shared VTCM stages is resident, at an
+  // offset its tiles' alignment divides (mergedStagedBinding), so its shared
+  // VTCM is that value, which the merge sized the window for.
+  auto stagedOn = [&](const Call &call) -> std::optional<int64_t> {
+    std::optional<IREE::HAL::MegakernelStaging> staged =
+        mergedStagedBinding(call.exportOp);
+    if (!staged || staged->binding >= int64_t(call.bindings.size())) {
+      return std::nullopt;
+    }
+    const Call::Binding &bd = call.bindings[staged->binding];
+    if (!bd.resident || *bd.length.constant != staged->bytes ||
+        *bd.resident % staged->alignment) {
+      return std::nullopt;
+    }
+    return *bd.resident;
+  };
+  // Resident values start at 0, in-place calls point directly at their
+  // resident value, and each level's non-in-place shared VTCM overlays
+  // inactive resident bytes starting past that level's live resident
+  // high-water mark (levelResEnd[level]). Non-pipelined shared-scratch calls
+  // follow and, when the weight ring is active, may also span across idle
+  // worker slices behind their level barrier.
+  SmallVector<int64_t> sharedAt(calls.size(), 0);
+  int64_t shared = 0, normalShared = 0, window = 0;
+  int64_t inPlace = 0;
+  DenseMap<int64_t, int64_t> levelCallCount;
+  for (const Call &call : calls) {
+    ++levelCallCount[call.level];
+  }
+  SmallVector<bool> callSharedScratch(calls.size(), false);
+  for (auto [k, call] : llvm::enumerate(calls)) {
+    callSharedScratch[k] = levelCallCount.lookup(call.level) == 1 &&
+                           usesSharedScratch(resourcesOf(call.exportOp));
+  }
+  auto callSharedWidth = [&](size_t k, DispatchResourcesAttr r) -> int64_t {
+    return callSharedScratch[k] ? sharedWidthOf(r)
+                                : llvm::alignTo(r.getSharedVtcmBytes(), 2048);
+  };
+  DenseMap<int64_t, int64_t> levelNormalEnd;
+  DenseMap<int64_t, int64_t> levelScratchWidth;
+  DenseMap<int64_t, int64_t> levelResEnd;
+  int64_t resident = 0;
+  for (const Call &call : calls) {
+    if (call.residentLive) {
+      int64_t &re = levelResEnd[call.level];
+      re = std::max(re, int64_t(llvm::alignTo(call.residentLiveEnd, 2048)));
+    }
+    for (const Call::Binding &bd : call.bindings) {
+      if (bd.resident) {
+        int64_t end = *bd.resident + *bd.length.constant;
+        resident = std::max(resident, end);
+        int64_t &re = levelResEnd[call.level];
+        re = std::max(re, int64_t(llvm::alignTo(end, 2048)));
+      }
+    }
+  }
+  resident = llvm::alignTo(resident, 2048);
+  for (auto [k, call] : llvm::enumerate(calls)) {
+    DispatchResourcesAttr r = resourcesOf(call.exportOp);
+    if (std::optional<int64_t> on = stagedOn(call)) {
+      sharedAt[k] = *on;
+      ++inPlace;
+      continue;
+    }
+    if (callSharedScratch[k]) {
+      levelScratchWidth[call.level] += callSharedWidth(k, r);
+      continue;
+    }
+    int64_t &end = levelNormalEnd[call.level];
+    if (end == 0) {
+      end = levelResEnd.lookup(call.level);
+    }
+    sharedAt[k] = end;
+    end += callSharedWidth(k, r);
+    normalShared = std::max(normalShared, end);
+  }
+  int64_t maxInput = maxRingInput(exports);
+  int64_t ringVtcmOffset = 0, ringVtcmBytes = 0;
+  bool useRing = false;
+  int64_t baseShared = std::max(normalShared, resident);
+  if (maxInput > 0) {
+    int64_t ringSlice = mergedSlice(exports, /*useRing=*/true, callSharedScratch);
+    int64_t neededBase = baseShared;
+    for (auto &[lvl, sw] : levelScratchWidth) {
+      int64_t start = std::max(levelNormalEnd.lookup(lvl),
+                               levelResEnd.lookup(lvl));
+      int64_t end = start + sw;
+      neededBase = std::max(neededBase, end - kWorkers * ringSlice);
+    }
+    int64_t offset = llvm::alignTo(neededBase, 2048);
+    int64_t avail = llvm::alignDown(
+        std::max<int64_t>(kVtcmPoolBytes - offset - kWorkers * ringSlice, 0),
+        2048);
+    int64_t bytes = std::min<int64_t>(avail, kMaxWeightRingBytes);
+    if (bytes >= kWorkers * maxInput) {
+      useRing = true;
+      baseShared = offset;
+      ringVtcmOffset = offset;
+      ringVtcmBytes = bytes;
+    }
+  }
+  // Place non-pipelined shared-scratch calls.
+  DenseMap<int64_t, int64_t> levelScratchCursor;
+  shared = baseShared;
+  for (auto [k, call] : llvm::enumerate(calls)) {
+    DispatchResourcesAttr r = resourcesOf(call.exportOp);
+    if (stagedOn(call) || !callSharedScratch[k]) {
+      continue;
+    }
+    int64_t &cursor = levelScratchCursor[call.level];
+    if (cursor == 0) {
+      cursor = std::max(levelNormalEnd.lookup(call.level),
+                        levelResEnd.lookup(call.level));
+    }
+    sharedAt[k] = cursor;
+    cursor += callSharedWidth(k, r);
+    shared = std::max(shared, cursor);
+    if (!useRing) {
+      baseShared = std::max(baseShared, cursor);
+    }
+  }
+  bool overlaysWorkerSlices = useRing && !levelScratchWidth.empty();
+  // Verify that no level's non-in-place shared VTCM or shared-scratch overlaps
+  // live resident bytes or exceeds its available VTCM ceiling.
+  int64_t ownCheck = mergedSlice(exports, useRing, callSharedScratch);
+  int64_t totalSharedForWorkers =
+      useRing ? (ringVtcmOffset + ringVtcmBytes) : baseShared;
+  int64_t actualWorkers = workersFor(ownCheck, totalSharedForWorkers);
+  if (actualWorkers <= 0 ||
+      totalSharedForWorkers + actualWorkers * ownCheck > kVtcmPoolBytes) {
+    emitError(mergedOp.getLoc())
+        << "megakernel " << name << " VTCM requirements (shared "
+        << totalSharedForWorkers << ", worker slice " << ownCheck
+        << ") exceed pool size " << kVtcmPoolBytes;
+    return failure();
+  }
+  int64_t normalCeil =
+      useRing ? ringVtcmOffset : (kVtcmPoolBytes - actualWorkers * ownCheck);
+  int64_t scratchCeil =
+      useRing ? (kVtcmPoolBytes - ringVtcmBytes)
+              : (kVtcmPoolBytes - actualWorkers * ownCheck);
+  for (auto [k, call] : llvm::enumerate(calls)) {
+    DispatchResourcesAttr r = resourcesOf(call.exportOp);
+    int64_t w = callSharedWidth(k, r);
+    if (!w) {
+      continue;
+    }
+    if (stagedOn(call)) {
+      if (sharedAt[k] + w > levelResEnd.lookup(call.level)) {
+        emitError(mergedOp.getLoc())
+            << "megakernel " << name << " call " << k
+            << " in-place shared exceeds levelResEnd";
+        return failure();
+      }
+    } else if (callSharedScratch[k]) {
+      if (sharedAt[k] < levelResEnd.lookup(call.level) ||
+          sharedAt[k] + w > scratchCeil) {
+        emitError(mergedOp.getLoc())
+            << "megakernel " << name << " call " << k
+            << " shared-scratch [" << sharedAt[k] << ", " << (sharedAt[k] + w)
+            << ") violates [" << levelResEnd.lookup(call.level) << ", "
+            << scratchCeil << ")";
+        return failure();
+      }
+    } else {
+      if (sharedAt[k] < levelResEnd.lookup(call.level) ||
+          sharedAt[k] + w > normalCeil) {
+        emitError(mergedOp.getLoc())
+            << "megakernel " << name << " call " << k
+            << " shared VTCM [" << sharedAt[k] << ", " << (sharedAt[k] + w)
+            << ") violates [" << levelResEnd.lookup(call.level) << ", "
+            << normalCeil << ")";
+        return failure();
+      }
+    }
+  }
+  int64_t persistent = mergedPersistent(exports, useRing);
   // How far a pipelined call's pool moves in slot 1: to the area's end.
   auto moved = [&](DispatchResourcesAttr r) -> int64_t {
-    return r.getPipelinedWorkgroups() ? persistent - persistentOf(r) : 0;
+    if (!r.getPipelinedWorkgroups()) {
+      return 0;
+    }
+    if (useRing && isRingCandidate(r)) {
+      return persistent - persistentOf(r, useRing);
+    }
+    if (r.getInputSlotBytes() > 0) {
+      return persistent - slotOf(r, useRing);
+    }
+    return persistent - persistentOf(r, useRing);
   };
+  auto ringIsMaster =
+      useRing ? import(codegen::kRingIsMasterFnName, {ptr}, i32)
+              : LLVM::LLVMFuncOp();
+  auto ringSkip = useRing ? import(codegen::kRingSkipFnName, {ptr, i32})
+                          : LLVM::LLVMFuncOp();
+  auto ringAlloc =
+      useRing ? import(codegen::kRingAllocFnName, {ptr, i32, i32}, i32)
+              : LLVM::LLVMFuncOp();
+  auto ringAcquire =
+      useRing ? import(codegen::kRingAcquireFnName, {ptr, i32, i32}, i32)
+              : LLVM::LLVMFuncOp();
+  auto ringRelease = useRing ? import(codegen::kRingReleaseFnName, {ptr})
+                             : LLVM::LLVMFuncOp();
   auto fn = LLVM::LLVMFuncOp::create(
       moduleBuilder, loc, name,
       LLVM::LLVMFunctionType::get(i32, HexagonDispatchABI::getInputTypes(ctx)));
@@ -315,13 +704,18 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
   Value partition = load(ptr, field(wsType, ws, 4));
   // A pipelined dispatch's workgroup runs twice: to prepare, then to execute,
   // both in one of two slots.
-  Value preparing, slot;
+  Value preparing, slot, isMaster;
   if (pipelined) {
     auto stage = import(codegen::kWorkgroupStageFnName, {ptr}, i32);
     Value now = LLVM::CallOp::create(b, loc, stage, ValueRange{ws}).getResult();
     Value phase = LLVM::AndOp::create(b, loc, now, c(1, i32));
     preparing = cmp(LLVM::ICmpPredicate::eq, phase, c(0, i32));
     slot = LLVM::LShrOp::create(b, loc, now, c(1, i32));
+  }
+  if (useRing) {
+    Value m =
+        LLVM::CallOp::create(b, loc, ringIsMaster, ValueRange{ws}).getResult();
+    isMaster = cmp(LLVM::ICmpPredicate::ne, m, c(0, i32));
   }
   // A value of the merged dispatch, as i64.
   auto value = [&](const IREE::HAL::MegakernelValue &v) -> Value {
@@ -342,65 +736,15 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
                                   /*alignment=*/16);
   };
   Value state = stack(dsType, 1), group = stack(wsType, 1);
-  // A call in place: the value its shared VTCM stages is resident, at an
-  // offset its tiles' alignment divides (mergedStagedBinding), so its shared
-  // VTCM is that value, which the merge sized the window for.
-  auto stagedOn = [&](const Call &call) -> std::optional<int64_t> {
-    std::optional<IREE::HAL::MegakernelStaging> staged =
-        mergedStagedBinding(call.exportOp);
-    if (!staged || staged->binding >= int64_t(call.bindings.size())) {
-      return std::nullopt;
-    }
-    const Call::Binding &bd = call.bindings[staged->binding];
-    if (!bd.resident || *bd.length.constant != staged->bytes ||
-        *bd.resident % staged->alignment) {
-      return std::nullopt;
-    }
-    return *bd.resident;
-  };
-  // Each call's shared VTCM: the calls of a level side by side, every level
-  // from the start again; the values kept resident past the levels they are
-  // live in (`window`), and a call in place on its value.
-  SmallVector<int64_t> sharedAt;
-  int64_t shared = 0, window = 0;
-  int64_t inPlace = 0;
-  {
-    DenseMap<int64_t, int64_t> levelEnd;
-    for (const Call &call : calls) {
-      int64_t &end = levelEnd[call.level];
-      sharedAt.push_back(end);
-      if (stagedOn(call)) {
-        ++inPlace;
-        continue;
-      }
-      end += llvm::alignTo(resourcesOf(call.exportOp).getSharedVtcmBytes(),
-                           2048);
-      shared = std::max(shared, end);
-      if (call.residentLive) {
-        window = std::max(window, end);
-      }
-    }
-    for (auto [k, call] : llvm::enumerate(calls)) {
-      if (std::optional<int64_t> on = stagedOn(call)) {
-        sharedAt[k] = window + *on;
-      }
-    }
-  }
-  bool views = llvm::any_of(calls, [&](const Call &call) {
+  bool views = false;
+  for (auto [k, call] : llvm::enumerate(calls)) {
     DispatchResourcesAttr r = resourcesOf(call.exportOp);
-    return r.getSharedVtcmBytes() || moved(r) > 0;
-  });
-  Value viewSlot = views ? stack(i8, kViewBytes) : Value();
-  // The values kept resident, past the calls' shared ranges.
-  int64_t resident = 0;
-  for (const Call &call : calls) {
-    for (const Call::Binding &bd : call.bindings) {
-      if (bd.resident) {
-        resident = std::max(resident, *bd.resident + *bd.length.constant);
-      }
+    if (r.getSharedVtcmBytes() || moved(r) > 0 || callSharedScratch[k]) {
+      views = true;
+      break;
     }
   }
-  resident = llvm::alignTo(resident, 2048);
+  Value viewSlot = views ? stack(i8, kViewBytes) : Value();
   auto residentAt =
       resident ? import(codegen::kVtcmSharedFnName, {ptr, i32, i32}, ptr)
                : LLVM::LLVMFuncOp();
@@ -490,13 +834,13 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
   }
 
   // A call in place's staging workgroups copy its value onto itself: they
-  // wait for nothing, and may return before the calls ahead of them, so a
-  // wait for their level waits for them as well.
-  SmallVector<int64_t> early(calls.size(), 0), earlyAt(levelStart.size(), 0);
+  // prepare nothing and skip the copy, but still wait for their level barrier
+  // before counting as returned so skipped workgroups of a later level can
+  // never advance workgroups_returned past an earlier level's barrier.
+  SmallVector<int64_t> early(calls.size(), 0);
   for (auto [k, call] : llvm::enumerate(calls)) {
     if (call.level > 0 && stagedOn(call)) {
       early[k] = resourcesOf(call.exportOp).getStagingWorkgroups();
-      earlyAt[call.level] += early[k];
     }
   }
 
@@ -505,12 +849,6 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     DispatchResourcesAttr r = resourcesOf(call.exportOp);
     b.setInsertionPointToEnd(stepBlocks[k]);
     Value first = trunc(levelStart[call.level], i32);
-    Value waitFor =
-        earlyAt[call.level]
-            ? trunc(LLVM::AddOp::create(b, loc, levelStart[call.level],
-                                        c(earlyAt[call.level], i64)),
-                    i32)
-            : first;
 
     // The call's state, as the runtime would give its workgroup.
     auto setUp = [&]() {
@@ -567,7 +905,16 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
       store(processor, field(wsType, group, 3));
       Value callPartition = partition;
       int64_t bytes = r.getSharedVtcmBytes(), distance = moved(r);
-      if (bytes || distance) {
+      if (callSharedScratch[k]) {
+        int64_t sc = scratchOf(r);
+        Value workerOff = LLVM::AddOp::create(
+            b, loc, c(sharedAt[k], i32),
+            LLVM::MulOp::create(b, loc, processor, c(sc, i32)));
+        LLVM::CallOp::create(
+            b, loc, view,
+            ValueRange{ws, viewSlot, workerOff, c(sc, i32), c(-1, i32)});
+        callPartition = viewSlot;
+      } else if (bytes || distance) {
         Value pool = distance ? LLVM::MulOp::create(b, loc, slot,
                                                      c(distance, i32))
                               : c(0, i32);
@@ -593,10 +940,52 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
       return LLVM::CallOp::create(b, loc, func, ValueRange{env, state, group})
           .getResult();
     };
+    bool ringCall = useRing && isRingCandidate(r);
+
+    // Master-side cross-op weight ring prefetch path: runs on the master
+    // thread without HVX. Non-ring calls and in-place staging workgroups skip
+    // in O(1); ring calls allocate from the shared ring and run their prepare.
+    if (useRing) {
+      Block *masterBlk = block(), *workerBlk = block();
+      when(isMaster, masterBlk, workerBlk);
+      b.setInsertionPointToEnd(masterBlk);
+      if (!ringCall) {
+        LLVM::CallOp::create(b, loc, ringSkip,
+                             ValueRange{ws, trunc(s.end, i32)});
+        ret(c(0, i32));
+      } else {
+        int64_t leadSkip = call.level > 0 ? early[k] : 0;
+        if (leadSkip > 0) {
+          Block *skipEarly = block(), *allocBlk = block();
+          Value local = LLVM::SubOp::create(b, loc, ticket, s.start);
+          when(cmp(LLVM::ICmpPredicate::ult, local, c(leadSkip, i64)),
+               skipEarly, allocBlk);
+          b.setInsertionPointToEnd(skipEarly);
+          Value earlyEnd = LLVM::AddOp::create(b, loc, s.start,
+                                               c(leadSkip, i64));
+          LLVM::CallOp::create(b, loc, ringSkip,
+                               ValueRange{ws, trunc(earlyEnd, i32)});
+          ret(c(0, i32));
+          b.setInsertionPointToEnd(allocBlk);
+        }
+        Value ok =
+            LLVM::CallOp::create(b, loc, ringAlloc,
+                                 ValueRange{ws, c(inputOf(r), i32), c(0, i32)})
+                .getResult();
+        Block *doPrep = block(), *ringFull = block();
+        when(cmp(LLVM::ICmpPredicate::ne, ok, c(0, i32)), doPrep, ringFull);
+        b.setInsertionPointToEnd(ringFull);
+        ret(c(0, i32));
+        b.setInsertionPointToEnd(doPrep);
+        setUp();
+        ret(run());
+      }
+      b.setInsertionPointToEnd(workerBlk);
+    }
 
     // A staging workgroup of a call in place would copy the value onto
-    // itself: it prepares nothing and returns at once, unset up and unrun,
-    // so that its worker goes on to the call's workgroups that load weights.
+    // itself: it prepares nothing and returns without running the copy, after
+    // its level's barrier so it cannot prematurely satisfy an earlier barrier.
     if (call.level > 0 && early[k]) {
       Block *skipped = block(), *runs = block();
       Value local = LLVM::SubOp::create(b, loc, ticket, s.start);
@@ -607,9 +996,15 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
         Block *prepare = block(), *execute = block();
         when(preparing, prepare, execute);
         b.setInsertionPointToEnd(prepare);
+        Value end = call.level + 1 < int64_t(levelStart.size())
+                        ? levelStart[call.level + 1]
+                        : total;
+        LLVM::CallOp::create(b, loc, level,
+                             ValueRange{ws, first, trunc(end, i32)});
         ret(c(0, i32));
         b.setInsertionPointToEnd(execute);
       }
+      LLVM::CallOp::create(b, loc, reached, ValueRange{ws, first});
       LLVM::CallOp::create(b, loc, counted, ValueRange{ws});
       ret(c(0, i32));
       b.setInsertionPointToEnd(runs);
@@ -626,12 +1021,15 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
         LLVM::CallOp::create(b, loc, level,
                              ValueRange{ws, first, trunc(end, i32)});
       }
-      if (!r.getPipelinedWorkgroups()) {
-        // Nothing to prepare.
+      if (!r.getPipelinedWorkgroups() || ringCall) {
+        // Nothing to prepare on the worker: ring calls prepare on the master.
         ret(c(0, i32));
       } else {
-        // A prepare of constants needn't wait for the calls ahead of it.
-        Value from = r.getConstantPrepare() ? c(0, i32) : waitFor;
+        // A prepare of constants needn't wait for the calls ahead of it unless
+        // a non-pipelined shared-scratch call overlays worker slices.
+        Value from = (r.getConstantPrepare() && !overlaysWorkerSlices)
+                         ? c(0, i32)
+                         : first;
         Value now = LLVM::CallOp::create(b, loc, prepareNow,
                                          ValueRange{ws, c(k, i32), from})
                         .getResult();
@@ -649,7 +1047,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     // workgroup returns only past its own level's wait, so the count reaches
     // the level's first workgroup only once every one before it returned.
     if (call.level > 0) {
-      LLVM::CallOp::create(b, loc, reached, ValueRange{ws, waitFor});
+      LLVM::CallOp::create(b, loc, reached, ValueRange{ws, first});
     }
     // The call's time, past its level's wait: a profile's merged call.
     Block *timedFrom = next(), *clocked = next();
@@ -662,8 +1060,23 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
         ValueRange{LLVM::CallOp::create(b, loc, clock, ValueRange{}).getResult()},
         timedFrom);
     b.setInsertionPointToEnd(timedFrom);
+    if (ringCall) {
+      Value acqErr =
+          LLVM::CallOp::create(
+              b, loc, ringAcquire,
+              ValueRange{ws, trunc(ticket, i32),
+                         c(r.getRingReleaseHmxCount(), i32)})
+              .getResult();
+      Block *acqOk = block(), *acqFailed = block();
+      when(cmp(LLVM::ICmpPredicate::eq, acqErr, c(0, i32)), acqOk, acqFailed);
+      b.setInsertionPointToEnd(acqFailed);
+      // Still count this workgroup returned so no later level barrier spins.
+      LLVM::CallOp::create(b, loc, counted, ValueRange{ws});
+      ret(acqErr);
+      b.setInsertionPointToEnd(acqOk);
+    }
     setUp();
-    if (r.getPipelinedWorkgroups()) {
+    if (r.getPipelinedWorkgroups() && !ringCall) {
       // Left to prepare here: prepare, then execute on an empty partition.
       Value late =
           LLVM::CallOp::create(b, loc, prepareLate, ValueRange{ws}).getResult();
@@ -674,6 +1087,7 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
       Value error = run();
       when(cmp(LLVM::ICmpPredicate::eq, error, c(0, i32)), ready, failed);
       b.setInsertionPointToEnd(failed);
+      LLVM::CallOp::create(b, loc, counted, ValueRange{ws});
       ret(error);
       b.setInsertionPointToEnd(ready);
       LLVM::CallOp::create(b, loc, prepared, ValueRange{group});
@@ -681,6 +1095,9 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
       b.setInsertionPointToEnd(executes);
     }
     Value result = run();
+    if (ringCall) {
+      LLVM::CallOp::create(b, loc, ringRelease, ValueRange{ws});
+    }
     Block *counting = next(), *ending = next();
     when(profiled, ending, counting);
     b.setInsertionPointToEnd(ending);
@@ -700,15 +1117,19 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
     hvx |= r.getHvx();
     ordered |= r.getOrderedWorkgroups();
   }
-  int64_t own = mergedSlice(exports);
+  int64_t own = mergedSlice(exports, useRing, callSharedScratch);
   // The levels past the values' live ones may run over them.
-  int64_t sharedBytes = std::max(shared, resident ? window + resident : 0);
+  int64_t sharedBytes =
+      useRing ? ringVtcmOffset + ringVtcmBytes : baseShared;
   mergedOp->setAttr(DispatchResourcesAttr::getAttrName(),
                     DispatchResourcesAttr::get(
                         ctx, hvx, /*hmx=*/false, /*threads=*/1, own,
                         sharedBytes, ordered, persistent, pipelined,
                         /*persistentSlotBytes=*/0, /*constantPrepare=*/false,
-                        /*stagedBinding=*/-1, /*stagingWorkgroups=*/0));
+                        /*stagedBinding=*/-1, /*stagingWorkgroups=*/0,
+                        /*inputSlotBytes=*/0, /*ringReleaseHmxCount=*/0,
+                        /*ringLeadingProducers=*/-1,
+                        ringVtcmOffset, ringVtcmBytes));
   int64_t workers = workersFor(own, sharedBytes);
   InFlightDiagnostic remark = emitRemark(mergedOp.getLoc())
       << "merged dispatch " << name << ": " << calls.size()
@@ -721,6 +1142,10 @@ LogicalResult emitMergedDispatch(IREE::HAL::ExecutableExportOp mergedOp,
   }
   if (inPlace) {
     remark << ", " << inPlace << " calls' shared VTCM on them";
+  }
+  if (useRing) {
+    remark << ", weight ring " << ringVtcmBytes << " bytes from "
+           << ringVtcmOffset;
   }
   return success();
 }

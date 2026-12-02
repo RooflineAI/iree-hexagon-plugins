@@ -3,33 +3,31 @@
 // Tests that a call whose shared VTCM stages a value as it is (staged_binding)
 // takes it on the value kept resident: @a writes the transient's [2048,
 // 6144), which @b alone reads through its binding 0 and copies whole into its
-// 4096 bytes of shared VTCM. The value lives in @a's and @b's levels, so the
-// window starts past @a's 4096 bytes of shared VTCM, the value at 2048 in it,
-// 2 KiB-aligned, and @b's view of its shared VTCM is the value, at 6144. @c's
-// level, past the value's, takes 8192 bytes from 0 again, over it. The
-// merged dispatch's shared VTCM is the window's end, 10240. @b's first
-// workgroup only stages the value (staging_workgroups = 1): in place, it
-// returns at once, @b unrun, and @b's second waits for @a's one and it, 2
-// returned.
+// 4096 bytes of shared VTCM. The liveness-packed resident window starts at 0
+// with the 4096-byte value at 0; @a's 4096 bytes of shared VTCM sit past it at
+// 4096, and @b's view of its shared VTCM is the value at 0. @c's level, past
+// the value's, takes 8192 bytes from 0 again, over it. The merged dispatch's
+// shared VTCM is 8192. @b's first workgroup only stages the value
+// (staging_workgroups = 1): in place, it returns at once, @b unrun, and @b's
+// second waits for @a's one and it, 2 returned.
 // CHECK: remark: calls with their shared memory on a value kept resident: 1
 // CHECK: remark: kept transient values resident: 8192 bytes of bindings
-// CHECK: remark: merged dispatch tc_mk0: 3 calls, shared VTCM 8192, 2048 bytes a worker: 6 of 6 workers, 6144 bytes of values resident from 4096, 1 calls' shared VTCM on them
+// CHECK: remark: merged dispatch tc_mk0: 3 calls, shared VTCM 8192, 2048 bytes a worker: 6 of 6 workers, 4096 bytes of values resident from 0, 1 calls' shared VTCM on them
 
 // CHECK-LABEL: hal.executable private @tc_megakernel
-// CHECK:           attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 1, vtcm_bytes = 2048, shared_vtcm_bytes = 10240>}
+// CHECK:           attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = false, threads = 1, vtcm_bytes = 2048, shared_vtcm_bytes = 8192>}
 // CHECK:             llvm.func @tc_mk0(
-// @a: its output resident past the window's start at 4096, its shared VTCM
-// at 0.
-// CHECK:               %[[WINDOW:.+]] = llvm.mlir.constant(4096 : i32) : i32
-// CHECK-NEXT:          %[[RESIDENT:.+]] = llvm.mlir.constant(6144 : i32) : i32
+// @a: its output resident at 0 (4096 bytes), its shared VTCM past it at 4096.
+// CHECK:               %[[WINDOW:.+]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK-NEXT:          %[[RESIDENT:.+]] = llvm.mlir.constant(4096 : i32) : i32
 // CHECK-NEXT:          llvm.call @hexagon_runtime_vtcm_shared(%arg2, %[[WINDOW]], %[[RESIDENT]])
-// CHECK:               %[[A_BYTES:.+]] = llvm.mlir.constant(4096 : i32) : i32
-// CHECK-NEXT:          llvm.call @hexagon_runtime_vtcm_view(%arg2, %{{.+}}, %{{.+}}, %[[A_BYTES]], %{{.+}})
+// CHECK:               %[[A_OFF:.+]] = llvm.mlir.constant(4096 : i32) : i32
+// CHECK-NEXT:          %[[A_BYTES:.+]] = llvm.mlir.constant(4096 : i32) : i32
+// CHECK-NEXT:          llvm.call @hexagon_runtime_vtcm_view(%arg2, %{{.+}}, %[[A_OFF]], %[[A_BYTES]], %{{.+}})
 // CHECK:               llvm.call @a(
-// @b's workgroup 0 returns unrun; its other waits for @a's and it, 2.
-// CHECK:               %[[EARLY:.+]] = llvm.mlir.constant(1 : i64) : i64
-// CHECK-NEXT:          %[[PLUS:.+]] = llvm.add %[[START:.+]], %[[EARLY]] : i64
-// CHECK-NEXT:          %[[TWO:.+]] = llvm.trunc %[[PLUS]] : i64 to i32
+// @b's workgroup 0 waits for @a's level and returns unrun; its other also
+// waits for @a's level before running @b.
+// CHECK:               %[[WAIT:.+]] = llvm.trunc %[[START:.+]] : i64 to i32
 // CHECK-NEXT:          %[[LOCAL:.+]] = llvm.sub %{{.+}}, %[[START]] : i64
 // CHECK-NEXT:          %[[ONE:.+]] = llvm.mlir.constant(1 : i64) : i64
 // CHECK-NEXT:          %[[STAGING:.+]] = llvm.icmp "ult" %[[LOCAL]], %[[ONE]] : i64
@@ -37,16 +35,16 @@
 // CHECK:               llvm.call @hexagon_runtime_vtcm_view(%arg2, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}})
 // CHECK:               llvm.call @c(
 // CHECK:             ^[[SKIPPED]]:
+// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_wait(%arg2, %[[WAIT]])
 // CHECK-NEXT:          llvm.call @hexagon_runtime_returned_add(%arg2)
 // CHECK-NEXT:          %[[ZERO:.+]] = llvm.mlir.constant(0 : i32) : i32
 // CHECK-NEXT:          llvm.return %[[ZERO]] : i32
 // CHECK:             ^[[RUNS]]:
-// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_wait(%arg2, %[[TWO]])
-// @b: its shared VTCM on the value, at the window's 4096 and the value's 2048.
+// CHECK-NEXT:          llvm.call @hexagon_runtime_returned_wait(%arg2, %[[WAIT]])
+// @b: its shared VTCM on the resident value at 0.
 // CHECK:               llvm.call @hexagon_runtime_vtcm_shared(%arg2, %{{.+}}, %{{.+}})
-// CHECK:               %[[ON:.+]] = llvm.mlir.constant(6144 : i32) : i32
-// CHECK-NEXT:          %[[B_BYTES:.+]] = llvm.mlir.constant(4096 : i32) : i32
-// CHECK-NEXT:          llvm.call @hexagon_runtime_vtcm_view(%arg2, %{{.+}}, %[[ON]], %[[B_BYTES]], %{{.+}})
+// CHECK:               %[[B_BYTES:.+]] = llvm.mlir.constant(4096 : i32) : i32
+// CHECK-NEXT:          llvm.call @hexagon_runtime_vtcm_view(%arg2, %{{.+}}, %{{.+}}, %[[B_BYTES]], %{{.+}})
 // CHECK:               llvm.call @b(
 // CHECK-NOT:           llvm.call @b(
 

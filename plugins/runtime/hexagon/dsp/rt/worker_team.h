@@ -16,6 +16,43 @@ extern "C" {
 #define HEXAGON_RT_TEAM_CAPACITY 8
 #define HEXAGON_RT_HMX_ARGUMENT_BYTES 64
 #define HEXAGON_RT_COMPLETION_WINDOW 32
+#define HEXAGON_RT_RING_CAPACITY 32
+#define HEXAGON_RT_RING_MASK (HEXAGON_RT_RING_CAPACITY - 1)
+
+typedef struct hexagon_rt_ring_entry_s {
+  uint32_t workgroup;
+  uint32_t offset;
+  uint32_t usable_bytes;
+  uint32_t reserved_bytes;
+  uint32_t tokens[HEXAGON_RT_CHANNEL_TRANSFERS];
+  uint32_t token_count;
+  uint32_t ready;
+  uint32_t released;
+} hexagon_rt_ring_entry_t;
+
+typedef struct hexagon_rt_ring_s {
+  // Set by caller before submit (base == NULL disables the ring).
+  char *base;
+  uint32_t cap;
+  // Owned by master (except atomics head, tail, next_wg).
+  uint32_t head_byte;
+  uint32_t tail_byte;
+  uint32_t used_bytes;
+  uint32_t head;
+  uint32_t poll_idx;
+  uint32_t tail;
+  uint32_t next_wg;
+  // Minimum free bytes needed before retrying ring_prepare (0 = try now).
+  uint32_t needed_bytes;
+  // Active ring_prepare() call state (master only).
+  uint32_t active_idx;
+  char *active_ptr;
+  uint32_t active_reserved;
+  uint32_t skip_to;
+  bool alloc_failed;
+  bool alloc_called;
+  hexagon_rt_ring_entry_t entries[HEXAGON_RT_RING_CAPACITY];
+} hexagon_rt_ring_t;
 
 typedef struct hexagon_rt_team_s hexagon_rt_team_t;
 struct hexagon_executable_workgroup_state_t;
@@ -36,6 +73,9 @@ typedef struct hexagon_rt_team_task_s {
   int (*prepare)(void *context, uint32_t workgroup, uint32_t worker,
                  struct hexagon_rt_worker_s *self);
   void (*finish)(void *context, uint32_t worker);
+  // Optional master-side callback for the cross-op weight ring: called only on
+  // the master thread (pure scalar address math + UserDMA starts, no HVX).
+  int (*ring_prepare)(void *context, uint32_t workgroup);
   void *context;
   uint32_t workgroups;
   uint32_t workers;
@@ -59,6 +99,7 @@ typedef struct hexagon_rt_team_task_s {
   uint64_t first_product_at;
   uint64_t last_product_end;
   uint64_t product_ticks;
+  hexagon_rt_ring_t ring;
 } hexagon_rt_team_task_t;
 
 // A team of min(HEXAGON_RT_TEAM_WORKERS, HVX contexts) workers.
@@ -79,6 +120,9 @@ void hexagon_rt_team_poll(hexagon_rt_team_t *team);
 // Logs each worker's task, workgroup, stage and HMX request, for a master
 // that has waited too long.
 void hexagon_rt_team_report(const hexagon_rt_team_t *team);
+// Drains any outstanding master ring DMAs for a completed or aborted task
+// before its VTCM partition is released.
+void hexagon_rt_ring_drain(hexagon_rt_team_task_t *task);
 
 // The workgroup runtime calls take the calling workgroup's state: its VTCM
 // partition names the team worker running it, NULL off the team.
@@ -161,10 +205,28 @@ void hexagon_runtime_workgroup_dma_await(
 // The team also drains after finish, so omission cannot leave live transfers.
 void hexagon_runtime_workgroup_dma_drain(void);
 
+// Master-owned cross-op weight ring hooks for merged dispatches.
+uint32_t hexagon_runtime_ring_is_master(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state);
+void hexagon_runtime_ring_skip(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t end_workgroup);
+uint32_t hexagon_runtime_ring_alloc(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t bytes, uint32_t fast_end_workgroup);
+uint32_t hexagon_runtime_ring_acquire(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state,
+    uint32_t workgroup, uint32_t release_hmx_count);
+void hexagon_runtime_ring_release(
+    const struct hexagon_executable_workgroup_state_t *workgroup_state);
+
 // One outstanding request per worker. The argument must outlive await.
 // The function runs on the master and must use no HVX instructions. Outside
 // a team worker, post runs it inline and returns NULL (for legacy callers).
 void *hexagon_runtime_hmx_post(void (*run)(void *), void *argument);
+// Posts a setup/config request (e.g. HMX read-out scale) that does not
+// consume a workgroup's weight-ring product count.
+void *hexagon_runtime_hmx_post_config(void (*run)(void *), void *argument);
 // Copies a small descriptor into the worker's request slot. Pointers in the
 // descriptor still refer to caller-owned buffers, valid until await. The
 // original descriptor may be changed or destroyed as soon as post returns.
@@ -175,6 +237,11 @@ void hexagon_runtime_hmx_await(void *request);
 // while a command buffer executes: workgroups load it until one has. An
 // execution forgets it at its start (rt/hmx_service.c).
 void hexagon_runtime_hmx_forget_read_config(void);
+
+// Returns true when called on a worker-team thread (which owns an HVX context).
+// Returns false on the master thread or legacy callers, which must not execute
+// HVX instructions while the team's workers hold all HVX contexts.
+bool hexagon_rt_is_worker_thread(void);
 
 #ifdef __cplusplus
 }

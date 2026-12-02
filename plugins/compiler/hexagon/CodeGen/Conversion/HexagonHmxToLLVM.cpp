@@ -23,11 +23,11 @@ namespace {
 constexpr llvm::StringLiteral kHmxAccClearFn = "iree_hexagon_hmx_acc_clear_f16";
 constexpr llvm::StringLiteral kHmxAccSetupReadFn =
     "iree_hexagon_hmx_acc_setup_read_f16";
-constexpr llvm::StringLiteral kHmxPackFn = "iree_hexagon_hmx_pack_f16_batch";
+constexpr llvm::StringLiteral kHmxPackFn = "iree_hexagon_hmx_pack_f16";
 constexpr llvm::StringLiteral kHmxUnpackF32Fn =
-    "iree_hexagon_hmx_unpack_f16_to_f32_batch";
+    "iree_hexagon_hmx_unpack_f16_to_f32";
 constexpr llvm::StringLiteral kHmxUnpackF16Fn =
-    "iree_hexagon_hmx_unpack_f16_to_f16_batch";
+    "iree_hexagon_hmx_unpack_f16_to_f16";
 constexpr llvm::StringLiteral kHmxMmaFn = "iree_hexagon_hmx_mma_f16";
 constexpr llvm::StringLiteral kHmxAccReadFn = "iree_hexagon_hmx_acc_read_f16";
 
@@ -113,7 +113,7 @@ BatchArguments getBatchArguments(OpBuilder &builder, Location loc,
           source.stride(builder, loc, 0)};
 }
 
-// Calls iree_hexagon_hmx_pack_f16_batch with the arguments of
+// Calls iree_hexagon_hmx_pack_f16 with the arguments of
 // IREE::Hexagon::getHmxPackKernelCall, which the runtime ABI verifier has
 // checked against the kernel's contract.
 struct ConvertPackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxPackOp> {

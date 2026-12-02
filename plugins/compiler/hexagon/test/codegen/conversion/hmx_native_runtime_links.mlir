@@ -8,18 +8,18 @@
 // the external-call validation.
 // CHECK-DAG: llvm.func @iree_hexagon_hmx_acc_setup_read_f16(!llvm.ptr) attributes {hal.import.static}
 // CHECK-DAG: llvm.func @iree_hexagon_hmx_acc_clear_f16() attributes {hal.import.static}
-// CHECK-DAG: llvm.func @iree_hexagon_hmx_pack_f16_batch(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) attributes {hal.import.static}
-// CHECK-DAG: llvm.func @iree_hexagon_hmx_unpack_f16_to_f32_batch(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) attributes {hal.import.static}
-// CHECK-DAG: llvm.func @iree_hexagon_hmx_unpack_f16_to_f16_batch(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) attributes {hal.import.static}
+// CHECK-DAG: llvm.func @iree_hexagon_hmx_pack_f16(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) attributes {hal.import.static}
+// CHECK-DAG: llvm.func @iree_hexagon_hmx_unpack_f16_to_f32(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) attributes {hal.import.static}
+// CHECK-DAG: llvm.func @iree_hexagon_hmx_unpack_f16_to_f16(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) attributes {hal.import.static}
 // CHECK-DAG: llvm.func @iree_hexagon_hmx_mma_f16(!llvm.ptr, !llvm.ptr) attributes {hal.import.static}
 // CHECK-DAG: llvm.func @iree_hexagon_hmx_acc_read_f16(!llvm.ptr) attributes {hal.import.static}
 
 module {
   llvm.func @iree_hexagon_hmx_acc_setup_read_f16(!llvm.ptr)
   llvm.func @iree_hexagon_hmx_acc_clear_f16()
-  llvm.func @iree_hexagon_hmx_pack_f16_batch(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32)
-  llvm.func @iree_hexagon_hmx_unpack_f16_to_f32_batch(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32)
-  llvm.func @iree_hexagon_hmx_unpack_f16_to_f16_batch(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32)
+  llvm.func @iree_hexagon_hmx_pack_f16(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32)
+  llvm.func @iree_hexagon_hmx_unpack_f16_to_f32(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32)
+  llvm.func @iree_hexagon_hmx_unpack_f16_to_f16(!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32)
   llvm.func @iree_hexagon_hmx_mma_f16(!llvm.ptr, !llvm.ptr)
   llvm.func @iree_hexagon_hmx_acc_read_f16(!llvm.ptr)
 }

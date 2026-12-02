@@ -335,7 +335,7 @@ static void iree_hexagon_hmx_zero_tile(HVX_Vector *packed) {
   }
 }
 
-// One batch of iree_hexagon_hmx_pack_f16_batch, for constant `flags`.
+// One batch of iree_hexagon_hmx_pack_f16, for constant `flags`.
 static inline __attribute__((always_inline)) void
 iree_hexagon_hmx_pack_grid_flags(_Float16 *dest, const _Float16 *source,
                                  uint32_t source_stride, uint32_t actual_rows,
@@ -389,11 +389,12 @@ static void iree_hexagon_hmx_pack_grid(_Float16 *dest, const _Float16 *source,
   }
 }
 
-void iree_hexagon_hmx_pack_f16_batch(
-    _Float16 *dest, const _Float16 *source, uint32_t batch_count,
-    uint32_t dest_batch_stride, uint32_t source_batch_stride,
-    uint32_t source_stride, uint32_t actual_rows, uint32_t actual_cols,
-    uint32_t row_tiles, uint32_t col_tiles, uint32_t flags) {
+void iree_hexagon_hmx_pack_f16(_Float16 *dest, const _Float16 *source,
+                               uint32_t batch_count, uint32_t dest_batch_stride,
+                               uint32_t source_batch_stride,
+                               uint32_t source_stride, uint32_t actual_rows,
+                               uint32_t actual_cols, uint32_t row_tiles,
+                               uint32_t col_tiles, uint32_t flags) {
   for (uint32_t batch = 0; batch < batch_count; ++batch) {
     iree_hexagon_hmx_pack_grid(dest + (size_t)batch * dest_batch_stride,
                                source + (size_t)batch * source_batch_stride,
@@ -604,7 +605,7 @@ iree_hexagon_hmx_unpack_grid_f16(_Float16 *dest, const _Float16 *source,
   }
 }
 
-void iree_hexagon_hmx_unpack_f16_to_f32_batch(
+void iree_hexagon_hmx_unpack_f16_to_f32(
     float *dest, const _Float16 *source, uint32_t batch_count,
     uint32_t dest_batch_stride, uint32_t source_batch_stride,
     uint32_t dest_stride, uint32_t actual_rows, uint32_t actual_cols,
@@ -617,7 +618,7 @@ void iree_hexagon_hmx_unpack_f16_to_f32_batch(
   }
 }
 
-void iree_hexagon_hmx_unpack_f16_to_f16_batch(
+void iree_hexagon_hmx_unpack_f16_to_f16(
     _Float16 *dest, const _Float16 *source, uint32_t batch_count,
     uint32_t dest_batch_stride, uint32_t source_batch_stride,
     uint32_t dest_stride, uint32_t actual_rows, uint32_t actual_cols,

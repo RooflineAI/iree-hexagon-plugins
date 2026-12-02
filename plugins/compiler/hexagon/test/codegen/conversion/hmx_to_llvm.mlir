@@ -27,8 +27,8 @@
 // CHECK-DAG:     %[[C512:.+]] = llvm.mlir.constant(512 : i32) : i32
 // CHECK:         %[[SRC:.+]] = llvm.getelementptr %[[SRC_BASE]][%[[SRC_OFFSET]]] : (!llvm.ptr, i32) -> !llvm.ptr, f16
 // CHECK:         %[[DST:.+]] = llvm.getelementptr %{{.+}}[%{{.+}}] : (!llvm.ptr, i32) -> !llvm.ptr, f32
-// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16_batch(%{{.+}}, %[[SRC]], %[[C1]], %[[C0]], %[[C0]], %[[C512]], %[[C32]], %[[C512]], %[[C1]], %[[C16]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32_batch(%[[DST]], %{{.+}}, %[[C1]], %[[C0]], %[[C0]], %[[C512]], %[[C32]], %[[C32]], %[[C1]], %[[C1]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16(%{{.+}}, %[[SRC]], %[[C1]], %[[C0]], %[[C0]], %[[C512]], %[[C32]], %[[C512]], %[[C1]], %[[C16]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32(%[[DST]], %{{.+}}, %[[C1]], %[[C0]], %[[C0]], %[[C512]], %[[C32]], %[[C32]], %[[C1]], %[[C1]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 // CHECK-NOT:     llvm.ptrtoint
 func.func private @lower_layout_ops(
     %src: memref<32x512xf16, strided<[512, 1], offset: ?>, 1>,
@@ -51,7 +51,7 @@ func.func private @lower_layout_ops(
 // This mirrors the normal pipeline: alignment comes from the allocations and
 // the dynamically selected 32x32 tile, without memref.assume_alignment.
 // CHECK-LABEL: llvm.func @lower_aligned_tiled_unpack(
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32_batch(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 #pipeline_layout = #hal.pipeline.layout<constants = 2, bindings = []>
 func.func @lower_aligned_tiled_unpack() {
   %row_tile = hal.interface.constant.load layout(#pipeline_layout) ordinal(0) : index
@@ -79,7 +79,7 @@ func.func @lower_aligned_tiled_unpack() {
 // CHECK:         %[[REQUESTED:.+]] = llvm.load %{{.+}} : !llvm.ptr -> i32
 // CHECK:         %[[ROWS:.+]] = llvm.intr.smin(%[[REQUESTED]], %{{.+}}) : (i32, i32) -> i32
 // CHECK-NOT:     llvm.trunc
-// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16_batch(%{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %[[ROWS]], %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16(%{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %[[ROWS]], %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 #pipeline_layout = #hal.pipeline.layout<constants = 2, bindings = []>
 func.func @lower_bounded_dynamic_pack() {
   %requested_rows = hal.interface.constant.load layout(#pipeline_layout) ordinal(0) : index
@@ -100,7 +100,7 @@ func.func @lower_bounded_dynamic_pack() {
 // A dynamic boundary tile remains legal for rank-3 unpack when its extent is
 // provably no larger than the one 32x32 physical tile.
 // CHECK-LABEL: llvm.func @lower_bounded_dynamic_rank3_unpack(
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32_batch(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 #pipeline_layout = #hal.pipeline.layout<constants = 2, bindings = []>
 func.func @lower_bounded_dynamic_rank3_unpack() {
   %requested_cols = hal.interface.constant.load layout(#pipeline_layout) ordinal(0) : index
@@ -128,7 +128,7 @@ func.func @lower_bounded_dynamic_rank3_unpack() {
 // CHECK-DAG:     %[[C16:.+]] = llvm.mlir.constant(16 : i32) : i32
 // CHECK-DAG:     %[[C32:.+]] = llvm.mlir.constant(32 : i32) : i32
 // CHECK-DAG:     %[[C512:.+]] = llvm.mlir.constant(512 : i32) : i32
-// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16_batch(%{{.+}}, %{{.+}}, %[[C1]], %[[C0]], %[[C0]], %[[C512]], %[[C512]], %[[C32]], %[[C16]], %[[C1]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16(%{{.+}}, %{{.+}}, %[[C1]], %[[C0]], %[[C0]], %[[C512]], %[[C512]], %[[C32]], %[[C16]], %[[C1]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 func.func private @lower_transposed_pack(
     %src: memref<32x512xf16, strided<[512, 1], offset: ?>, 1>,
     %packed: memref<16x1x16x32x2xf16, 1>) {
@@ -145,7 +145,7 @@ func.func private @lower_transposed_pack(
 // tile is f16, so the lowering selects the non-widening runtime unpack
 // (de-interleave only) instead of the f16->f32 (widen + add) variant.
 // CHECK-LABEL: llvm.func internal @lower_unpack_f16_dest(
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f16_batch(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f16(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 func.func private @lower_unpack_f16_dest(
     %acc: memref<1x1x16x32x2xf16, 1>,
     %dst: memref<32x32xf16, strided<[512, 1], offset: ?>, 1>) {
@@ -169,7 +169,7 @@ func.func private @lower_unpack_f16_dest(
 // CHECK-DAG:     %[[C2:.+]] = llvm.mlir.constant(2 : i32) : i32
 // CHECK-DAG:     %[[C1:.+]] = llvm.mlir.constant(1 : i32) : i32
 // CHECK-DAG:     %[[C0:.+]] = llvm.mlir.constant(0 : i32) : i32
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32_batch(%{{.+}}, %{{.+}}, %[[C1]], %[[C0]], %[[C0]], %[[C128]], %[[C64]], %[[C96]], %[[C2]], %[[C3]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32(%{{.+}}, %{{.+}}, %[[C1]], %[[C0]], %[[C0]], %[[C128]], %[[C64]], %[[C96]], %[[C2]], %[[C3]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 // CHECK-NOT:     llvm.br
 func.func private @lower_unpack_grid(
     %acc: memref<2x3x16x32x2xf16, 1>,
@@ -193,7 +193,7 @@ func.func private @lower_unpack_grid(
 // CHECK-DAG:     %[[C40:.+]] = llvm.mlir.constant(40 : i32) : i32
 // CHECK-DAG:     %[[C1320:.+]] = llvm.mlir.constant(1320 : i32) : i32
 // CHECK-DAG:     %[[C4096:.+]] = llvm.mlir.constant(4096 : i32) : i32
-// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16_batch(%{{.+}}, %{{.+}}, %[[C3]], %[[C4096]], %[[C1320]], %[[C33]], %[[C40]], %[[C33]], %[[C2]], %[[C2]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_pack_f16(%{{.+}}, %{{.+}}, %[[C3]], %[[C4096]], %[[C1320]], %[[C33]], %[[C40]], %[[C33]], %[[C2]], %[[C2]], %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 func.func private @lower_batched_pack(
     %src: memref<3x40x33xf16, strided<[1320, 33, 1], offset: ?>, 1>,
     %packed: memref<3x2x2x16x32x2xf16, 1>) {
@@ -216,7 +216,7 @@ func.func private @lower_batched_pack(
 // CHECK-DAG:     %[[C33:.+]] = llvm.mlir.constant(33 : i32) : i32
 // CHECK-DAG:     %[[C1089:.+]] = llvm.mlir.constant(1089 : i32) : i32
 // CHECK-DAG:     %[[C4096:.+]] = llvm.mlir.constant(4096 : i32) : i32
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32_batch(%{{.+}}, %{{.+}}, %[[C3]], %[[C1089]], %[[C4096]], %[[C33]], %[[C33]], %[[C33]], %[[C2]], %[[C2]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f32(%{{.+}}, %{{.+}}, %[[C3]], %[[C1089]], %[[C4096]], %[[C33]], %[[C33]], %[[C33]], %[[C2]], %[[C2]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 func.func private @lower_batched_overwrite_unpack(
     %acc: memref<3x2x2x16x32x2xf16, 1>,
     %dst: memref<3x33x33xf32, strided<[1089, 33, 1], offset: ?>, 1>) {
@@ -233,7 +233,7 @@ func.func private @lower_batched_overwrite_unpack(
 // Narrow is overwrite (1) into an f16 destination.
 // CHECK-LABEL: llvm.func internal @lower_narrow_unpack(
 // CHECK-DAG:     %[[C1:.+]] = llvm.mlir.constant(1 : i32) : i32
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f16_batch(%{{.+}}, %{{.+}}, %[[C1]], %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %[[C1]], %[[C1]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f16(%{{.+}}, %{{.+}}, %[[C1]], %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %[[C1]], %[[C1]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 func.func private @lower_narrow_unpack(
     %acc: memref<16x32x2xf16, 1>,
     %dst: memref<32x32xf16, strided<[40, 1], offset: ?>, 1>) {

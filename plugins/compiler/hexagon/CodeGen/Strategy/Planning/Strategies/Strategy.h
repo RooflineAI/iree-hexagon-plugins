@@ -64,6 +64,18 @@ struct HmxPackedContractionDims {
 std::optional<HmxPackedContractionDims>
 matchHmxPackedContraction(linalg::LinalgOp op);
 
+/// Layout and padded packing extents for one named or prepacked HMX matmul
+/// tile.
+struct HmxMatmulTile {
+  int64_t batchRank, batch, lhsInterleaveDim, rhsInterleaveDim;
+  int64_t mUpperBound, nUpperBound, kUpperBound;
+};
+
+/// Validate a planned tile (sizes in iteration order) or the realized tensor
+/// operands after VTCM tiling. The latter must prove every packing extent.
+FailureOr<HmxMatmulTile> getHmxMatmulTile(linalg::LinalgOp op,
+                                          ArrayRef<int64_t> plannedSizes = {});
+
 /// A dispatch strategy selector has three outcomes:
 ///   - success(nullopt): it does not apply;
 ///   - success(strategy): it selected a complete dispatch strategy;

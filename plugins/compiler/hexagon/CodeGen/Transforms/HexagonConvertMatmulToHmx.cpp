@@ -38,7 +38,6 @@
 #include "mlir/IR/AffineMap.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
-#include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include <optional>
@@ -51,27 +50,6 @@ namespace mlir::iree_compiler::hexagon::codegen {
 namespace {
 
 namespace linalg = mlir::linalg;
-
-// Rounds `dim` up to the next multiple of the 32x32x32 HMX tile size.
-static int64_t alignToHmxTile(int64_t dim) {
-  return IREE::Hexagon::getHmxElementCapacity(
-      IREE::Hexagon::getHmxTileCount(dim));
-}
-
-// Static upper bound of `value`'s dimension `dim`, rounded up to a whole HMX
-// tile. For a static dim this is just the dim rounded up; for a dynamic dim
-// (e.g. a VTCM boundary tile bounded by an affine.min) it uses the analyzable
-// upper bound. This is the physical size of the padded tile-major buffer; the
-// runtime only ever fills the valid `value`-sized region of it.
-static FailureOr<int64_t> alignedUpperBound(Value value, int64_t dim) {
-  FailureOr<int64_t> ub = ValueBoundsConstraintSet::computeConstantBound(
-      presburger::BoundType::UB, {value, dim}, /*stopCondition=*/nullptr,
-      ValueBoundsOptions{/*closedUB=*/true});
-  if (failed(ub)) {
-    return failure();
-  }
-  return alignToHmxTile(*ub);
-}
 
 // Matches the element types and contraction structure that the HMX path can
 // handle, independent of how many batch dimensions are present: two f16 inputs,
@@ -91,21 +69,6 @@ matchHmxContractionShape(linalg::LinalgOp linalgOp) {
     return failure();
   }
   return contractionDims;
-}
-
-// Return the operand tensor dimension that carries iterator `iterDim`, or -1 if
-// the iterator does not appear (as a plain dim) in the operand's indexing map.
-static int64_t operandDimForIterator(linalg::LinalgOp linalgOp,
-                                     OpOperand *operand, unsigned iterDim) {
-  AffineMap map = linalgOp.getMatchingIndexingMap(operand);
-  for (unsigned i = 0, e = map.getNumResults(); i < e; ++i) {
-    if (auto dim = dyn_cast<AffineDimExpr>(map.getResult(i))) {
-      if (dim.getPosition() == iterDim) {
-        return static_cast<int64_t>(i);
-      }
-    }
-  }
-  return -1;
 }
 
 struct HmxMatmulInfo {
@@ -273,116 +236,27 @@ static void selectReadout(HmxMatmulInfo &info) {
 // pipeline invariant and conversion cannot safely continue.
 static FailureOr<std::optional<HmxMatmulInfo>>
 analyzeHmxMatmul(linalg::LinalgOp linalgOp) {
-  if (std::optional<planning::HmxPackedContractionDims> packed =
-          planning::matchHmxPackedContraction(linalgOp)) {
-    if (!linalgOp.hasPureTensorSemantics()) {
-      return std::optional<HmxMatmulInfo>{};
-    }
-    // A [M, K..., 2], B [N/32, K..., 32, 2]: K is the product of A's
-    // dimensions after M.
-    Value lhs = linalgOp.getDpsInputOperand(0)->get();
-    auto lhsType = cast<RankedTensorType>(lhs.getType());
-    auto rhsType =
-        cast<RankedTensorType>(linalgOp.getDpsInputOperand(1)->get().getType());
-    FailureOr<int64_t> mUpperBound = alignedUpperBound(lhs, 0);
-    if (failed(mUpperBound)) {
-      linalgOp.emitError("could not bound HMX matmul shapes for packing");
-      return failure();
-    }
-    int64_t k = 1;
-    for (int64_t dim = 1; dim < lhsType.getRank(); ++dim) {
-      k *= lhsType.getDimSize(dim);
-    }
-    HmxMatmulInfo info{
-        linalgOp,
-        /*batchRank=*/0,
-        /*batch=*/1,
-        /*lhsInterleaveDim=*/0,
-        /*rhsInterleaveDim=*/0,
-        *mUpperBound,
-        IREE::Hexagon::getHmxElementCapacity(rhsType.getDimSize(0)),
-        k};
-    info.packed = packed;
-    selectReadout(info);
-    // C is [M, N/32, 32]. The two N axes must remain adjacent to collapse
-    // the consumer destination to the rank-two logical matrix.
-    if (info.truncfCopy && !getReadoutPermutation(info.truncfCopy).isIdentity())
-      info.truncfCopy = {};
-    return std::optional<HmxMatmulInfo>{info};
-  }
-  FailureOr<linalg::ContractionDimensions> contractionDims =
-      matchHmxContractionShape(linalgOp);
-  if (failed(contractionDims) || contractionDims->batch.size() > 1) {
+  auto packed = planning::matchHmxPackedContraction(linalgOp);
+  if (!packed && failed(matchHmxContractionShape(linalgOp)))
     return std::optional<HmxMatmulInfo>{};
-  }
-  int64_t batchRank = contractionDims->batch.size();
-
-  auto outputType = dyn_cast<RankedTensorType>(
-      linalgOp.getDpsInitOperand(0)->get().getType());
-  if (!outputType || outputType.getRank() != 2 + batchRank) {
-    return std::optional<HmxMatmulInfo>{};
-  }
-
-  unsigned mDim = contractionDims->m.front();
-  unsigned kDim = contractionDims->k.front();
-  OpOperand *lhsOperand = linalgOp.getDpsInputOperand(0);
-  OpOperand *rhsOperand = linalgOp.getDpsInputOperand(1);
-  Value out = linalgOp.getDpsInitOperand(0)->get();
-  if (!planning::isHmxLowerableMatmul(linalgOp)) {
-    linalgOp.emitError("unsupported HMX matmul operand layout (operands "
-                       "with a canonical MxN output required)");
+  auto tile = planning::getHmxMatmulTile(linalgOp);
+  if (failed(tile))
     return failure();
-  }
-  // The HMX ops take the batch as the leading dimension of every operand:
-  // linalg.batch_matmul requires it to lead where it appears, and a batch that
-  // an operand broadcasts over is not a batch dimension of the contraction.
-  int64_t lhsInterleaveDim =
-      operandDimForIterator(linalgOp, lhsOperand, mDim) - batchRank;
-  int64_t rhsInterleaveDim =
-      operandDimForIterator(linalgOp, rhsOperand, kDim) - batchRank;
-  assert(lhsInterleaveDim >= 0 && lhsInterleaveDim <= 1 &&
-         rhsInterleaveDim >= 0 && rhsInterleaveDim <= 1 &&
-         "isHmxLowerableMatmul implies matrix operands holding M and K");
-
-  // Every operand is a slice of a value staged into VTCM (or of an empty VTCM
-  // value) by VTCM tiling, which this pass runs after. The buffer forms of the
-  // HMX ops verify memory space 1 after bufferization, so an operand outside
-  // VTCM fails there, loudly.
-  Value lhs = lhsOperand->get();
-  Value rhs = rhsOperand->get();
-  // The batch is not padded: every batch of the grids holds one batch of the
-  // operands, and the tiled unpack walks the grid's batches one to one.
-  int64_t batch = 1;
-  if (batchRank) {
-    batch = cast<RankedTensorType>(lhs.getType()).getDimSize(0);
-    if (ShapedType::isDynamic(batch) ||
-        llvm::any_of(ValueRange{rhs, out}, [&](Value value) {
-          return cast<RankedTensorType>(value.getType()).getDimSize(0) != batch;
-        })) {
-      linalgOp.emitError("HMX batch matmul needs a static batch extent in "
-                         "its VTCM tile");
-      return failure();
-    }
-  }
-  FailureOr<int64_t> mUpperBound =
-      alignedUpperBound(lhs, batchRank + lhsInterleaveDim);
-  FailureOr<int64_t> kUpperBound =
-      alignedUpperBound(lhs, batchRank + 1 - lhsInterleaveDim);
-  FailureOr<int64_t> nUpperBound =
-      alignedUpperBound(rhs, batchRank + 1 - rhsInterleaveDim);
-  if (failed(mUpperBound) || failed(kUpperBound) || failed(nUpperBound)) {
-    linalgOp.emitError("could not bound HMX matmul shapes for packing");
-    return failure();
-  }
-  if (*mUpperBound <= 0 || *nUpperBound <= 0 || *kUpperBound <= 0) {
-    linalgOp.emitError("HMX matmul requires positive bounded M, N, and K");
-    return failure();
-  }
-
-  HmxMatmulInfo info{linalgOp,         batchRank,        batch,
-                     lhsInterleaveDim, rhsInterleaveDim, *mUpperBound,
-                     *nUpperBound,     *kUpperBound};
+  HmxMatmulInfo info{linalgOp,
+                     tile->batchRank,
+                     tile->batch,
+                     tile->lhsInterleaveDim,
+                     tile->rhsInterleaveDim,
+                     tile->mUpperBound,
+                     tile->nUpperBound,
+                     tile->kUpperBound};
+  info.packed = packed;
   selectReadout(info);
+  // C is [M, N/32, 32]. Its two N axes must remain adjacent to collapse
+  // the consumer destination to the rank-two logical matrix.
+  if (packed && info.truncfCopy &&
+      !getReadoutPermutation(info.truncfCopy).isIdentity())
+    info.truncfCopy = {};
   return std::optional<HmxMatmulInfo>{info};
 }
 

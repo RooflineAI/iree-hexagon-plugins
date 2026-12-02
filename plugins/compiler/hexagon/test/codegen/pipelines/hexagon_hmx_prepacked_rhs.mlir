@@ -13,7 +13,8 @@
 // Here B (256 KB) fits one VTCM tile: one DMA transfer of the whole grid.
 // CHECK-LABEL: IR Dump After PromoteDMATagAllocToStackPass
 // CHECK:       memref.dma_start {{.*}} : memref<64x64x2xf16>, memref<64x64x2xf16, 1>, memref<1xi32>
-// CHECK:       memref.dma_start %{{.+}}, %[[B:.+]][%{{.+}}], %c262144, %{{.+}} : memref<64x64x32x2xf16>, memref<64x64x32x2xf16, 1>, memref<1xi32>
+// CHECK:       %[[B:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<64x64x32x2xf16, 1>
+// CHECK:       memref.dma_start %{{.+}}, %[[B]][%{{.+}}], %c262144, %{{.+}} : memref<64x64x32x2xf16>, memref<64x64x32x2xf16, 1>, memref<1xi32>
 // CHECK:       iree_hexagon.hmx.pack ins(%{{.+}} : memref<64x128xf16, 1>)
 // CHECK-NOT:   iree_hexagon.hmx.pack
 // CHECK:       scf.for

@@ -122,6 +122,10 @@ struct HmxMatmulInfo {
   int64_t mUpperBound;
   int64_t nUpperBound;
   int64_t kUpperBound;
+  // A prepacked B (planning::matchHmxPackedContraction): B is the N-major
+  // tile grid already, A is [M, K..., 2] and C [M, N/32, 32]. A and C are
+  // collapsed to matrices around the HMX ops; B is used as is.
+  std::optional<planning::HmxPackedContractionDims> packed;
   // How the result is read out, and into what (see selectReadout).
   IREE::Hexagon::HmxReadoutMode mode =
       IREE::Hexagon::HmxReadoutMode::Accumulate;
@@ -269,6 +273,43 @@ static void selectReadout(HmxMatmulInfo &info) {
 // pipeline invariant and conversion cannot safely continue.
 static FailureOr<std::optional<HmxMatmulInfo>>
 analyzeHmxMatmul(linalg::LinalgOp linalgOp) {
+  if (std::optional<planning::HmxPackedContractionDims> packed =
+          planning::matchHmxPackedContraction(linalgOp)) {
+    if (!linalgOp.hasPureTensorSemantics()) {
+      return std::optional<HmxMatmulInfo>{};
+    }
+    // A [M, K..., 2], B [N/32, K..., 32, 2]: K is the product of A's
+    // dimensions after M.
+    Value lhs = linalgOp.getDpsInputOperand(0)->get();
+    auto lhsType = cast<RankedTensorType>(lhs.getType());
+    auto rhsType =
+        cast<RankedTensorType>(linalgOp.getDpsInputOperand(1)->get().getType());
+    FailureOr<int64_t> mUpperBound = alignedUpperBound(lhs, 0);
+    if (failed(mUpperBound)) {
+      linalgOp.emitError("could not bound HMX matmul shapes for packing");
+      return failure();
+    }
+    int64_t k = 1;
+    for (int64_t dim = 1; dim < lhsType.getRank(); ++dim) {
+      k *= lhsType.getDimSize(dim);
+    }
+    HmxMatmulInfo info{
+        linalgOp,
+        /*batchRank=*/0,
+        /*batch=*/1,
+        /*lhsInterleaveDim=*/0,
+        /*rhsInterleaveDim=*/0,
+        *mUpperBound,
+        IREE::Hexagon::getHmxElementCapacity(rhsType.getDimSize(0)),
+        k};
+    info.packed = packed;
+    selectReadout(info);
+    // C is [M, N/32, 32]. The two N axes must remain adjacent to collapse
+    // the consumer destination to the rank-two logical matrix.
+    if (info.truncfCopy && !getReadoutPermutation(info.truncfCopy).isIdentity())
+      info.truncfCopy = {};
+    return std::optional<HmxMatmulInfo>{info};
+  }
   FailureOr<linalg::ContractionDimensions> contractionDims =
       matchHmxContractionShape(linalgOp);
   if (failed(contractionDims) || contractionDims->batch.size() > 1) {
@@ -411,13 +452,59 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   Value rhs = matmulOp.getDpsInputOperand(1)->get();
   Value output = matmulOp.getDpsInitOperand(0)->get();
 
+  // A prepacked B is the N-major grid; with its K tiles and their 16 row
+  // pairs collapsed into one dimension, they are split again. Without the
+  // interleave (an activation B, packed in the program), each N tile is a
+  // row-major [K, 32] block, packed here as one batch per N tile. A is the
+  // [M, K] matrix with K expanded, so it collapses back.
+  IREE::Hexagon::HmxGridOrder rhsGridOrder =
+      IREE::Hexagon::HmxGridOrder::RowMajor;
+  Value packedRhs;
+  if (info.packed) {
+    auto lhsType = cast<RankedTensorType>(lhs.getType());
+    if (lhsType.getRank() > 2) {
+      ReassociationIndices kGroup =
+          llvm::to_vector(llvm::seq<int64_t>(1, lhsType.getRank()));
+      lhs = tensor::CollapseShapeOp::create(
+          rewriter, loc, lhs, SmallVector<ReassociationIndices>{{0}, kGroup});
+    }
+    auto rhsType = cast<RankedTensorType>(rhs.getType());
+    int64_t kTiles = info.kUpperBound / IREE::Hexagon::kHmxLogicalTileSize;
+    if (!info.packed->kPair) {
+      if (rhsType.getRank() == 4) {
+        rhs = tensor::CollapseShapeOp::create(
+            rewriter, loc, rhs,
+            SmallVector<ReassociationIndices>{{0}, {1, 2}, {3}});
+      }
+      batchShape = {rhsType.getDimSize(0)};
+      Value blocks =
+          packTiles(rhs, info.kUpperBound, IREE::Hexagon::kHmxLogicalTileSize,
+                    /*interleaveDim=*/0);
+      batchShape.clear();
+      rhs = tensor::CollapseShapeOp::create(
+          rewriter, loc, blocks,
+          SmallVector<ReassociationIndices>{{0}, {1, 2}, {3}, {4}, {5}});
+    } else if (rhsType.getRank() == 4) {
+      SmallVector<int64_t> shape = {
+          rhsType.getDimSize(0), kTiles, IREE::Hexagon::kHmxTileRows,
+          IREE::Hexagon::kHmxTileColumns, IREE::Hexagon::kHmxTileInterleave};
+      rhs = tensor::ExpandShapeOp::create(
+          rewriter, loc, RankedTensorType::get(shape, rhsType.getElementType()),
+          rhs, SmallVector<ReassociationIndices>{{0}, {1, 2}, {3}, {4}});
+    }
+    packedRhs = rhs;
+    rhsGridOrder = IREE::Hexagon::HmxGridOrder::ColumnMajor;
+  }
+
   // The packed buffers cover complete 32x32 tiles. Pack kernels zero-fill the
   // parts outside the logical source extents, which supports ragged and bounded
   // dynamic shapes without tensor.pad operations in this pass.
   Value packedLhs =
       packTiles(lhs, info.mUpperBound, info.kUpperBound, info.lhsInterleaveDim);
-  Value packedRhs =
-      packTiles(rhs, info.kUpperBound, info.nUpperBound, info.rhsInterleaveDim);
+  if (!packedRhs) {
+    packedRhs = packTiles(rhs, info.kUpperBound, info.nUpperBound,
+                          info.rhsInterleaveDim);
+  }
 
   // The v79 target intrinsics and HexKL currently expose only an f16
   // accumulator conversion/read sequence.
@@ -426,7 +513,7 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
       batchShape, info.mUpperBound, info.nUpperBound, rewriter.getF16Type()));
   auto hmxMatmul = IREE::Hexagon::TensorHmxMatmulOp::create(
       rewriter, loc, accumulatorRead.getType(), packedLhs, packedRhs,
-      accumulatorRead, IREE::Hexagon::HmxGridOrder::RowMajor);
+      accumulatorRead, rhsGridOrder);
 
   // The destination of the read-out. Accumulate adds into the init. Overwrite
   // and narrow do not read their destination, so they write where the init's
@@ -477,19 +564,32 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
       permutation = rewriter.getDenseI64ArrayAttr(dims);
     }
   }
+  // A prepacked contraction's C is [M, N/32, 32]: the unpack writes it as the
+  // [M, N] matrix, and its result is expanded back.
+  Value unpackDest = destination;
+  SmallVector<ReassociationIndices> outputGroups = {{0}, {1, 2}};
+  if (info.packed) {
+    unpackDest = tensor::CollapseShapeOp::create(rewriter, loc, destination,
+                                                 outputGroups);
+  }
   auto unpack = IREE::Hexagon::TensorHmxUnpackOp::create(
-      rewriter, loc, TypeRange{destination.getType()}, hmxMatmul.getResult(),
-      destination, info.mode, permutation);
+      rewriter, loc, TypeRange{unpackDest.getType()}, hmxMatmul.getResult(),
+      unpackDest, info.mode, permutation);
   setLoweringConfig(unpack,
                     getHmxUnpackLoweringConfig(matmulOp, info.batchRank));
+  Value readout = unpack.getResult();
+  if (info.packed) {
+    readout = tensor::ExpandShapeOp::create(
+        rewriter, loc, destination.getType(), readout, outputGroups,
+        tensor::getMixedSizes(rewriter, loc, destination));
+  }
 
   if (truncfCopy) {
     // The consumer's result is the read-out.
-    rewriter.replaceOp(truncfCopy, unpack.getResult());
+    rewriter.replaceOp(truncfCopy, readout);
     rewriter.eraseOp(matmulOp);
   } else if (!info.truncfUses.empty()) {
     // Each consumer takes the f16 read-out, and its truncf goes away.
-    Value readout = unpack.getResult();
     for (OpOperand *use : info.truncfUses) {
       auto generic = cast<linalg::GenericOp>(use->getOwner());
       BlockArgument argument = generic.getMatchingBlockArgument(use);
@@ -503,7 +603,7 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
     }
     rewriter.eraseOp(matmulOp);
   } else {
-    rewriter.replaceOp(matmulOp, unpack.getResult());
+    rewriter.replaceOp(matmulOp, readout);
   }
   if (zeroFill) {
     // Its destination goes too when only the fill wrote it (narrow).
@@ -540,12 +640,14 @@ struct HexagonConvertMatmulToHmxPass final
       }
     }
 
-    // linalg.generic contractions are excluded in this pass. Supporting them
-    // later requires validating their region semantics, not only their maps and
-    // iterator types.
+    // Of the linalg.generic contractions, only the prepacked-B form is taken,
+    // whose body matchHmxPackedContraction validates as a contraction. Other
+    // generics would need their region semantics validated, not only their
+    // maps and iterator types.
     SmallVector<linalg::LinalgOp> matmuls;
     funcOp.walk([&](linalg::LinalgOp linalgOp) {
-      if (isa<linalg::MatmulOp, linalg::BatchMatmulOp>(linalgOp)) {
+      if (isa<linalg::MatmulOp, linalg::BatchMatmulOp>(linalgOp) ||
+          planning::matchHmxPackedContraction(linalgOp)) {
         matmuls.push_back(linalgOp);
       }
     });
@@ -566,7 +668,8 @@ struct HexagonConvertMatmulToHmxPass final
       rewriteMatmulToHmx(rewriter, info);
     }
     WalkResult result = funcOp.walk([&](linalg::LinalgOp op) {
-      if (!isa<linalg::MatmulOp, linalg::BatchMatmulOp>(op))
+      if (!isa<linalg::MatmulOp, linalg::BatchMatmulOp>(op) &&
+          !planning::matchHmxPackedContraction(op))
         return WalkResult::advance();
       op.emitOpError("unconverted matmul in the HMX pipeline");
       return WalkResult::interrupt();

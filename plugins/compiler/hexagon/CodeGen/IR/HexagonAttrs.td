@@ -153,4 +153,29 @@ def IREEHexagon_DispatchResourcesAttr :
   }];
 }
 
+//===----------------------------------------------------------------------===//
+// Encoding resolver.
+//===----------------------------------------------------------------------===//
+
+def IREEHexagon_EncodingResolverAttr
+    : AttrDef<IREEHexagon_Dialect, "EncodingResolver"> {
+  let mnemonic = "encoding_resolver";
+  let summary = "Packs B of HMX-eligible matmuls into the HMX tile grid";
+  let description = [{
+    The data-tiling layout resolver of the Hexagon target, set on the target
+    configuration only when HMX lowering is enabled. It gives B of an
+    unbatched f16 matmul with static N and K that are multiples of 32 the
+    N-major HMX tile grid [N/32, K/32, 16, 32, 2], tile (k_t, n_t)[p, c, s] =
+    B[32 k_t + 2p + s, 32 n_t + c], and the identity layout to every other
+    operand. The resolved layout is serialized in `configuration`, so that
+    host-side encoding (the parameter encoder, constant evaluation) packs in
+    the same layout. A contraction with a packed B is materialized with that
+    grid's coordinates as loop dimensions (projected-permutation maps over
+    expanded A and C), which the HMX pipeline converts without packing B.
+  }];
+  let assemblyFormat = "`<` struct(params) `>`";
+  let parameters =
+      (ins OptionalParameter<"DictionaryAttr", "configuration">:$configuration);
+}
+
 #endif // IREE_HEXAGON_CODEGEN_IR_HEXAGONATTRS

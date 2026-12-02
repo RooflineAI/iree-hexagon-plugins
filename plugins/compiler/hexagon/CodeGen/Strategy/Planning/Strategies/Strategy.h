@@ -26,16 +26,43 @@ namespace mlir::iree_compiler::hexagon::codegen::planning {
 bool hasHmxElementTypes(linalg::LinalgOp op);
 
 /// Returns whether `op` is a contraction the HMX strategy can plan: one M, N
-/// and K dimension, at most one batch dimension, and HMX element types.
-/// HMX lowering additionally requires isHmxLowerableMatmul.
+/// and K dimension, at most one batch dimension, and HMX element types, or a
+/// prepacked-B contraction (matchHmxPackedContraction). HMX lowering
+/// additionally requires isHmxLowerableMatmul.
 bool isHmxCandidateContraction(linalg::LinalgOp op);
 
 /// Returns whether `op` is what HexagonConvertMatmulToHmx lowers: a named
 /// linalg.matmul or linalg.batch_matmul with HMX element types, one M, N and K
 /// dimension, at most one batch dimension, and an output that keeps M before N.
-/// The batch dimension is dropped before packing, so its position does not
-/// matter.
+/// A prepacked-B contraction (matchHmxPackedContraction) is lowered too.
 bool isHmxLowerableMatmul(linalg::LinalgOp op);
+
+/// The loop dimensions of a contraction whose B the Hexagon encoding resolver
+/// packed (HexagonEncodingExternalModels.cpp), as dispatch formation leaves it:
+/// C [M, N/32, 32], and either
+/// - A [M, K..., 2] and B [N/32, K..., 32, 2], the N-major HMX tile grid, with
+///   K... either (K/32, 16) or, collapsed, (K/2), and the final 2 the row pair
+///   that HMX interleaves; or
+/// - A [M, K...] and B [N/32, K..., 32], each N tile a row-major [K, 32]
+///   block, with K... either (K/32, 32) or (K). This is the grid with its
+///   row-pair interleave moved into the indexing map, which dispatch formation
+///   does to a B packed in the program (an activation) rather than ahead of
+///   time.
+struct HmxPackedContractionDims {
+  unsigned m = 0;
+  /// N tiles and the 32 columns within one.
+  unsigned nTiles = 0;
+  unsigned nColumns = 0;
+  /// The K dimensions other than the row pair, outermost first.
+  SmallVector<unsigned> k;
+  /// The row pair (2), when B holds interleaved tiles.
+  std::optional<unsigned> kPair;
+};
+
+/// Matches the prepacked-B contraction above (unbatched, A with M outermost,
+/// HMX element types), or returns std::nullopt.
+std::optional<HmxPackedContractionDims>
+matchHmxPackedContraction(linalg::LinalgOp op);
 
 /// A dispatch strategy selector has three outcomes:
 ///   - success(nullopt): it does not apply;

@@ -6,6 +6,7 @@
 
 #include "hexagon/Target/HexagonTargetBackend.h"
 
+#include "hexagon/CodeGen/IR/HexagonAttrs.h"
 #include "hexagon/CodeGen/IR/HexagonDialect.h"
 #include "hexagon/CodeGen/Pipelines/ConfigurationPipeline.h"
 #include "hexagon/CodeGen/Pipelines/LinkingPipeline.h"
@@ -14,6 +15,7 @@
 #include "hexagon/Dialect/HexagonMem/IR/HexagonMemDialect.h"
 #include "hexagon/Target/HexagonExecutableSerialization.h"
 #include "hexagon/Target/HexagonLLVMTarget.h"
+#include "iree/compiler/Dialect/Encoding/IR/EncodingTypes.h"
 #include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Builders.h"
@@ -56,6 +58,14 @@ public:
 
     configItems.emplace_back(builder.getNamedAttr(
         "hexagon.version", builder.getStringAttr(hexagonOptions.version)));
+    // The HMX encoding resolver, only when HMX lowering is on: data tiling
+    // then prepacks B of HMX matmuls. Without it every encoding resolves to
+    // the identity layout.
+    if (mlir::iree_compiler::hexagon::codegen::isHexagonHmxMatmulEnabled()) {
+      configItems.emplace_back(builder.getNamedAttr(
+          IREE::Encoding::kEncodingResolverAttrName,
+          IREE::Hexagon::EncodingResolverAttr::get(context, {})));
+    }
 
     // The first two attributes are only identifiers.
     // The second one interacts with the HAL. It follows the pattern

@@ -12,6 +12,18 @@
 // RUN:   --compile-to=preprocessing \
 // RUN:   %s | FileCheck %s --check-prefix=HVX64
 
+// RUN: iree-compile --iree-hal-target-device=hexagon \
+// RUN:   --iree-hexagon-v=79 \
+// RUN:   --iree-hexagon-features=+hvxv79,+hvx-length128b \
+// RUN:   --iree-hexagon-enable-hmx-matmul=true \
+// RUN:   --compile-to=preprocessing \
+// RUN:   %s | FileCheck %s --check-prefix=HMX
+
+// Without HMX (above) the target carries no encoding resolver, so data tiling
+// resolves every encoding to the identity layout. With HMX it carries the
+// Hexagon resolver, which prepacks B of HMX matmuls.
+// HMX: #hal.executable.target<"hexagon", "embedded-elf-hexagon", {{.*}}iree.encoding.resolver = #iree_hexagon.encoding_resolver<>
+
 // CHECK: #hal.device.target<"hexagon", [#hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv69", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "69", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>]>
 
 // The native vector size follows the selected HVX vector length.

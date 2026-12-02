@@ -9,6 +9,7 @@
 
 #include "../DecisionTrace.h"
 
+#include "hexagon/CodeGen/IR/HmxContracts.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/IR/LinalgInterfaces.h"
 #include "mlir/IR/TypeUtilities.h"
@@ -130,7 +131,83 @@ SmallVector<TileDecision> inferContractionComputeTile(
 
 } // namespace
 
+std::optional<HmxPackedContractionDims>
+matchHmxPackedContraction(linalg::LinalgOp op) {
+  if (!isa<linalg::GenericOp>(op.getOperation()) || op.getNumDpsInputs() != 2 ||
+      op.getNumDpsInits() != 1 || !linalg::isaContractionOpInterface(op) ||
+      !hasHmxElementTypes(op))
+    return std::nullopt;
+  FailureOr<linalg::ContractionDimensions> dimensions =
+      linalg::inferContractionDims(op);
+  if (failed(dimensions) || !dimensions->batch.empty() ||
+      dimensions->m.size() != 1 || dimensions->n.size() != 2 ||
+      dimensions->k.empty() || dimensions->k.size() > 3)
+    return std::nullopt;
+  // The loop dimension of each result of `map`, or nothing if one is not a
+  // plain dimension.
+  auto dimsOf = [](AffineMap map) -> std::optional<SmallVector<unsigned>> {
+    SmallVector<unsigned> dims;
+    for (AffineExpr expression : map.getResults()) {
+      auto dim = dyn_cast<AffineDimExpr>(expression);
+      if (!dim)
+        return std::nullopt;
+      dims.push_back(dim.getPosition());
+    }
+    return dims;
+  };
+  SmallVector<AffineMap> maps = op.getIndexingMapsArray();
+  std::optional<SmallVector<unsigned>> a = dimsOf(maps[0]);
+  std::optional<SmallVector<unsigned>> b = dimsOf(maps[1]);
+  std::optional<SmallVector<unsigned>> c = dimsOf(maps[2]);
+  // C [m, nt, nc]; B [nt, k..., nc(, s)]; A [m, k...(, s)].
+  if (!a || !b || !c || c->size() != 3 || b->size() < 3 ||
+      a->size() != b->size() - 1)
+    return std::nullopt;
+  HmxPackedContractionDims dims;
+  dims.m = (*c)[0];
+  dims.nTiles = (*c)[1];
+  dims.nColumns = (*c)[2];
+  if (b->back() != dims.nColumns) {
+    dims.kPair = b->back();
+    dims.k.assign(b->begin() + 1, b->end() - 2);
+  } else {
+    dims.k.assign(b->begin() + 1, b->end() - 1);
+  }
+  SmallVector<unsigned> expectedA = {dims.m};
+  llvm::append_range(expectedA, dims.k);
+  if (dims.kPair)
+    expectedA.push_back(*dims.kPair);
+  SmallVector<unsigned> expectedB = {dims.nTiles};
+  llvm::append_range(expectedB, dims.k);
+  expectedB.push_back(dims.nColumns);
+  if (dims.kPair)
+    expectedB.push_back(*dims.kPair);
+  SmallVector<int64_t> ranges = op.getStaticLoopRanges();
+  if (dims.k.empty() || *a != expectedA || *b != expectedB ||
+      ranges[dims.nColumns] != IREE::Hexagon::kHmxLogicalTileSize ||
+      (dims.kPair &&
+       ranges[*dims.kPair] != IREE::Hexagon::kHmxTileInterleave) ||
+      ShapedType::isDynamic(ranges[dims.nTiles]) ||
+      llvm::any_of(dims.k, [&](unsigned dim) {
+        return ShapedType::isDynamic(ranges[dim]);
+      }))
+    return std::nullopt;
+  // K is a whole number of tiles, and K... is (K/32, 16) or (K/2) with the row
+  // pairs, (K/32, 32) or (K) without.
+  int64_t k = dims.kPair ? IREE::Hexagon::kHmxTileInterleave : 1;
+  for (unsigned dim : dims.k)
+    k *= ranges[dim];
+  int64_t innerK = dims.kPair ? IREE::Hexagon::kHmxTileRows
+                              : IREE::Hexagon::kHmxLogicalTileSize;
+  if (k % IREE::Hexagon::kHmxLogicalTileSize != 0 || dims.k.size() > 2 ||
+      (dims.k.size() == 2 && ranges[dims.k[1]] != innerK))
+    return std::nullopt;
+  return dims;
+}
+
 bool isHmxCandidateContraction(linalg::LinalgOp op) {
+  if (matchHmxPackedContraction(op))
+    return true;
   return linalg::isaContractionOpInterface(op) &&
          analyzeSupportedContraction(op).has_value() && hasHmxElementTypes(op);
 }
@@ -150,6 +227,8 @@ bool hasHmxElementTypes(linalg::LinalgOp op) {
 }
 
 bool isHmxLowerableMatmul(linalg::LinalgOp op) {
+  if (matchHmxPackedContraction(op))
+    return true;
   if (!isa<linalg::MatmulOp, linalg::BatchMatmulOp>(op.getOperation()) ||
       !hasHmxElementTypes(op))
     return false;
@@ -187,12 +266,23 @@ selectHmxStrategy(const PlanningContext &context,
                          "output");
     return std::optional<DispatchStrategy>{};
   }
-  std::optional<linalg::ContractionDimensions> dimensions =
-      analyzeSupportedContraction(linalgOp);
-
   const OpShape &shape = getRootShape(dispatchShape);
-  SmallVector<TileDecision> compute = inferContractionComputeTile(
-      context, shape, linalgOp, *dimensions, /*useHmx=*/true);
+  SmallVector<TileDecision> compute;
+  if (std::optional<HmxPackedContractionDims> packed =
+          matchHmxPackedContraction(linalgOp)) {
+    // One HMX output tile: 32 rows of M, one N tile of 32 columns.
+    compute.resize(shape.dimensions.size());
+    compute[packed->m] =
+        TileDecision{context.target.hmxM, /*hardwareFixed=*/true};
+    compute[packed->nTiles] = TileDecision{1, /*hardwareFixed=*/true};
+    compute[packed->nColumns] =
+        TileDecision{context.target.hmxN, /*hardwareFixed=*/true};
+  } else {
+    std::optional<linalg::ContractionDimensions> dimensions =
+        analyzeSupportedContraction(linalgOp);
+    compute = inferContractionComputeTile(context, shape, linalgOp, *dimensions,
+                                          /*useHmx=*/true);
+  }
 
   DispatchStrategy strategy;
   strategy.pipeline = IREE::Hexagon::LoweringPipeline::HmxMatmulExpert;

@@ -7,6 +7,7 @@
 #include "VTCMPlanning.h"
 
 #include "DecisionTrace.h"
+#include "Strategies/Strategy.h"
 #include "Strategies/StrategySupport.h"
 
 #include "hexagon/Common/Common.h"
@@ -292,26 +293,50 @@ std::optional<SmallVector<int64_t>>
 selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
                    ArrayRef<int64_t> loopUpperBounds,
                    SmallVectorImpl<int64_t> &packAtHmx) {
-  // collect m and n dims
-  FailureOr<linalg::ContractionDimensions> dimensions =
-      linalg::inferContractionDims(op);
-  if (failed(dimensions) || dimensions->m.size() != 1 ||
-      dimensions->n.size() != 1 || dimensions->k.empty() ||
-      dimensions->batch.size() > 1)
-    return std::nullopt;
   SmallVector<int64_t> ranges(loopUpperBounds);
   if (llvm::any_of(ranges, ShapedType::isDynamic))
     return std::nullopt;
-
-  unsigned m = dimensions->m.front();
-  unsigned n = dimensions->n.front();
-  // K is staged whole.
-  int64_t k = 1;
-  for (unsigned dim : dimensions->k)
-    k *= ranges[dim];
+  // The M and N dimensions searched, and their candidate tiles. A prepacked
+  // B (matchHmxPackedContraction) is tiled in whole N tiles of its grid; the
+  // 32 columns within one and every K dimension stay whole.
+  unsigned m, n;
+  SmallVector<int64_t> nCandidates;
   std::optional<unsigned> batch;
-  if (!dimensions->batch.empty())
-    batch = dimensions->batch.front();
+  // Columns per step of the N tile: 32 for a B tiled in whole N tiles.
+  int64_t nColumnsPerStep = 1;
+  // Whether the lowering packs B in VTCM: not for a prepacked B of HMX tiles
+  // (with the row pair), but for a B of [K, 32] blocks it does.
+  bool packsB = true;
+  bool canFuseBPack = true;
+  if (std::optional<HmxPackedContractionDims> packed =
+          matchHmxPackedContraction(op)) {
+    m = packed->m;
+    n = packed->nTiles;
+    nCandidates = getDivisors(ranges[n]);
+    nColumnsPerStep = ranges[packed->nColumns];
+    packsB = !packed->kPair.has_value();
+    // An activation in packed coordinates packs its N blocks before a
+    // collapse_shape. The HMX fusion driver only fuses a direct pack.
+    canFuseBPack = false;
+  } else {
+    FailureOr<linalg::ContractionDimensions> dimensions =
+        linalg::inferContractionDims(op);
+    if (failed(dimensions) || dimensions->m.size() != 1 ||
+        dimensions->n.size() != 1 || dimensions->k.empty() ||
+        dimensions->batch.size() > 1)
+      return std::nullopt;
+    m = dimensions->m.front();
+    n = dimensions->n.front();
+    nCandidates = getHmxTileCandidates(ranges[n], context.target.hmxN);
+    if (!dimensions->batch.empty())
+      batch = dimensions->batch.front();
+  }
+  // K, staged whole: every reduction dimension.
+  int64_t k = 1;
+  SmallVector<unsigned> reductionDims;
+  op.getReductionDims(reductionDims);
+  for (unsigned dim : reductionDims)
+    k *= ranges[dim];
   SmallVector<int64_t> tiles(ranges);
 
   // This search counts the second buffers per operand itself, so the HMX
@@ -340,8 +365,7 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
     if (batch)
       tiles[*batch] = batchTile;
     for (int64_t mTile : getHmxTileCandidates(ranges[m], context.target.hmxM)) {
-      for (int64_t nTile :
-           getHmxTileCandidates(ranges[n], context.target.hmxN)) {
+      for (int64_t nTile : nCandidates) {
         tiles[m] = mTile;
         tiles[n] = nTile;
         int64_t numTiles = 1;
@@ -381,13 +405,16 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
           trafficBytes += invariant ? bytes : bytes * numTiles;
         }
         const int64_t mTiles = llvm::divideCeil(mTile, context.target.hmxM);
-        const int64_t nTiles = llvm::divideCeil(nTile, context.target.hmxN);
+        const int64_t nTiles =
+            llvm::divideCeil(nTile * nColumnsPerStep, context.target.hmxN);
         const int64_t kTiles = llvm::divideCeil(k, context.target.hmxK);
         const int64_t stripBytes = kTiles * context.target.hmxTileBytes;
         for (bool innerA : {false, true}) {
           for (bool innerB : {false, true}) {
+            if (innerB && !canFuseBPack)
+              continue;
             int64_t aGrid = innerA ? 1 : batchTile * mTiles;
-            int64_t bGrid = innerB ? 1 : batchTile * nTiles;
+            int64_t bGrid = packsB ? (innerB ? 1 : batchTile * nTiles) : 0;
             int64_t bytes = vtcmBytes + (aGrid + bGrid) * stripBytes +
                             context.target.hmxTileBytes +
                             context.target.hmxConfigBytes;

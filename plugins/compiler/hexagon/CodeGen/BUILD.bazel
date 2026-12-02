@@ -33,6 +33,27 @@ hexagon_plugin_library(
     ],
 )
 
+hexagon_plugin_library(
+    name = "HexagonEncodingExternalModels",
+    srcs = ["Encoding/HexagonEncodingExternalModels.cpp"],
+    hdrs = ["Encoding/HexagonEncodingExternalModels.h"],
+    hdr_deps = ["@llvm-project//mlir:IR"],
+    strip_include_prefix = "/plugins/compiler",
+    deps = [
+        "//plugins/compiler/hexagon/CodeGen/IR:HexagonIR",
+        "@iree//compiler/src/iree/compiler/Codegen/Dialect/Codegen/IR:IREECodegenDialect",
+        "@iree//compiler/src/iree/compiler/Codegen/Dialect/Codegen/Utils",
+        "@iree//compiler/src/iree/compiler/Codegen/ExternalInterfaces:ExternalModels",
+        "@iree//compiler/src/iree/compiler/Codegen/Utils",
+        "@iree//compiler/src/iree/compiler/Dialect/Encoding/IR",
+        "@iree//compiler/src/iree/compiler/Dialect/Encoding/Utils",
+        "@llvm-project//mlir:DialectUtils",
+        "@llvm-project//mlir:LinalgDialect",
+        "@llvm-project//mlir:LinalgInterfaces",
+        "@llvm-project//mlir:TensorDialect",
+    ],
+)
+
 iree_gentbl_cc_library(
     name = "PassesIncGen",
     strip_include_prefix = "/plugins/compiler",

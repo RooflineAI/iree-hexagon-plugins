@@ -102,6 +102,10 @@ struct hexagon_rt_team_s {
 };
 
 static inline void wake_master(hexagon_rt_team_t *team) {
+  // With <= 5 HVX workers the master spins during active dispatches (at most
+  // 6 active HW threads total), so master_sleeping is never set.
+  if (__builtin_expect(team->created <= 5, 1))
+    return;
   __atomic_fetch_add(&team->master_wake, 1, __ATOMIC_SEQ_CST);
   if (__atomic_load_n(&team->master_sleeping, __ATOMIC_SEQ_CST))
     qurt_futex_wake(&team->master_wake, 1);
@@ -741,9 +745,15 @@ void hexagon_rt_team_poll(hexagon_rt_team_t *team) {
       count = retired;
   }
   team->retired += count;
-  // When the master has no HMX request, no ring progress, and no in-flight ring
-  // DMA to poll, park on a futex instead of spinning alongside active workers.
+  // When > 5 HVX workers are active, park an idle master on a futex instead of
+  // spinning alongside them; with <= 5 workers the master stays hot to service
+  // sub-microsecond HMX requests without futex wake/wait latency (the 6-thread
+  // limit per team is enforced by the team cap in hexagon_rt_team_create).
   if (!ran_hmx && !pumped_ring && team->published != team->retired) {
+    if (team->created <= 5) {
+      relax();
+      return;
+    }
     __atomic_store_n(&team->master_sleeping, 1, __ATOMIC_SEQ_CST);
     bool busy =
         __atomic_load_n(&team->master_wake, __ATOMIC_SEQ_CST) != wake_before ||
@@ -1262,7 +1272,7 @@ static void *post(hexagon_rt_worker_t *worker, void (*run)(void *),
   request->argument = argument;
   request->posted = hexagon_rt_timeline_now();
   publish();
-  __atomic_store_n(&request->pending, 1, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&request->pending, 1, __ATOMIC_RELEASE);
   wake_master(worker->team);
   return request;
 }

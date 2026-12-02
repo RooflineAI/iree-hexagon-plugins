@@ -29,6 +29,7 @@ hexagon_plugin_library(
         "@llvm-project//mlir:BufferizationDialect",
         "@llvm-project//mlir:BufferizationInterfaces",
         "@llvm-project//mlir:BufferizationTransforms",
+        "@llvm-project//mlir:MemRefDialect",
     ],
 )
 

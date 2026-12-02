@@ -6,7 +6,6 @@
 
 #include "hexagon/CodeGen/Pipelines/Bufferization.h"
 
-#include "hexagon/CodeGen/IR/HmxContracts.h"
 #include "hexagon/CodeGen/Passes.h"
 #include "hexagon/CodeGen/Pipelines/TranslationPipeline.h"
 #include "hexagon/Transforms/Transforms.h"
@@ -31,10 +30,6 @@ mlir::LogicalResult memrefCopyFn(mlir::OpBuilder &builder, mlir::Location loc,
   return mlir::success();
 }
 
-// Allocates the buffers bufferization creates. A VTCM buffer of HMX tiles
-// (a packed grid or a read-out tile: f16 with the [16, 32, 2] tile suffix) is
-// addressed by HMX instructions, so it gets the HMX base alignment here, where
-// it is created. Everything else gets bufferization's default allocation.
 mlir::FailureOr<mlir::Value> allocationFn(mlir::OpBuilder &builder,
                                           mlir::Location loc,
                                           mlir::MemRefType type,
@@ -47,17 +42,7 @@ mlir::FailureOr<mlir::Value> allocationFn(mlir::OpBuilder &builder,
     type = mlir::MemRefType::get(type.getShape(), type.getElementType(),
                                  type.getLayout());
   }
-  // Like IREE's default, other buffers get no explicit alignment, which keeps
-  // the VTCM allocator's own minimum.
-  bool isHmxTileBuffer = type.getMemorySpaceAsInt() == 1 &&
-                         type.getElementType().isF16() &&
-                         IREE::Hexagon::hasStaticHmxTileSuffix(type);
-  mlir::IntegerAttr alignmentAttr =
-      isHmxTileBuffer ? builder.getI64IntegerAttr(std::max<int64_t>(
-                            alignment, IREE::Hexagon::kHmxAlignment))
-                      : mlir::IntegerAttr();
-  return mlir::memref::AllocOp::create(builder, loc, type, dynamicSizes,
-                                       alignmentAttr)
+  return mlir::memref::AllocOp::create(builder, loc, type, dynamicSizes)
       .getResult();
 }
 

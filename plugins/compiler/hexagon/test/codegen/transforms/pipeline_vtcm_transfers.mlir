@@ -167,6 +167,40 @@ func.func @in_out(%c: memref<2048x512xf32>) {
 
 // -----
 
+// A block of whole N tiles of a prepacked HMX weight grid [N/32, K/2, 32, 2]
+// is contiguous in DDR: its rows are everything after the first dimension, so
+// it is one 1-D DMA of the whole block (8 * 512 * 32 * 2 elements).
+
+// CHECK-LABEL: func.func @packed_grid_blocks(
+//   CHECK-DAG:   %[[N:.+]] = arith.constant 262144 : index
+//       CHECK:   %[[BUF:.+]] = memref.alloc() : memref<2x8x512x32x2xf16, 1>
+//       CHECK:   memref.dma_start {{.+}}, %[[N]], %{{.+}} : memref<8x512x32x2xf16, strided<[32768, 64, 2, 1]>>, memref<8x512x32x2xf16, strided<[32768, 64, 2, 1]>, 1>
+//       CHECK:   scf.for
+//       CHECK:     scf.if
+//       CHECK:       memref.dma_start {{.+}}, %[[N]], %{{.+}} : memref<8x512x32x2xf16, strided<[32768, 64, 2, 1], offset: ?>>
+//       CHECK:     memref.dma_wait
+//   CHECK-NOT:   memref.copy
+#id4 = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+func.func @packed_grid_blocks(%b: memref<64x512x32x2xf16>, %sum: memref<8x512x32x2xf16, 1>) {
+  %c0 = arith.constant 0 : index
+  %c8 = arith.constant 8 : index
+  %c64 = arith.constant 64 : index
+  %buf = memref.alloc() : memref<8x512x32x2xf16, 1>
+  scf.for %t = %c0 to %c64 step %c8 {
+    %sb = memref.subview %b[%t, 0, 0, 0] [8, 512, 32, 2] [1, 1, 1, 1] : memref<64x512x32x2xf16> to memref<8x512x32x2xf16, strided<[32768, 64, 2, 1], offset: ?>>
+    memref.copy %sb, %buf : memref<8x512x32x2xf16, strided<[32768, 64, 2, 1], offset: ?>> to memref<8x512x32x2xf16, 1>
+    linalg.generic {indexing_maps = [#id4, #id4], iterator_types = ["parallel", "parallel", "parallel", "parallel"]}
+        ins(%buf : memref<8x512x32x2xf16, 1>) outs(%sum : memref<8x512x32x2xf16, 1>) {
+    ^bb0(%x: f16, %o: f16):
+      %s = arith.addf %x, %o : f16
+      linalg.yield %s : f16
+    }
+  } {iree_hexagon.vtcm_tile_loop}
+  return
+}
+
+// -----
+
 // A single tile has nothing to overlap.
 
 // CHECK-LABEL: func.func @single_iteration(

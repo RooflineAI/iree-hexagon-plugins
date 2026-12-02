@@ -102,17 +102,38 @@ memref::AllocOp getStagingBuffer(Value vtcmValue) {
   return vtcmValue.getDefiningOp<memref::AllocOp>();
 }
 
-/// Returns the static row stride of a rank 1 or 2 memref whose rows are dense
-/// (i.e. whose innermost stride is 1), or nullopt. A rank 1 memref is one
-/// row. A single row has no row stride either; its rows are dense.
+/// The elements of one row of `type`: its last dimension for rank 1 or 2, the
+/// product of every dimension after the first otherwise, or nullopt if one of
+/// those is dynamic.
+std::optional<int64_t> getRowWidth(MemRefType type) {
+  ArrayRef<int64_t> shape = type.getShape();
+  ArrayRef<int64_t> row = type.getRank() == 1 ? shape : shape.drop_front();
+  if (llvm::any_of(row, ShapedType::isDynamic))
+    return std::nullopt;
+  int64_t width = 1;
+  for (int64_t size : row)
+    width *= size;
+  return width;
+}
+
+/// Returns the static row stride of a memref whose rows (everything after the
+/// first dimension; a rank 1 memref is one row) are dense, or nullopt. A
+/// single row has no row stride either; its rows are dense.
 std::optional<int64_t> getRowStride(MemRefType type) {
   SmallVector<int64_t> strides;
   int64_t offset;
   if (failed(type.getStridesAndOffset(strides, offset)) || strides.back() != 1)
     return std::nullopt;
-  int64_t width = type.getShape().back();
+  // Within a row of rank > 2, each dimension spans the next.
+  for (int64_t dim = 1; dim + 1 < type.getRank(); ++dim) {
+    if (strides[dim] != strides[dim + 1] * type.getDimSize(dim + 1))
+      return std::nullopt;
+  }
+  std::optional<int64_t> width = getRowWidth(type);
+  if (!width)
+    return std::nullopt;
   if (type.getRank() == 1 || type.getDimSize(0) == 1)
-    return width;
+    return *width;
   if (ShapedType::isDynamic(strides.front()))
     return std::nullopt;
   return strides.front();
@@ -120,16 +141,22 @@ std::optional<int64_t> getRowStride(MemRefType type) {
 
 /// Returns how the copy between `ddrType` and `vtcmType`, a view of
 /// `bufferType`, is issued as a single asynchronous DMA, or nullopt if it
-/// can't be one. Only the number of rows may be dynamic: it is then bounded
-/// by the size of the buffer.
+/// can't be one. A memref of rank > 2 is taken as rows of its dense trailing
+/// dimensions (e.g. a block of whole tiles of a packed HMX grid). Only the
+/// number of rows may be dynamic, for rank 1 or 2: it is then bounded by the
+/// size of the buffer.
 std::optional<DMAShape> getDMAShape(MemRefType ddrType, MemRefType vtcmType,
                                     MemRefType bufferType) {
   for (MemRefType type : {ddrType, vtcmType}) {
-    if (type.getRank() < 1 || type.getRank() > 2 ||
-        ShapedType::isDynamic(type.getShape().back()))
+    if (type.getRank() < 1 || !getRowWidth(type))
       return std::nullopt;
   }
   if (!bufferType.hasStaticShape())
+    return std::nullopt;
+  bool multiDimRows = ddrType.getRank() > 2 || vtcmType.getRank() > 2;
+  if (multiDimRows &&
+      (!vtcmType.hasStaticShape() || ddrType.getRank() != vtcmType.getRank() ||
+       ddrType.getShape().drop_front() != vtcmType.getShape().drop_front()))
     return std::nullopt;
   Type elementType = ddrType.getElementType();
   if (elementType != vtcmType.getElementType() || !elementType.isIntOrFloat() ||
@@ -138,8 +165,8 @@ std::optional<DMAShape> getDMAShape(MemRefType ddrType, MemRefType vtcmType,
   int64_t elementBytes = elementType.getIntOrFloatBitWidth() / 8;
   int64_t maxElements = vtcmType.hasStaticShape() ? vtcmType.getNumElements()
                                                   : bufferType.getNumElements();
-  int64_t width = vtcmType.getShape().back();
-  if (maxElements == 0 || ddrType.getShape().back() != width)
+  int64_t width = *getRowWidth(vtcmType);
+  if (maxElements == 0 || *getRowWidth(ddrType) != width)
     return std::nullopt;
   // The lowering takes the row stride in VTCM to be the width.
   if (getRowStride(vtcmType) != width)

@@ -503,6 +503,10 @@ static int hexa_cmd_buf_resolve_and_map(
   // indirect buffer reference -> use entry from binding table
   else {
     if (buf_ref->slot >= bind_tab_num_ent) {
+      FARF(RUNTIME_HIGH,
+           "HEXAGON-RUNTIME-ERROR: buffer ref slot %u behind end of binding "
+           "table with %u entries\n",
+           (unsigned)buf_ref->slot, (unsigned)bind_tab_num_ent);
       return AEE_EBADITEM; // access behind end of binding table
     }
     const hexagon_rt_arm_dsp_binding_t *bind_entry = &bind_tab[buf_ref->slot];
@@ -522,6 +526,12 @@ static int hexa_cmd_buf_resolve_and_map(
      */
     out_res_buf->fd = bind_entry->fd;
     if (buf_ref->offset > bind_entry->length) {
+      FARF(RUNTIME_HIGH,
+           "HEXAGON-RUNTIME-ERROR: buffer ref offset %llu behind binding table "
+           "entry %u (fd %d, offset %llu, length %llu)\n",
+           (unsigned long long)buf_ref->offset, (unsigned)buf_ref->slot,
+           (int)bind_entry->fd, (unsigned long long)bind_entry->offset,
+           (unsigned long long)bind_entry->length);
       return AEE_EBADITEM; // offset to behind binding table entry's buffer
     }
     // indirect refs cannot be normalized on the host, so a whole-buffer length
@@ -530,6 +540,14 @@ static int hexa_cmd_buf_resolve_and_map(
                           ? bind_entry->length - buf_ref->offset
                           : buf_ref->length;
     if (length > bind_entry->length - buf_ref->offset) {
+      FARF(RUNTIME_HIGH,
+           "HEXAGON-RUNTIME-ERROR: buffer ref (offset %llu, length %llu) "
+           "extends behind binding table entry %u (fd %d, offset %llu, "
+           "length %llu)\n",
+           (unsigned long long)buf_ref->offset,
+           (unsigned long long)buf_ref->length, (unsigned)buf_ref->slot,
+           (int)bind_entry->fd, (unsigned long long)bind_entry->offset,
+           (unsigned long long)bind_entry->length);
       return AEE_EBADITEM; // buffer ref extends to behind bind tabs's buffer
     }
     out_res_buf->offset = bind_entry->offset +

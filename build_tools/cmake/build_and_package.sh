@@ -26,7 +26,7 @@ STAGING_ROOT="${REPO_ROOT}/tmp"
 mkdir -p "${STAGING_ROOT}"
 OUT_DIR="$(realpath "${1:-${REPO_ROOT}/build-artifacts-cmake}")"
 mkdir -p "${OUT_DIR}"
-# Test helpers (limit_lifetime) that are not part of the packages in
+# Test helpers (limit_lifetime, iree-dump-replay) that are not part of the packages in
 # OUT_DIR, uploaded as a separate CI artifact.
 TEST_OUT_DIR="$(realpath "${2:-${REPO_ROOT}/test-tools-cmake}")"
 
@@ -250,6 +250,8 @@ PLUGIN_TOOLS_DIR=runtime/plugins/iree_hexagon_plugins/tools
 package_zip "${OUT_DIR}/hexagon_runtime_aarch64_android.zip" \
   "bin/iree-run-module" "${BUILD_ROOT}/android/tools/iree-run-module" \
   "bin/iree-benchmark-module" "${BUILD_ROOT}/android/tools/iree-benchmark-module" \
+  "bin/iree-run-replay" "${BUILD_ROOT}/android/tools/iree-run-replay" \
+  "bin/iree-benchmark-replay" "${BUILD_ROOT}/android/tools/iree-benchmark-replay" \
   "bin/iree-run-llm" "${BUILD_ROOT}/android/${PLUGIN_TOOLS_DIR}/iree-run-llm" \
   "lib/libc++_shared.so" "${LIBCXX_SHARED}" \
   "lib/hexagon/libhexagon_dsp_skel.so" "${DSP_SKEL_SO}"
@@ -257,6 +259,8 @@ package_zip "${OUT_DIR}/hexagon_runtime_aarch64_android.zip" \
 package_zip "${OUT_DIR}/hexagon_runtime_aarch64_android_tracy.zip" \
   "bin/iree-run-module" "${BUILD_ROOT}/android-tracy/tools/iree-run-module" \
   "bin/iree-benchmark-module" "${BUILD_ROOT}/android-tracy/tools/iree-benchmark-module" \
+  "bin/iree-run-replay" "${BUILD_ROOT}/android-tracy/tools/iree-run-replay" \
+  "bin/iree-benchmark-replay" "${BUILD_ROOT}/android-tracy/tools/iree-benchmark-replay" \
   "bin/iree-run-llm" "${BUILD_ROOT}/android-tracy/${PLUGIN_TOOLS_DIR}/iree-run-llm" \
   "lib/libc++_shared.so" "${LIBCXX_SHARED}" \
   "lib/hexagon/libhexagon_dsp_skel.so" "${DSP_SKEL_SO_TRACY}" \
@@ -265,7 +269,8 @@ package_zip "${OUT_DIR}/hexagon_runtime_aarch64_android_tracy.zip" \
 
 mkdir -p "${TEST_OUT_DIR}"
 package_zip "${TEST_OUT_DIR}/device_tools_aarch64_android.zip" \
-  "bin/limit_lifetime" "$(find "${BUILD_ROOT}/android" -name limit_lifetime -type f | head -n1)"
+  "bin/limit_lifetime" "$(find "${BUILD_ROOT}/android" -name limit_lifetime -type f | head -n1)" \
+  "bin/iree-dump-replay" "${BUILD_ROOT}/android/tools/iree-dump-replay"
 
 # --- Licenses and git revision ----------------------------------------------
 cp "${IREE_SRC}/LICENSE" "${OUT_DIR}/LICENSE.txt"

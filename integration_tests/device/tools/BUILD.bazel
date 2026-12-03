@@ -23,7 +23,11 @@ cc_binary(
 
 pkg_files(
     name = "device_tool_files",
-    srcs = [":limit_lifetime"],
+    srcs = [
+        ":limit_lifetime",
+        # The replay test checks the recorded capture with it.
+        "@iree//tools:iree-dump-replay",
+    ],
     prefix = "bin",
 )
 

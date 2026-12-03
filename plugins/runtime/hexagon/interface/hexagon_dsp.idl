@@ -7,6 +7,7 @@ interface hexagon_dsp : remote_handle64 {
    long executable_load(in string name, rout long long executable_handle);
    long executable_close(in long long executable_handle);
    long executable_lookup_function(in long long executable_handle, in string name, rout long long function_handle);
+   long executable_functions(in long long executable_handle, rout sequence<long long> function_handles, rout sequence<char> names, rout long function_count, rout long names_length);
    long command_buffer_create(in sequence<uint8> cmd_buf, rout long long command_buffer_handle);
    long command_buffer_destroy(in long long command_buffer_handle);
    long command_buffer_execute(in long long command_buffer_handle, in sequence<uint8> binding_table);

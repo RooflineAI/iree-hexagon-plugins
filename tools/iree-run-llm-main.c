@@ -319,8 +319,9 @@ static iree_run_llm_chat_template_t iree_run_llm_chat_template;
 // IREE_STRING_VIEW_NPOS.
 static iree_host_size_t iree_run_llm_find(iree_string_view_t value,
                                           iree_string_view_t needle) {
-  for (iree_host_size_t i = 0; i + needle.size <= value.size; ++i) {
-    if (memcmp(value.data + i, needle.data, needle.size) == 0)
+  for (iree_host_size_t i = 0; i < value.size; ++i) {
+    if (iree_string_view_starts_with(iree_string_view_remove_prefix(value, i),
+                                     needle))
       return i;
   }
   return IREE_STRING_VIEW_NPOS;

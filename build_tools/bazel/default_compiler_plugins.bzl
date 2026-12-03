@@ -20,6 +20,7 @@ def iree_default_compiler_plugin_ids():
         "hal_target_llvm_cpu",
         "hal_target_local",
         "hal_target_vmvx",
+        "hal_target_vulkan_spirv",
         "hexagon",
         "roof_hexagon",
         "example",

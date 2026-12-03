@@ -1,0 +1,63 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# IREE's run and benchmark tools for an Android phone's Adreno GPU, through
+# IREE's own Vulkan driver. The Hexagon driver still registers, as an external
+# driver, but the zip ships no DSP skel for it.
+
+load("@aspect_bazel_lib//lib:copy_file.bzl", "copy_file")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
+load("@rules_pkg//pkg:pkg.bzl", "pkg_zip")
+load("//build_tools/bazel:platform_aliases.bzl", "aarch64_android_vulkan_platform_alias")
+
+package(
+    default_visibility = ["//visibility:public"],
+)
+
+pkg_files(
+    name = "adreno_runtime_bin_files",
+    srcs = [
+        "@iree//tools:iree-benchmark-module",
+        "@iree//tools:iree-benchmark-replay",
+        "@iree//tools:iree-run-module",
+        "@iree//tools:iree-run-replay",
+    ],
+    prefix = "bin",
+)
+
+pkg_files(
+    name = "adreno_runtime_lib_files",
+    srcs = ["@android_ndk_detect//:libcxx_shared"],
+    prefix = "lib",
+)
+
+pkg_zip(
+    name = "adreno_runtime",
+    srcs = [
+        ":adreno_runtime_bin_files",
+        ":adreno_runtime_lib_files",
+    ],
+    package_dir = ".",
+)
+
+aarch64_android_vulkan_platform_alias(
+    name = "adreno_runtime_aarch64_android_internal",
+    actual = ":adreno_runtime",
+    target_compatible_with = select({
+        "@android_ndk_detect//:android_ndk_available": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+copy_file(
+    name = "adreno_runtime_aarch64_android",
+    src = ":adreno_runtime_aarch64_android_internal",
+    out = "adreno_runtime_aarch64_android.zip",
+    target_compatible_with = select({
+        "@android_ndk_detect//:android_ndk_available": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)

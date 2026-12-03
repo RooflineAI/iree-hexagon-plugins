@@ -51,6 +51,25 @@ _alias = rule(
 # buildifier: disable=unused-variable
 _aarch64_android_platform_alias, _aarch64_android_platform_alias_internal = with_cfg(_alias).set("platforms", [Label("//platform:aarch64_android")]).build()
 
+# buildifier: disable=unused-variable
+_aarch64_android_vulkan_platform_alias, _aarch64_android_vulkan_platform_alias_internal = with_cfg(_alias).set(
+    "platforms",
+    [Label("//platform:aarch64_android")],
+).set(
+    Label("@iree//runtime/src/iree/hal/drivers:enabled_drivers"),
+    ["local-sync", "local-task", "vulkan"],
+).build()
+
+def aarch64_android_vulkan_platform_alias(*, name, actual, tags = None, target_compatible_with = None):
+    """
+    Define an aarch64_android alias whose IREE runtime has the Vulkan driver.
+
+    Like ``aarch64_android_platform_alias``, but the transition also sets the
+    HAL drivers, so only this subtree is built with Vulkan: the host compiler
+    and the Hexagon runtime keep their configurations and their build cache.
+    """
+    _aarch64_android_vulkan_platform_alias(name = name, actual = actual, tags = tags, target_compatible_with = target_compatible_with)
+
 def aarch64_android_platform_alias(*, name, actual, tags = None, target_compatible_with = None):
     """
     Define an alias to be built with aarch64_android platform.

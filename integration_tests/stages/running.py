@@ -590,7 +590,11 @@ def run_llm_on_device(
 # adb shell (see run_module_on_device).
 _LOGCAT_MARKER = "--- end of run; logcat (adsprpc) follows ---"
 # Dumps the log buffer collected since it was last cleared.
-_LOGCAT_DUMP = "logcat -d -s adsprpc"
+# adsprpc carries the DSP side. The host side of FastRPC logs under the
+# process name; its errors give the code the host got back from an RPC.
+_LOGCAT_DUMP = (
+    "logcat -d -s adsprpc iree-benchmark-module:E iree-run-module:E iree-run-llm:E"
+)
 
 
 def _dump_logcat() -> str:

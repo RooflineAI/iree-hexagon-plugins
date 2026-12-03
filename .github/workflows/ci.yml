@@ -131,6 +131,11 @@ jobs:
         if: env.PHONE_ACCESS == 'true'
         env:
           TS_AUTHKEY: ${{ secrets.HEADSCALE_AUTHKEY }}
+          # Read by install.sh. 1.106.3 runners join and get a direct path to
+          # the rig, but no traffic reaches its adb port; 1.104.7 works against
+          # the same rig and control plane. Confirm a run reaches the phone
+          # before bumping.
+          TAILSCALE_VERSION: "1.104.7"
         run: |
           if [ -z "$TS_AUTHKEY" ]; then
             echo "::error::HEADSCALE_AUTHKEY is unset, so this job cannot reach the phone. See the comment below this check for how to mint it."

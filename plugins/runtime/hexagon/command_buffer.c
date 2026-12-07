@@ -483,7 +483,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_fill_buffer(
 
   // append fill command to command buffer
   iree_hal_hexagon_command_buffer_append(command_buffer, cmd_fill_entry);
-  command_buffer->profiler_record_capacity++;
+  // One for the fill, one for waiting for its transfers
+  command_buffer->profiler_record_capacity += 2;
 
   return iree_ok_status();
 }
@@ -559,7 +560,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_copy_buffer(
 
   // append copy command to command buffer
   iree_hal_hexagon_command_buffer_append(command_buffer, cmd_copy_entry);
-  command_buffer->profiler_record_capacity++;
+  // One for the copy, one for waiting for its transfers
+  command_buffer->profiler_record_capacity += 2;
 
   return iree_ok_status();
 }

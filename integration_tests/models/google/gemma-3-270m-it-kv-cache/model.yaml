@@ -21,6 +21,8 @@ tolerances:
   atol: 1.0
   rtol: 5.0e-2
   relative_l2_percent: 0.75
+# Decode allocates the same buffer sizes every step: reuse them.
+run_cases: [parallel-caching]
 # Token generation with iree-run-llm, which checks the module.
 # In float16, the eager reference overflows to inf/NaN in the residual stream
 # (layer 8) on any real, BOS-prefixed prompt, so there is no reference to

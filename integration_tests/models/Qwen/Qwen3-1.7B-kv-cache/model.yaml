@@ -21,6 +21,8 @@ tolerances:
   atol: 2.0e-1
   rtol: 5.0e-2
   relative_l2_percent: 0.3
+# Decode allocates the same buffer sizes every step: reuse them.
+run_cases: [parallel-caching]
 # Token generation with iree-run-llm, which checks the module: the first
 # prompt, then the second, which continues the sequence after the first's
 # tokens. The second's padded prefill and its tokens fit in max_seq_len

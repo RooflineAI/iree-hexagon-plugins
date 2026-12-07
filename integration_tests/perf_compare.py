@@ -35,7 +35,8 @@ from pathlib import Path
 
 from tabulate import tabulate
 
-from integration_tests.stages.running import RUN_CASES
+from integration_tests.stages.compiling import COMPILE_CASES
+from integration_tests.stages.running import RUN_CASES, RunCase
 
 # GitHub prefixes every line of a job log with "<time> ", and `gh run view
 # --log` with "<job>\t<step>\t<time> "; the API's log starts with a BOM.
@@ -60,13 +61,27 @@ _GENERATION_TIMES = (
 _PASSED = re.compile(r"^PASSED \S+::test_model_on_device\[(.+)\]$")
 
 
+def _run_case_of(case_id: str) -> RunCase | None:
+    """The run case of a test id, `<model>-<compile case>-<run case>` with any
+    suffix after it, e.g. the weights mode (see pytest_generate_tests in
+    conftest.py). None if the id names no known compile and run case."""
+    for compile_case in COMPILE_CASES:
+        _, found, rest = case_id.rpartition(f"-{compile_case.name}-")
+        if not found:
+            continue
+        # Longest name first: "parallel-profile" also starts with "parallel".
+        for run_case in sorted(
+            RUN_CASES, key=lambda case: len(case.name), reverse=True
+        ):
+            if rest == run_case.name or rest.startswith(f"{run_case.name}-"):
+                return run_case
+    return None
+
+
 def _is_timed(case_id: str) -> bool:
     """Whether the run time of a test id is comparable: Tracy and malloc debug might distort it."""
-    # Longest name first: "parallel-profile" also ends with "-profile".
-    for run_case in sorted(RUN_CASES, key=lambda case: len(case.name), reverse=True):
-        if case_id.endswith(f"-{run_case.name}"):
-            return not (run_case.profile or run_case.debug_malloc)
-    return False
+    run_case = _run_case_of(case_id)
+    return run_case is not None and not (run_case.profile or run_case.debug_malloc)
 
 
 class LogParseError(ValueError):

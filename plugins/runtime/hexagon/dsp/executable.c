@@ -184,25 +184,6 @@ int hexagon_dsp_executable_close(remote_handle64 rpc_handle,
   return AEE_SUCCESS;
 }
 
-int hexagon_dsp_executable_lookup_function(remote_handle64 rpc_handle,
-                                           int64 executable_handle,
-                                           const char *name,
-                                           int64 *function_handle) {
-  if (!executable_handle || !name || !function_handle) {
-    return AEE_EBADPARM;
-  }
-  hexagon_dsp_executable_t *executable =
-      (hexagon_dsp_executable_t *)executable_handle;
-  for (uint32_t i = 0; i < executable->function_count; ++i) {
-    hexagon_dsp_function_t *function = &executable->functions[i];
-    if (function->name && strcmp(function->name, name) == 0) {
-      *function_handle = (int64)function;
-      return AEE_SUCCESS;
-    }
-  }
-  return AEE_ERESOURCENOTFOUND;
-}
-
 int hexagon_dsp_executable_functions(remote_handle64 rpc_handle,
                                      int64 executable_handle,
                                      int64 *function_handles,

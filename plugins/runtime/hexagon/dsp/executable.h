@@ -38,28 +38,13 @@ int hexagon_dsp_executable_close(remote_handle64 rpc_handle,
                                  int64 executable_handle);
 
 /**
- * @brief Look up an exported function by name.
- * @param[in] rpc_handle handle of DSP RPC session
- * @param[in] executable_handle handle of the executable
- * @param[in] name name of the exported function
- * @param[out] function_handle handle of the function, a pointer to a
- *             hexagon_dsp_function_t owned by the executable
- * @retval AEE_SUCCESS for success, AEE_ERESOURCENOTFOUND if there is no export
- *         with that name
- */
-int hexagon_dsp_executable_lookup_function(remote_handle64 rpc_handle,
-                                           int64 executable_handle,
-                                           const char *name,
-                                           int64 *function_handle);
-
-/**
  * @brief List the exported functions in export (ordinal) order.
  * Fills the output buffers only if both are big enough, so call again with
  * buffers of the returned sizes if they were not.
  * @param[in] rpc_handle handle of DSP RPC session
  * @param[in] executable_handle handle of the executable
- * @param[out] function_handles handle of each function, as returned by
- *             hexagon_dsp_executable_lookup_function
+ * @param[out] function_handles handle of each function, a pointer to a
+ *             hexagon_dsp_function_t owned by the executable
  * @param[in] function_handles_capacity number of entries in function_handles
  * @param[out] names NUL-terminated names of all functions, back to back
  * @param[in] names_capacity size of names in bytes

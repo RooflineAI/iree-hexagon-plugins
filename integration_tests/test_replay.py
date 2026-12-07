@@ -37,12 +37,21 @@ from integration_tests.stages.running import (
     run_script_on_device,
 )
 
-pytestmark = pytest.mark.smoke
-
 _MODELS = Path(__file__).parent / "models"
 # hard code the micro attention model
 _MODEL = "micro/attention-4x1024x128-f16"
 _COMPILE_CASE = "hexagon-vtcm-hmx"
+
+# Not a model test: the model filters select model tests only, so don't spend
+# device time on this one when any of them is given.
+pytestmark = [
+    pytest.mark.smoke,
+    pytest.mark.skipif(
+        "config.getoption('--model') or config.getoption('--compile-case') "
+        "or config.getoption('--run-case')",
+        reason="--model, --compile-case or --run-case selects model tests only",
+    ),
+]
 _CAPTURE = "capture.ireereplay"
 _TIMEOUT = 300.0
 

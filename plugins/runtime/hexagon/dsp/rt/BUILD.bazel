@@ -39,6 +39,7 @@ cc_library(
     ],
     hdrs = [
         "async_runtime.h",
+        "dma.h",
         "memref_copy.h",
         "profiler.h",
         "vtcm_partition.h",

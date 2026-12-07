@@ -40,6 +40,7 @@ static const hexagon_pmu_counters_ids_t default_ids = {
   HEXAGON_PROFILER_ZONE(BARRIER, "Barrier")                                    \
   HEXAGON_PROFILER_ZONE(COPY, "Copy")                                          \
   HEXAGON_PROFILER_ZONE(FILL, "Fill")                                          \
+  HEXAGON_PROFILER_ZONE(TRANSFER_WAIT, "Transfer wait")                        \
   HEXAGON_PROFILER_ZONE(MEMORY_MANAGEMENT, "Mem Management")                   \
   HEXAGON_PROFILER_ZONE(MARKER, "Marker")                                      \
   HEXAGON_PROFILER_ZONE(UNKNOWN, "Unknown")

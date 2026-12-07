@@ -228,7 +228,11 @@ iree_hal_hexagon_executable_destroy(iree_hal_executable_t *base_executable) {
   iree_allocator_t host_allocator = executable->host_allocator;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // TODO(hexagon): release any implementation resources.
+  if (executable->rpc_executable_handle) {
+    // Nothing to do on failure: destroy cannot report errors.
+    (void)hexagon_dsp_executable_close(executable->rpc_session_handle,
+                                       executable->rpc_executable_handle);
+  }
   iree_allocator_free(host_allocator, executable->function_handles);
   iree_allocator_free(host_allocator, executable->function_names);
   iree_allocator_free(host_allocator, executable->name_storage);

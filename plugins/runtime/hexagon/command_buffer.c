@@ -624,6 +624,9 @@ static iree_status_t iree_hal_hexagon_command_buffer_dispatch(
         IREE_STATUS_UNIMPLEMENTED,
         "non-Hexagon executables are not supported on Hexagon");
   }
+  // Keep the executable alive
+  IREE_RETURN_IF_ERROR(iree_hal_resource_set_insert(
+      command_buffer->resource_set, 1, &executable));
 
   // Note: We cannot normalize buffer references in-place up-front here, because
   // the references passed to us here are const. So we have to normalize on the

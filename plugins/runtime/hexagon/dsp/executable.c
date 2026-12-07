@@ -216,6 +216,9 @@ int hexagon_dsp_executable_functions(remote_handle64 rpc_handle,
       (const hexagon_dsp_executable_t *)executable_handle;
   size_t length = 0;
   for (uint32_t i = 0; i < executable->function_count; ++i) {
+    if (!executable->functions[i].name) {
+      return AEE_EBADPARM;
+    }
     length += strlen(executable->functions[i].name) + 1;
   }
   if (length > INT_MAX) {

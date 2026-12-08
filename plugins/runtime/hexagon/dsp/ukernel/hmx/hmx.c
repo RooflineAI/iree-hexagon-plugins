@@ -746,17 +746,75 @@ iree_hexagon_hmx_unpack_rows(float *restrict dest,
   }
 }
 
+// Adds a full tile's 32 dense rows of `channels`, 8 or 16 (32 or 64 bytes of
+// f32), into `dest`, vector-aligned, or with `add` false stores them: the 4 or
+// 2 rows a vector holds merge in qf32, each rotated to its offset, and the
+// vector converts and stores once, where a row at a time took a conversion, a
+// rotation and a masked store each.
+static inline __attribute__((always_inline)) void
+iree_hexagon_hmx_unpack_dense_tile(float *restrict dest,
+                                   const HVX_Vector *restrict src,
+                                   uint32_t channels, int add) {
+  const uint32_t row_bytes = channels * sizeof(float);
+  const uint32_t rows = sizeof(HVX_Vector) / row_bytes;
+  const HVX_Vector ones = Q6_V_vsplat_R(0x3C003C00);
+  HVX_Vector *out = (HVX_Vector *)dest;
+#pragma unroll
+  for (uint32_t v = 0; v < HMX_TILE / rows; ++v) {
+    HVX_Vector merged = Q6_V_vzero();
+#pragma unroll
+    for (uint32_t r = 0; r < rows; r += 2u) {
+      HVX_VectorPair pair = Q6_Wqf32_vmpy_VhfVhf(src[(v * rows + r) / 2u], ones);
+      HVX_Vector halves[2] = {Q6_Vsf_equals_Vqf32(Q6_V_lo_W(pair)),
+                              Q6_Vsf_equals_Vqf32(Q6_V_hi_W(pair))};
+#pragma unroll
+      for (uint32_t h = 0; h < 2u; ++h) {
+        uint32_t offset = (r + h) * row_bytes;
+        merged = offset == 0u
+                     ? halves[h]
+                     : Q6_V_vmux_QVV(
+                           Q6_Q_vsetq_R(offset), merged,
+                           Q6_V_vror_VR(halves[h], sizeof(HVX_Vector) - offset));
+      }
+    }
+    out[v] =
+        add ? Q6_Vsf_equals_Vqf32(Q6_Vqf32_vadd_VsfVsf(merged, out[v])) : merged;
+  }
+}
+
 // Unpack a `row_tiles` x `col_tiles` grid of HMX accumulator-read tiles into a
 // (possibly ragged) row-major f32 destination of `actual_rows` x `actual_cols`,
 // added to it or with `add` false stored. Only the valid region of each
 // boundary tile is written, so the destination stays exactly the logical size
-// (padding tiles are skipped). Inlined once for each.
+// (padding tiles are skipped). Dense rows of 8 or 16 columns, a convolution's
+// output row, go a vector at a time (iree_hexagon_hmx_unpack_dense_tile).
+// Inlined once for each.
 static inline __attribute__((always_inline)) void
 iree_hexagon_hmx_unpack_f32_grid(float *dest, const _Float16 *source,
                                  uint32_t dest_stride, uint32_t actual_rows,
                                  uint32_t actual_cols, uint32_t row_tiles,
                                  uint32_t col_tiles, int add) {
   const uint8_t *src_tiles = (const uint8_t *)source;
+  if (col_tiles == 1u && (actual_cols == 8u || actual_cols == 16u) &&
+      dest_stride == actual_cols &&
+      (uintptr_t)dest % sizeof(HVX_Vector) == 0u) {
+    for (uint32_t row_tile = 0; row_tile < row_tiles; ++row_tile) {
+      uint32_t valid_rows = iree_hexagon_hmx_tile_extent(actual_rows, row_tile);
+      const HVX_Vector *src =
+          (const HVX_Vector *)(src_tiles + row_tile * HMX_TILE_BYTES);
+      float *dtile = dest + row_tile * HMX_TILE * dest_stride;
+      // Constant channels, so that the tile's loops unroll.
+      if (valid_rows == HMX_TILE && actual_cols == 16u) {
+        iree_hexagon_hmx_unpack_dense_tile(dtile, src, 16u, add);
+      } else if (valid_rows == HMX_TILE) {
+        iree_hexagon_hmx_unpack_dense_tile(dtile, src, 8u, add);
+      } else if (valid_rows) {
+        iree_hexagon_hmx_unpack_rows(dtile, src, dest_stride, valid_rows,
+                                     actual_cols, add, 0);
+      }
+    }
+    return;
+  }
   int aligned = iree_hexagon_hmx_rows_aligned(
       (uintptr_t)dest, dest_stride, sizeof(HVX_Vector));
   for (uint32_t row_tile = 0; row_tile < row_tiles; ++row_tile) {

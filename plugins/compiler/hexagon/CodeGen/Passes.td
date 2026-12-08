@@ -105,6 +105,19 @@ def HexagonEmitVectorizationRemarksPass :
   let summary = "Emit vectorization remarks on Linalg ops";
 }
 
+def HexagonExpandVectorMathPass :
+    InterfacePass<"iree-hexagon-expand-vector-math", "mlir::FunctionOpInterface"> {
+  let summary = "Expands vector math.fma and math.floor into ops HVX supports";
+  let description = [{
+    HVX has no vector floor or fused multiply-add, so the Hexagon LLVM backend
+    scalarizes `llvm.floor` and `llvm.fma` on vectors lane by lane. Rewrites
+    vector `math.fma` into `arith.mulf` + `arith.addf` and vector `math.floor`
+    (f16, bf16, f32) into exact integer operations on the bit pattern. Runs
+    after iree-codegen-math-transform, whose polynomial approximations (exp,
+    tanh, erf, ...) produce these ops.
+  }];
+}
+
 def HexagonExpandHmxMatmulPass :
     InterfacePass<"iree-hexagon-expand-hmx-matmul",
                   "mlir::FunctionOpInterface"> {

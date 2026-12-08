@@ -659,6 +659,9 @@ void addHexagonPreLLVMConversionPasses(OpPassManager &modulePassManager) {
       .addPass(createConvertComplexToStandardPass)
       // Math dialect ops rewrites, approximations, casts.
       .addPass(createMathTransformPass)
+      // HVX has no vector floor or fma; expand those before LLVM scalarizes
+      // them lane by lane.
+      .addPass(createHexagonExpandVectorMathPass)
       .addPass(createHoistStaticallyBoundAllocationsPass)
       // Use `arith.minf/maxf` instead of `arith.minimumf/maximumf`.
       .addPredicatedPass(clHexagonUseFastMinMaxOps,

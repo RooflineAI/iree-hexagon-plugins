@@ -77,6 +77,7 @@ iree_lit_test_suite(
     "codegen/transforms/emit_vectorization_remarks.mlir"
     "codegen/transforms/expand_hmx_matmul.mlir"
     "codegen/transforms/expand_hmx_matmul_invalid.mlir"
+    "codegen/transforms/expand_vector_math.mlir"
     "codegen/transforms/form_async_threads.mlir"
     "codegen/transforms/insert_profiler_markers.mlir"
     "codegen/transforms/lower_vtcm_staging.mlir"

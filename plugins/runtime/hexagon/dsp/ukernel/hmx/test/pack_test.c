@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
   failures += run_pack_case(&resource, "pack_full_32x32", 32u, 32u, 32u, 1u, 1u,
                             0u, 0u);
   failures += run_pack_case(&resource, "pack_ragged_35x37", 35u, 37u, 41u, 3u,
-                            3u, 0u, 4u);
+                            3u, 0u, 0u);
   // Whole rows of 32 columns, fewer than a tile's, as a convolution's output
   // row of 25 pixels: the rest of the tile is zero.
   failures += run_pack_case(&resource, "pack_rows_25x64", 25u, 64u, 64u, 1u, 2u,
@@ -186,7 +186,17 @@ int main(int argc, char **argv) {
   // A convolution's filter [C][2][2][8] at its second tap: rows 32 apart
   // that start 8 elements past an aligned address.
   failures += run_pack_case(&resource, "pack_tap_view_32x8", 32u, 8u, 32u, 1u,
-                            1u, 8u, 1u);
+                            1u, 8u, 0u);
+  // A conv's filter of 16 output channels, 3 taps of 32 input channels: rows
+  // 32 bytes apart, every fourth one across a vector's end, and the last one
+  // the source's end. Then the same 8 elements past an aligned address.
+  failures += run_pack_case(&resource, "pack_rows_16_apart_96x16", 96u, 16u,
+                            16u, 3u, 1u, 0u, 0u);
+  failures += run_pack_case(&resource, "pack_rows_16_apart_offset_96x16", 96u,
+                            16u, 16u, 3u, 1u, 8u, 0u);
+  // 8 output channels, rows 16 bytes apart, and a ragged last tile of rows.
+  failures += run_pack_case(&resource, "pack_rows_8_apart_45x8", 45u, 8u, 8u,
+                            2u, 1u, 4u, 0u);
   failures += run_transposed_pack_case(&resource,
                                        "pack_transposed_aligned_ragged_52x52",
                                        52u, 52u, 64u, 2u, 2u, 0u);

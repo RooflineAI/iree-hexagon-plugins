@@ -20,9 +20,6 @@ tolerances:
   atol: 2.0e-1
   rtol: 5.0e-2
   relative_l2_percent: 0.6
-# The plain `hexagon` case runs ~10x slower on device for an LLM prefill,
-# so only the VTCM/HMX configuration is exercised.
-compile_cases: [hexagon-vtcm-hmx]
 # The weights go to a parameter archive kept on the phone, so a run only
 # pushes them when they change.
 weights: [external]

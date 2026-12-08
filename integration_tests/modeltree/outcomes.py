@@ -13,7 +13,7 @@ import enum
 
 
 class Status(enum.StrEnum):
-    """Where a (model, compile case) pair ended up."""
+    """Where a model's test ended up."""
 
     PASSED = "PASSED"
     COMPILE_FAILURE = "COMPILE_FAILURE"
@@ -35,24 +35,22 @@ class Mismatch(enum.StrEnum):
 
 @dataclasses.dataclass(frozen=True)
 class ExpectedOutcome:
-    """One `expected_outcomes` entry of a `model.yaml`."""
+    """The `expected_outcome` of a `model.yaml`."""
 
     status: Status
     reason: str
-    # No `case` means the entry covers every compile case.
-    case: str = "*"
     comment: str | None = None
 
     def __post_init__(self) -> None:
         if self.status is Status.PASSED:
             raise ValueError(
-                f"case '{self.case}': PASSED is not an expected *outcome*; "
+                "expected_outcome: PASSED is not an expected *outcome*; "
                 "remove the entry"
             )
         # An entry with no reason is rejected at load time rather than at run time.
         if not self.reason.strip():
             raise ValueError(
-                f"case '{self.case}': 'reason' is required and must be a "
+                "expected_outcome: 'reason' is required and must be a "
                 "substring of the log the failure produces"
             )
         object.__setattr__(self, "reason", self.reason.strip())
@@ -81,23 +79,23 @@ def check_outcome(expected: ExpectedOutcome, actual: Outcome) -> MismatchReport 
     if actual.passed:
         return MismatchReport(
             Mismatch.UNEXPECTED_PASS,
-            f"case '{expected.case}' is recorded as {expected.status} "
-            f"({expected.reason!r}) but it passed. If that is a fix, delete the "
-            "expected_outcomes entry from model.yaml.",
+            f"recorded as {expected.status} ({expected.reason!r}) but it "
+            "passed. If that is a fix, delete the expected_outcome from "
+            "model.yaml.",
         )
     if actual.status is not expected.status:
         return MismatchReport(
             Mismatch.DIFFERENT_ERROR_TYPE,
-            f"case '{expected.case}' is recorded as {expected.status} but it "
-            f"failed as {actual.status}. Log:\n{_tail(actual.log)}",
+            f"recorded as {expected.status} but it failed as {actual.status}. "
+            f"Log:\n{_tail(actual.log)}",
         )
     if expected.reason not in actual.log:
         return MismatchReport(
             Mismatch.REASON_NOT_FOUND,
-            f"case '{expected.case}' failed as {actual.status}, as recorded, "
-            f"but for a different reason: {expected.reason!r} does not appear "
-            f"in the log. Either the cause changed or the recorded reason is "
-            f"stale. Log:\n{_tail(actual.log)}",
+            f"failed as {actual.status}, as recorded, but for a different "
+            f"reason: {expected.reason!r} does not appear in the log. Either the "
+            "cause changed or the recorded reason is stale. "
+            f"Log:\n{_tail(actual.log)}",
         )
     return None
 

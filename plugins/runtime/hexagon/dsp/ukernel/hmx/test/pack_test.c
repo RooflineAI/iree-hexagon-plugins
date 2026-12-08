@@ -202,6 +202,12 @@ int main(int argc, char **argv) {
   // time, a ragged third, and a fourth all padding.
   failures += run_pack_case(&resource, "pack_dense_16_ragged_70x16", 70u, 16u,
                             16u, 4u, 1u, 16u, 0u);
+  // A stride-2 convolution's image: every other dense pixel of 16 or 8
+  // channels, from a pixel's offset, with a ragged last tile.
+  failures += run_pack_case(&resource, "pack_stride_2_16_ragged_70x16", 70u,
+                            16u, 32u, 3u, 1u, 16u, 0u);
+  failures += run_pack_case(&resource, "pack_stride_2_8_ragged_45x8", 45u, 8u,
+                            16u, 2u, 1u, 8u, 0u);
   failures += run_transposed_pack_case(&resource,
                                        "pack_transposed_aligned_ragged_52x52",
                                        52u, 52u, 64u, 2u, 2u, 0u);

@@ -465,6 +465,14 @@ iree_hal_hexagon_device_set_up(iree_hal_hexagon_domain_id_t domain_id,
                             "opening RPC session with DSP failed");
   }
 
+  // Keep the CPU that waits for an execution out of deep idle, so it wakes
+  // when the DSP returns. A hint: a kernel without it runs as before.
+  struct remote_rpc_control_latency latency = {.enable = RPC_PM_QOS,
+                                               .latency = 100};
+  (void)remote_handle64_control(device->rpc_session_handle,
+                                DSPRPC_CONTROL_LATENCY, &latency,
+                                sizeof(latency));
+
   // The DSP validates the limit against its HVX contexts and worker threads.
   int dsp_set_ret = hexagon_dsp_set_max_concurrent_dispatches(
       device->rpc_session_handle, device->options.max_concurrent_dispatches);

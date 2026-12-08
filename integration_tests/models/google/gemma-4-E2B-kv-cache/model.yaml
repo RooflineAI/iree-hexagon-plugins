@@ -1,0 +1,42 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# google/gemma-4-E2B exported for token generation (see models/kv_cache.py):
+# `prefill` on the prompt, and `decode` of the next token against prefill's KV
+# cache, both with dynamic sequence lengths. The last 20 of its 35 layers
+# reuse an earlier layer's keys and values and have no cache of their own.
+# Tolerances from google/gemma-4-E2B.
+dtype: float16
+inputs:
+  # The prompt: a multiple of 32 tokens (block_seq_stride), at least two
+  # blocks, and shorter than max_seq_len (128) so that decode has room. Token
+  # ids from 255999 up are image/audio special tokens; keep it text-only.
+  - shape: [1, 64]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: 255999
+    seed: 0
+tolerances:
+  atol: 1.5
+  rtol: 5.0e-2
+  relative_l2_percent: 3.0
+run_timeout: 3600
+# The configuration the token-generation path is meant to run in.
+compile_cases: [hexagon-vtcm-hmx]
+# Token generation with iree-run-llm: the first prompt, then the second,
+# which continues the sequence after the first's tokens. With these prompts,
+# the reference's most likely token leads the runner-up by at least 2.98
+# (first prompt) and 4.53 (second) at every step, above min_margin (0.25).
+# (The capital-city prompts have a near-tie here: 0.11 at step 2.)
+generation:
+  - prompt: "2, 4, 6, 8, 10, 12,"
+    max_new_tokens: 32
+  - prompt: "\n100, 90, 80, 70,"
+    max_new_tokens: 16
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]

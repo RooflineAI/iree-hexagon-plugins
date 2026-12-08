@@ -98,6 +98,8 @@ DEFAULT_DECOMPOSITIONS = [
     _aten._scaled_dot_product_attention_math.default,
     _aten._scaled_dot_product_flash_attention_for_cpu.default,
     _aten._safe_softmax,
+    # SiLU in f32 for f16 models, see f32_silu.
+    _aten.silu.default,
     # Attention masks are built from a boolean new_ones ANDed with the causal
     # mask. Left alone, new_ones imports as a torch.vtensor.literal of
     # tensor<i1> and __and__ as torch.aten.__and__.Tensor, neither of which
@@ -146,6 +148,22 @@ def _tool_versions() -> dict[str, str]:
         except importlib.metadata.PackageNotFoundError:
             versions[distribution] = "absent"
     return versions
+
+
+def f32_silu(x: torch.Tensor) -> torch.Tensor:
+    """`silu` computed in float32 for a float16 or bfloat16 input.
+
+    torch computes it in f32 for an f16 tensor and rounds once, but in f16 on
+    the device the sigmoid of x < -9.7 is below the smallest normal f16
+    (6.1e-5) and is flushed to zero, so SiLU returns 0 where it should be
+    about -1e-4 to -3e-3. An LLM's MLP has thousands of such gates per token:
+    in Qwen3-4B-Thinking-2507 the lost contributions, amplified by the down
+    projection, put the prefill logits 1.3% off; in f32 they are 0.24% off.
+    """
+    if x.dtype not in (torch.float16, torch.bfloat16):
+        return x * torch.sigmoid(x)
+    wide = x.float()
+    return (wide * torch.sigmoid(wide)).to(x.dtype)
 
 
 def model_dtype_attention(
@@ -213,7 +231,8 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
         to inline (`aten.conv2d.default`, `aten.__and__.Tensor`).
 
     `aten.scaled_dot_product_attention` is the exception: it decomposes to
-    `model_dtype_attention`, not torch's f32 math kernel.
+    `model_dtype_attention`, not torch's f32 math kernel. `aten.silu` too: it
+    decomposes to `f32_silu`.
     """
     table = dict(current_aot_decompositions())
     table.update(get_decompositions(ops))
@@ -223,6 +242,8 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
             table[op] = _get_decomp_for_cia(op)
     if _aten.scaled_dot_product_attention.default in ops:
         table[_aten.scaled_dot_product_attention.default] = model_dtype_attention
+    if _aten.silu.default in ops:
+        table[_aten.silu.default] = f32_silu
     return table
 
 

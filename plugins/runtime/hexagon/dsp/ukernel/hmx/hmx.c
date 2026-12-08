@@ -184,18 +184,74 @@ iree_hexagon_hmx_pack_grid(uint8_t *packed_tiles, const _Float16 *source,
   }
 }
 
+// Packs a full tile of 32 dense rows of `channels`, 8 or 16 (16 or 32 bytes),
+// a vector holding 8 or 4 of them: two vectors' rows dealt into the even and
+// the odd ones, those shuffled into row pairs (each 4 * `channels` bytes of
+// interleaved values), and each pair rotated to the start of its vector of
+// the tile, the channels past the rows' zero. The rows read are the tile's
+// alone.
+static inline __attribute__((always_inline)) void
+iree_hexagon_hmx_pack_dense_tile(HVX_Vector *restrict tile,
+                                 const _Float16 *restrict rows,
+                                 uint32_t channels) {
+  const uint32_t row_bytes = channels * sizeof(_Float16);
+  const uint32_t pair_bytes = 2u * row_bytes;
+  const uint32_t pairs = sizeof(HVX_Vector) / pair_bytes;
+  const HVX_VectorPred pair = Q6_Q_vsetq_R(pair_bytes);
+  const HVX_UVector *source = (const HVX_UVector *)rows;
+  const uint32_t loads = HMX_TILE * row_bytes / sizeof(HVX_Vector);
+#pragma unroll
+  for (uint32_t load = 0; load < loads; load += 2u) {
+    HVX_VectorPair dealt =
+        Q6_W_vdeal_VVR(source[load + 1u], source[load], -(int32_t)row_bytes);
+    HVX_VectorPair shuffled =
+        Q6_W_vshuff_VVR(Q6_V_hi_W(dealt), Q6_V_lo_W(dealt), -2);
+    HVX_Vector halves[2] = {Q6_V_lo_W(shuffled), Q6_V_hi_W(shuffled)};
+#pragma unroll
+    for (uint32_t h = 0; h < 2u; ++h) {
+#pragma unroll
+      for (uint32_t p = 0; p < pairs; ++p) {
+        *tile++ = Q6_V_vmux_QVV(
+            pair, Q6_V_vror_VR(halves[h], p * pair_bytes), Q6_V_vzero());
+      }
+    }
+  }
+}
+
 // Pack a (possibly ragged) row-major matrix of `actual_rows` x `actual_cols`
 // into a `row_tiles` x `col_tiles` grid of HMX tiles. The grid is sized to the
 // padded upper bound; tiles beyond the valid region are zero-filled so the
 // staged source can stay exactly the logical size. Rows aligned to half a
-// vector go a vector a row (iree_hexagon_hmx_pack_grid); others, as a
-// filter's rows of 16 output channels, a tile at a time, each row rotated
-// out of its aligned vectors.
+// vector go a vector a row (iree_hexagon_hmx_pack_grid); dense rows of 8 or
+// 16 channels, a convolution's image, several a vector
+// (iree_hexagon_hmx_pack_dense_tile); others, as a filter's rows of 16
+// output channels, a tile at a time, each row rotated out of its aligned
+// vectors.
 void iree_hexagon_hmx_pack_f16(_Float16 *dest, const _Float16 *source,
                                uint32_t source_stride, uint32_t actual_rows,
                                uint32_t actual_cols, uint32_t row_tiles,
                                uint32_t col_tiles) {
   uint8_t *packed_tiles = (uint8_t *)dest;
+  if (col_tiles == 1u && (actual_cols == 8u || actual_cols == 16u) &&
+      source_stride == actual_cols) {
+    for (uint32_t row_tile = 0; row_tile < row_tiles; ++row_tile) {
+      uint32_t valid_rows = iree_hexagon_hmx_tile_extent(actual_rows, row_tile);
+      HVX_Vector *tile =
+          (HVX_Vector *)(packed_tiles + row_tile * HMX_TILE_BYTES);
+      const _Float16 *rows =
+          source + (size_t)row_tile * HMX_TILE * source_stride;
+      // Constant channels, so that the tile's loops unroll.
+      if (valid_rows == HMX_TILE && actual_cols == 16u) {
+        iree_hexagon_hmx_pack_dense_tile(tile, rows, 16u);
+      } else if (valid_rows == HMX_TILE) {
+        iree_hexagon_hmx_pack_dense_tile(tile, rows, 8u);
+      } else {
+        iree_hexagon_hmx_pack_tiles(tile, NULL, rows, source_stride,
+                                    valid_rows, actual_cols, 2);
+      }
+    }
+    return;
+  }
   if (iree_hexagon_hmx_rows_aligned((uintptr_t)source, source_stride,
                                     IREE_HEXAGON_HMX_PACK_ALIGNMENT)) {
     if (source_stride % (2u * HMX_TILE) == 0u &&

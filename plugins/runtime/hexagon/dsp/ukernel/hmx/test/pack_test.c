@@ -197,6 +197,11 @@ int main(int argc, char **argv) {
   // 8 output channels, rows 16 bytes apart, and a ragged last tile of rows.
   failures += run_pack_case(&resource, "pack_rows_8_apart_45x8", 45u, 8u, 8u,
                             2u, 1u, 4u, 0u);
+  // A convolution's image of 16 channels, dense rows 32 bytes apart from a
+  // pixel past an aligned address: two full tiles a vector of 4 rows at a
+  // time, a ragged third, and a fourth all padding.
+  failures += run_pack_case(&resource, "pack_dense_16_ragged_70x16", 70u, 16u,
+                            16u, 4u, 1u, 16u, 0u);
   failures += run_transposed_pack_case(&resource,
                                        "pack_transposed_aligned_ragged_52x52",
                                        52u, 52u, 64u, 2u, 2u, 0u);

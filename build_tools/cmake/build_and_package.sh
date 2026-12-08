@@ -208,7 +208,7 @@ build_android_tree() {
     -DIREE_BUILD_TESTS=OFF \
     -DIREE_BUILD_SAMPLES=OFF \
     -DIREE_HEXAGON_ANDROID_BUILD=ON \
-    -DIREE_EXTERNAL_HAL_DRIVERS=hexagon
+    -DIREE_EXTERNAL_HAL_DRIVERS=hexagon_plugins
 }
 build_android_tree "${BUILD_ROOT}/android" 0
 build_android_tree "${BUILD_ROOT}/android-tracy" 1

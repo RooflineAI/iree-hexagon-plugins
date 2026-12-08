@@ -87,9 +87,9 @@ def spans() -> list[Span]:
 
 
 def _subjects(recorded: list[Span]) -> dict[Span, str]:
-    """The model each span belongs to. Host spans are named after the model
-    (with the compile case after a space); phone spans after the test case's
-    directory, which starts with the model's name, `/` replaced by `_`."""
+    """The model each span belongs to. Host spans are named after the model;
+    phone spans after the test case's directory, which starts with the model's
+    name, `/` replaced by `_`."""
     models = {s.name.split(" ")[0] for s in recorded if s.lane == HOST}
     prefixes = sorted(models, key=len, reverse=True)
 

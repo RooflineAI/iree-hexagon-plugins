@@ -24,7 +24,7 @@ The child is replaced once its memory grows past _RECYCLE_RSS_BYTES, and after a
 crash.
 
 Imports are shared per (model, whether the weights are external) and compiles
-per (model, compile case, weights mode), so the run cases of one compile case
+per (model, weights mode), so the run cases of one model and weights mode
 share one module. With external weights, the compile job also encodes them
 (`stages/encoding.py`) and hashes the result, so that this too overlaps the
 device work.
@@ -57,7 +57,7 @@ import pytest
 from integration_tests import timeline
 from integration_tests.modeltree.spec import ModelSpec
 from integration_tests.stages.artifacts import ImportedModel, ParameterArchive
-from integration_tests.stages.compiling import CompileCase, compile_model
+from integration_tests.stages.compiling import compile_model
 from integration_tests.stages.encoding import encoder_output_flags, parameter_archive
 
 # import does not release some memory back to the os
@@ -71,7 +71,7 @@ _RECYCLE_RSS_BYTES = 4 << 30
 TEST_FAILED = pytest.StashKey[bool]()
 
 ImportKey = tuple[str, bool]
-CompileKey = tuple[str, str, str]
+CompileKey = tuple[str, str]
 T = TypeVar("T")
 
 
@@ -118,8 +118,8 @@ class _Job(Generic[T]):
     directory: pathlib.Path | None = None
     # Whether a test has printed its output already.
     logged: bool = False
-    # Compiles only: the model, compile case and weights mode, to queue it.
-    compile_config: tuple[ModelSpec, CompileCase, str] | None = None
+    # Compiles only: the model and weights mode, to queue it.
+    compile_config: tuple[ModelSpec, str] | None = None
 
 
 def _rss_bytes() -> int:
@@ -190,7 +190,7 @@ class Prefetcher:
         # The import child; created and replaced by the worker thread only.
         self._import_pool: ProcessPoolExecutor | None = None
         # Every import and compile the tests use, by (model, external weights)
-        # and (model, compile case, weights mode). _compiles is in test order,
+        # and (model, weights mode). _compiles is in test order,
         # which is the order they are queued in, lazily (see _top_up).
         self._imports: dict[ImportKey, _Job[Import]] = {}
         self._compiles: dict[CompileKey, _Job[Compiled]] = {}
@@ -213,18 +213,16 @@ class Prefetcher:
         if self._compiles:
             self._top_up(next(iter(self._compiles)))
 
-    def compiled(
-        self, spec: ModelSpec, compile_case: CompileCase, weights: str = "embedded"
-    ) -> Compiled:
+    def compiled(self, spec: ModelSpec, weights: str = "embedded") -> Compiled:
         """Look up the compile that __init__ queued and wait for it; returns the
         compiled module with its import.
 
         Raises CompilationError, or ModelImportError if the import failed.
-        Raises KeyError, if this compile case was not queued
+        Raises KeyError, if this compile was not queued
         Prints the import's output the first time a test asks for this model,
         and iree-compile's output, the first time a test asks for this compile.
         """
-        key = _compile_key(spec, compile_case, weights)
+        key = _compile_key(spec, weights)
         # Raises KeyError if no test of this compile was collected.
         job = self._compiles[key]
         self._top_up(key)
@@ -252,10 +250,7 @@ class Prefetcher:
         if not job.logged:
             job.logged = True
             if result.log.strip():
-                print(
-                    f"{spec.name} [{compile_case.name}, {weights} weights]: "
-                    "iree-compile output:"
-                )
+                print(f"{spec.name} [{weights} weights]: iree-compile output:")
                 print(result.log)
         return result
 
@@ -300,17 +295,16 @@ class Prefetcher:
     @staticmethod
     def _get_used_compile_config(
         item: pytest.Item,
-    ) -> tuple[ModelSpec, CompileCase, str] | None:
+    ) -> tuple[ModelSpec, str] | None:
         """The compile a test uses; None if it uses none or is skipped."""
         callspec = getattr(item, "callspec", None)
         if callspec is None or item.get_closest_marker("skip") is not None:
             return None
         spec = callspec.params.get("model_spec")
-        compile_case = callspec.params.get("compile_case")
         weights = callspec.params.get("weights", "embedded")
-        if spec is None or compile_case is None:
+        if spec is None:
             return None
-        return spec, compile_case, weights
+        return spec, weights
 
     def _top_up(self, key: CompileKey) -> None:
         """Queue this compile and the next `depth` ones, unless queued already."""
@@ -322,8 +316,8 @@ class Prefetcher:
             self._submit_compile(*compile_config)
 
     # The two _submit_* queue their work unless it is queued already, so tests
-    # sharing a model share its import, and tests sharing a (model, compile
-    # case) share its compile.
+    # sharing a model share its import, and tests sharing a (model, weights
+    # mode) share its compile.
     def _submit_import(self, spec: ModelSpec, externalize: bool) -> Future[Import]:
         job = self._imports[(spec.name, externalize)]
         if job.future is None:
@@ -336,19 +330,17 @@ class Prefetcher:
             )
         return job.future
 
-    def _submit_compile(
-        self, spec: ModelSpec, compile_case: CompileCase, weights: str
-    ) -> Future[Compiled]:
-        job = self._compiles[_compile_key(spec, compile_case, weights)]
+    def _submit_compile(self, spec: ModelSpec, weights: str) -> Future[Compiled]:
+        job = self._compiles[_compile_key(spec, weights)]
         if job.future is None:
             # get or queue the relevant import
             imported = self._submit_import(spec, weights == "external")
             suffix = "_external" if weights == "external" else ""
             job.directory = self._tmp_path_factory.mktemp(
-                f"{spec.name.replace('/', '_')}_{compile_case.name}{suffix}"
+                f"{spec.name.replace('/', '_')}_compiled{suffix}"
             )
             job.future = self._executor.submit(
-                self._compile, spec, compile_case, weights, imported, job.directory
+                self._compile, spec, weights, imported, job.directory
             )
         return job.future
 
@@ -407,7 +399,6 @@ class Prefetcher:
     def _compile(
         self,
         spec: ModelSpec,
-        compile_case: CompileCase,
         weights: str,
         imported: Future[Import],
         work_dir: pathlib.Path,
@@ -422,14 +413,11 @@ class Prefetcher:
         encoder_mlir.unlink(missing_ok=True)
         external = weights == "external"
         start = time.time()
-        with timeline.span(
-            timeline.HOST, "compile", f"{spec.name} {compile_case.name}"
-        ):
+        with timeline.span(timeline.HOST, "compile", spec.name):
             vmfb = compile_model(
                 iree_compile=self._iree_compile,
                 model_mlir=model.model_mlir,
                 output_vmfb=work_dir / "model.vmfb",
-                compile_case=compile_case,
                 log_file=work_dir / "iree-compile.log",
                 linker=self._lld,
                 model_flags=spec.extra_compile_flags,
@@ -450,9 +438,7 @@ class Prefetcher:
                 )
             parameters = None
         else:
-            with timeline.span(
-                timeline.HOST, "encode", f"{spec.name} {compile_case.name}"
-            ):
+            with timeline.span(timeline.HOST, "encode", spec.name):
                 parameters = parameter_archive(
                     iree_compile=self._iree_compile,
                     iree_encode_parameters=self._iree_encode_parameters,
@@ -464,11 +450,9 @@ class Prefetcher:
         return Compiled(model, vmfb, seconds, log, parameters, time.time() - start)
 
 
-def _compile_key(
-    spec: ModelSpec, compile_case: CompileCase, weights: str
-) -> CompileKey:
-    return (spec.name, compile_case.name, weights)
+def _compile_key(spec: ModelSpec, weights: str) -> CompileKey:
+    return (spec.name, weights)
 
 
 def _import_key(key: CompileKey) -> ImportKey:
-    return (key[0], key[2] == "external")
+    return (key[0], key[1] == "external")

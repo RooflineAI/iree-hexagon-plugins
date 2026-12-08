@@ -3,8 +3,6 @@
 // than plan a K tile the VTCM tiling pass never realizes.
 //
 // RUN: not iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling \
-// RUN:   --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s -o /dev/null 2>&1 | FileCheck %s
 

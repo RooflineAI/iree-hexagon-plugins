@@ -1,11 +1,9 @@
 // Test written to reflect current Hexagon selector policy.
 //
-// This file exercises the non-VTCM, non-HMX strategy policies. Dedicated tests
-// cover those opt-in paths below the planner boundary.
+// This file exercises the non-HMX strategy policies. Dedicated tests cover the
+// HMX path and the VTCM planning details.
 //
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling=false \
-// RUN:   --iree-hexagon-enable-hmx-matmul=false \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s | FileCheck %s
 
@@ -33,7 +31,7 @@ func.func @generic_dispatch(%src: tensor<4x128x128xf32>) -> tensor<4x128xf32> at
 // consumer beyond the loop it lives in. Recovering a wide elementwise tail here
 // needs a better root tile, not a wider consumer tile.
 // CHECK-DAG: #[[FILL:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1]>
-// CHECK-DAG: #[[REDUCE:.+]] = #iree_hexagon.lowering_config<cache_parallel = [4, 0, 0], distribution = [0, 0, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 32]>
+// CHECK-DAG: #[[REDUCE:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 32], vtcm = [4, 128, 128]>
 // CHECK-NOT: #iree_hexagon.lowering_config
 // CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>, {enable_loop_peeling}>
 // CHECK: func.func @generic_dispatch(
@@ -56,7 +54,7 @@ func.func @transpose_root_dispatch(%src: tensor<64x128xf32>) -> tensor<128x64xf3
   } -> tensor<128x64xf32>
   return %transposed : tensor<128x64xf32>
 }
-// CHECK-DAG: #[[TRANSPOSE:.+]] = #iree_hexagon.lowering_config<cache_parallel = [64, 0], distribution = [0, 0], vector_common_parallel = [1, 32]>
+// CHECK-DAG: #[[TRANSPOSE:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0], vector_common_parallel = [1, 32], vtcm = [128, 64]>
 // CHECK-NOT: #iree_hexagon.lowering_config
 // CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>, {enable_loop_peeling}>
 // CHECK: func.func @transpose_root_dispatch(
@@ -101,7 +99,7 @@ func.func @softmax_dispatch(%src: tensor<4x1024x1024xf32>, %mask: tensor<4x1024x
 }
 // CHECK-DAG: #[[FILL:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1]>
 // CHECK-DAG: #[[MAX:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 32]>
-// CHECK-DAG: #[[SUM:.+]] = #iree_hexagon.lowering_config<cache_parallel = [4, 0, 0], distribution = [0, 0, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 32]>
+// CHECK-DAG: #[[SUM:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 32], vtcm = [4, 32, 1024]>
 // CHECK-DAG: #[[NORM:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1, 32]>
 // CHECK-NOT: #iree_hexagon.lowering_config
 // CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>, {enable_loop_peeling}>
@@ -137,7 +135,7 @@ func.func @gather_dispatch(%src: tensor<64x32x32xi8>) -> tensor<2048xi8> attribu
   } -> tensor<2048xi8>
   return %result : tensor<2048xi8>
 }
-// CHECK-DAG: #[[GATHER:.+]] = #iree_hexagon.lowering_config<distribution = [0], vector_common_parallel = [32]>
+// CHECK-DAG: #[[GATHER:.+]] = #iree_hexagon.lowering_config<distribution = [0], vector_common_parallel = [32], vtcm = [2048]>
 // CHECK: func.func @gather_dispatch(
 // CHECK: linalg.generic
 // CHECK-SAME: lowering_config = #[[GATHER]]
@@ -178,7 +176,7 @@ func.func @many_gathers_dispatch(%src: tensor<4096xi8>) -> tensor<2048xi8> attri
   } -> tensor<2048xi8>
   return %result : tensor<2048xi8>
 }
-// CHECK-DAG: #[[GATHERS:.+]] = #iree_hexagon.lowering_config<distribution = [0], vector_common_parallel = [16]>
+// CHECK-DAG: #[[GATHERS:.+]] = #iree_hexagon.lowering_config<distribution = [0], vector_common_parallel = [16], vtcm = [2048]>
 // CHECK: func.func @many_gathers_dispatch(
 // CHECK: linalg.generic
 // CHECK-SAME: lowering_config = #[[GATHERS]]
@@ -199,7 +197,7 @@ func.func @contiguous_extract_dispatch(%src: tensor<4x2048xi8>) -> tensor<4x2048
   } -> tensor<4x2048xi8>
   return %result : tensor<4x2048xi8>
 }
-// CHECK-DAG: #[[CONTIGUOUS:.+]] = #iree_hexagon.lowering_config<cache_parallel = [4, 0], distribution = [0, 0], vector_common_parallel = [1, 128]>
+// CHECK-DAG: #[[CONTIGUOUS:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0], vector_common_parallel = [1, 128], vtcm = [4, 2048]>
 // CHECK: func.func @contiguous_extract_dispatch(
 // CHECK: linalg.generic
 // CHECK-SAME: lowering_config = #[[CONTIGUOUS]]
@@ -222,7 +220,7 @@ func.func @wide_element_dispatch(%src: tensor<4096xi32>) -> tensor<4096xi8> attr
   } -> tensor<4096xi8>
   return %result : tensor<4096xi8>
 }
-// CHECK-DAG: #[[WIDE:.+]] = #iree_hexagon.lowering_config<distribution = [0], vector_common_parallel = [64]>
+// CHECK-DAG: #[[WIDE:.+]] = #iree_hexagon.lowering_config<distribution = [0], vector_common_parallel = [64], vtcm = [4096]>
 // CHECK: func.func @wide_element_dispatch(
 // CHECK: linalg.generic
 // CHECK-SAME: lowering_config = #[[WIDE]]

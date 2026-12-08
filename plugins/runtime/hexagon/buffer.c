@@ -217,36 +217,34 @@ static iree_status_t iree_hal_hexagon_buffer_unmap_range(
   return iree_ok_status();
 }
 
+// The DSP runtime does all cache maintenance (MEMORY_MODEL.md, "Cache
+// coherency"), so the host never has to. Buffers in HOST_COHERENT memory accept
+// the call as a no-op, because some callers issue it unconditionally (e.g. HAL
+// replay after writing a buffer). Any other buffer reaching here means its
+// memory type was set wrong.
+static iree_status_t
+iree_hal_hexagon_buffer_cache_maintenance(iree_hal_buffer_t *base_buffer) {
+  if (iree_all_bits_set(iree_hal_buffer_memory_type(base_buffer),
+                        IREE_HAL_MEMORY_TYPE_HOST_COHERENT)) {
+    return iree_ok_status();
+  }
+  return iree_make_status(
+      IREE_STATUS_UNIMPLEMENTED,
+      "cache maintenance on a buffer that is not HOST_COHERENT");
+}
+
 static iree_status_t
 iree_hal_hexagon_buffer_invalidate_range(iree_hal_buffer_t *base_buffer,
                                          iree_device_size_t local_byte_offset,
                                          iree_device_size_t local_byte_length) {
-  iree_hal_hexagon_buffer_t *buffer = iree_hal_hexagon_buffer_cast(base_buffer);
-
-  // TODO(hexagon): invalidate the range if required by the buffer. Writes on
-  // the device are expected to be visible to the host after this returns.
-  // Host calling it means they have some flags wrong
-  (void)buffer;
-  iree_status_t status = iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                                          "buffer mapping not implemented");
-
-  return status;
+  return iree_hal_hexagon_buffer_cache_maintenance(base_buffer);
 }
 
 static iree_status_t
 iree_hal_hexagon_buffer_flush_range(iree_hal_buffer_t *base_buffer,
                                     iree_device_size_t local_byte_offset,
                                     iree_device_size_t local_byte_length) {
-  iree_hal_hexagon_buffer_t *buffer = iree_hal_hexagon_buffer_cast(base_buffer);
-
-  // TODO(hexagon): flush the range if required by the buffer. Writes on the
-  // host are expected to be visible to the device after this returns.
-  // Host calling it means they have some flags wrong
-  (void)buffer;
-  iree_status_t status = iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                                          "buffer mapping not implemented");
-
-  return status;
+  return iree_hal_hexagon_buffer_cache_maintenance(base_buffer);
 }
 
 static const iree_hal_buffer_vtable_t iree_hal_hexagon_buffer_vtable = {

@@ -1045,17 +1045,16 @@ static iree_status_t iree_hal_hexagon_device_queue_execute_cmd_buf(
     return status;
   }
 
-  // Allocate RPC memory buffer for serialized binding data.
-  if (bind_tab_size > INT_MAX /* max size supported by rpcmem_alloc() */) {
+  // The binding table is a few entries: FastRPC copies a heap buffer into its
+  // message, where RPC memory would be allocated and mapped to the DSP for
+  // each execution.
+  if (bind_tab_size > INT_MAX /* the RPC's int size */) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "serialized binding table too big");
   }
-  uint8_t *bind_tab_data = rpcmem_alloc(
-      RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, (int)bind_tab_size);
-  if (!bind_tab_data) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "out of RPC memory");
-  }
+  uint8_t *bind_tab_data = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+      device->host_allocator, bind_tab_size, (void **)&bind_tab_data));
 
   // Serialize binding table to ARM/DSP data.
   iree_status_t status_serialize_exec =
@@ -1064,7 +1063,7 @@ static iree_status_t iree_hal_hexagon_device_queue_execute_cmd_buf(
           bind_tab_size);
 
   if (!iree_status_is_ok(status_serialize_exec)) {
-    rpcmem_free(bind_tab_data);
+    iree_allocator_free(device->host_allocator, bind_tab_data);
     return status_serialize_exec;
   }
 
@@ -1086,7 +1085,7 @@ static iree_status_t iree_hal_hexagon_device_queue_execute_cmd_buf(
             command_buffer, &device->options, device->profile_zone_count,
             device->profile_zone_names, &profiler_data, &profiler_data_size);
     if (!iree_status_is_ok(status_profiler)) {
-      rpcmem_free(bind_tab_data);
+      iree_allocator_free(device->host_allocator, bind_tab_data);
       return status_profiler;
     }
   }
@@ -1104,7 +1103,7 @@ static iree_status_t iree_hal_hexagon_device_queue_execute_cmd_buf(
                                                bind_tab_data, bind_tab_size);
   const iree_time_t call_end_ns = record_dispatches ? iree_time_now() : 0;
   IREE_TRACE_ZONE_END(z0);
-  rpcmem_free(bind_tab_data);
+  iree_allocator_free(device->host_allocator, bind_tab_data);
 
   if (dsp_err != AEE_SUCCESS) {
     if (profiler_data) {

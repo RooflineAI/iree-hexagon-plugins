@@ -29,7 +29,7 @@ from integration_tests.device.deploy import Deployment, Deployments
 from integration_tests.modeltree.spec import ModelSpec, load_model_spec
 from integration_tests.stages.artifacts import ImportedModel
 from integration_tests.stages.checking import check_output_files
-from integration_tests.stages.compiling import COMPILE_CASES_BY_NAME, compile_model
+from integration_tests.stages.compiling import compile_model
 from integration_tests.stages.importing import import_model
 from integration_tests.stages.running import (
     device_script,
@@ -40,16 +40,14 @@ from integration_tests.stages.running import (
 _MODELS = Path(__file__).parent / "models"
 # hard code the micro attention model
 _MODEL = "micro/attention-4x1024x128-f16"
-_COMPILE_CASE = "hexagon-vtcm-hmx"
 
 # Not a model test: the model filters select model tests only, so don't spend
 # device time on this one when any of them is given.
 pytestmark = [
     pytest.mark.smoke,
     pytest.mark.skipif(
-        "config.getoption('--model') or config.getoption('--compile-case') "
-        "or config.getoption('--run-case')",
-        reason="--model, --compile-case or --run-case selects model tests only",
+        "config.getoption('--model') or config.getoption('--run-case')",
+        reason="--model or --run-case selects model tests only",
     ),
 ]
 _CAPTURE = "capture.ireereplay"
@@ -71,7 +69,6 @@ def model_and_vmfb(
         iree_compile=iree_compile,
         model_mlir=imported.model_mlir,
         output_vmfb=work_dir / "model.vmfb",
-        compile_case=COMPILE_CASES_BY_NAME[_COMPILE_CASE],
         log_file=work_dir / "iree-compile.log",
         linker=lld,
         model_flags=spec.extra_compile_flags,
@@ -108,7 +105,7 @@ def test_record_and_replay(
     # check capturing replay
     result = run_module_on_device(
         deployment=deployment,
-        case_dir_name=f"replay_{spec.name.replace('/', '_')}_{_COMPILE_CASE}",
+        case_dir_name=f"replay_{spec.name.replace('/', '_')}",
         module_vmfb=vmfb,
         calls=imported.calls,
         local_output_dir=tmp_path,

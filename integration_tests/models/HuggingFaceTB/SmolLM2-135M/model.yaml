@@ -24,3 +24,6 @@ tolerances:
 # cover embedded weights with iree-run-llm (the micro tests cover them with
 # iree-run-module).
 weights: [external]
+# The only model test-cmake runs on PRs (pytest -m smoke): the smallest LLM
+# in the suite. It took the mark over from gemma-3-270m-it, now skipped.
+marks: [smoke]

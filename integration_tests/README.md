@@ -387,7 +387,7 @@ marks: [smoke]
 ```
 
 `smoke` is a small subset for a quick check: all `micro/` models and
-`google/gemma-3-270m-it`. CI runs it in `test-cmake` on PRs
+`HuggingFaceTB/SmolLM2-135M`. CI runs it in `test-cmake` on PRs
 (`pytest -m smoke`), as the bazel build covers the whole suite.
 
 

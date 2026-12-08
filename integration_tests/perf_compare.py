@@ -35,7 +35,6 @@ from pathlib import Path
 
 from tabulate import tabulate
 
-from integration_tests.stages.compiling import COMPILE_CASES
 from integration_tests.stages.running import RUN_CASES, RunCase
 
 # GitHub prefixes every line of a job log with "<time> ", and `gh run view
@@ -62,19 +61,14 @@ _PASSED = re.compile(r"^PASSED \S+::test_model_on_device\[(.+)\]$")
 
 
 def _run_case_of(case_id: str) -> RunCase | None:
-    """The run case of a test id, `<model>-<compile case>-<run case>` with any
-    suffix after it, e.g. the weights mode (see pytest_generate_tests in
-    conftest.py). None if the id names no known compile and run case."""
-    for compile_case in COMPILE_CASES:
-        _, found, rest = case_id.rpartition(f"-{compile_case.name}-")
-        if not found:
-            continue
-        # Longest name first: "parallel-profile" also starts with "parallel".
-        for run_case in sorted(
-            RUN_CASES, key=lambda case: len(case.name), reverse=True
-        ):
-            if rest == run_case.name or rest.startswith(f"{run_case.name}-"):
-                return run_case
+    """The run case of a test id, `<model>-<run case>` with `-external` after
+    it for external weights (see pytest_generate_tests in conftest.py). None
+    if the id names no known run case."""
+    case_id = case_id.removesuffix("-external")
+    # Longest name first: "parallel-profile" also ends with "-profile".
+    for run_case in sorted(RUN_CASES, key=lambda case: len(case.name), reverse=True):
+        if case_id.endswith(f"-{run_case.name}"):
+            return run_case
     return None
 
 

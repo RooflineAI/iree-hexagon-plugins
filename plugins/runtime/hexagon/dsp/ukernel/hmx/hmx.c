@@ -6,6 +6,7 @@
 
 #include "hexagon/dsp/ukernel/hmx/api.h"
 
+#include <assert.h>
 #include <hexagon_protos.h>
 #include <hexagon_types.h>
 #include <hmx_hexagon_protos.h>
@@ -381,7 +382,7 @@ static void iree_hexagon_hmx_pack_grid(_Float16 *dest, const _Float16 *source,
                                        uint32_t actual_rows,
                                        uint32_t actual_cols, uint32_t row_tiles,
                                        uint32_t col_tiles, uint32_t flags) {
-  switch (flags & IREE_HEXAGON_HMX_PACK_VALID_FLAGS) {
+  switch (flags) {
   case 0u:
     iree_hexagon_hmx_pack_grid_flags(dest, source, source_stride, actual_rows,
                                      actual_cols, row_tiles, col_tiles, 0u);
@@ -392,6 +393,7 @@ static void iree_hexagon_hmx_pack_grid(_Float16 *dest, const _Float16 *source,
                                      IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED);
     return;
   }
+  assert(false && "unsupported HMX pack flags");
 }
 
 void iree_hexagon_hmx_pack_f16_batch(

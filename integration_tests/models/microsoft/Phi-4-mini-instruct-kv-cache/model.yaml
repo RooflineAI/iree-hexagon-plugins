@@ -1,0 +1,40 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# microsoft/Phi-4-mini-instruct exported for token generation (see
+# models/kv_cache.py): `prefill` on the prompt, and `decode` of the next token
+# against prefill's KV cache, both with dynamic sequence lengths. Tolerances
+# from microsoft/Phi-4-mini-instruct.
+dtype: float16
+inputs:
+  # The prompt: a multiple of 32 tokens (block_seq_stride), at least two
+  # blocks, and shorter than max_seq_len (128) so that decode has room.
+  - shape: [1, 64]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: null
+    seed: 0
+tolerances:
+  atol: 1.0
+  rtol: 5.0e-2
+  relative_l2_percent: 0.5
+run_timeout: 3600
+# The configuration the token-generation path is meant to run in.
+compile_cases: [hexagon-vtcm-hmx]
+# Token generation with iree-run-llm: the first prompt, then the second,
+# which continues the sequence after the first's tokens. With these prompts,
+# the reference's most likely token leads the runner-up by at least 2.38
+# (first prompt) and 5.66 (second) at every step, above min_margin (0.25).
+# (The weekday prompts have a near-tie here: 0.03 at step 11.)
+generation:
+  - prompt: "2, 4, 6, 8, 10, 12,"
+    max_new_tokens: 32
+  - prompt: "\n100, 90, 80, 70,"
+    max_new_tokens: 16
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]

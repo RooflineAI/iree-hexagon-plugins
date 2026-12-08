@@ -1,0 +1,22 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# The self-attention of gemma-3-4b-it's SigLIP vision encoder at its real
+# shape: one 896x896 image is 4096 patches, 16 heads of 72. The import
+# decomposes it (model_dtype_attention), so the f32 scores [16, 4096, 4096]
+# exist as a 1 GiB buffer: the tensor that does not fit the DSP mappings of
+# the full VLM, and whose softmax dispatch stages through scalar copies.
+dtype: float16
+inputs:
+  - {shape: [1, 16, 4096, 72], dtype: float16, generator: normal, seed: 0}
+  - {shape: [1, 16, 4096, 72], dtype: float16, generator: normal, seed: 1}
+  - {shape: [1, 16, 4096, 72], dtype: float16, generator: normal, seed: 2}
+tolerances:
+  atol: 5.0e-2
+  rtol: 5.0e-2
+  relative_l2_percent: 1.0
+compile_cases: [hexagon-vtcm-hmx]
+run_cases: [parallel-debug-malloc]

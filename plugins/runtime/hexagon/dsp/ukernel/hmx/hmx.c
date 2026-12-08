@@ -642,33 +642,60 @@ void iree_hexagon_hmx_pack_strided_f16(_Float16 *dest, const _Float16 *source,
   }
 }
 
-// Adds `values`, exact f32 in qf32, into a vector-aligned destination row, or
-// with `add` false stores them; with fewer than 32 `valid_cols`, stores only
-// those columns' bytes, the rest of the row's stride untouched.
+// Adds `values`, exact f32 in qf32, into a destination row, or with `add`
+// false stores them; with fewer than 32 `valid_cols`, stores only those
+// columns' bytes, the rest of the row's stride untouched. A row that isn't
+// vector-aligned, as a convolution's 16 f32 channels every 64 bytes, is
+// rotated to its offset and stored masked into the one or two aligned vectors
+// it spans.
 static inline __attribute__((always_inline)) void
-iree_hexagon_hmx_add_row(HVX_Vector *row, HVX_Vector values,
-                         HVX_VectorPred columns, uint32_t valid_cols, int add) {
-  HVX_Vector sum =
-      Q6_Vsf_equals_Vqf32(add ? Q6_Vqf32_vadd_Vqf32Vsf(values, *row) : values);
-  if (valid_cols < HMX_TILE) {
-    Q6_vmem_QRIV(columns, row, sum);
-  } else {
-    *row = sum;
+iree_hexagon_hmx_add_row(float *row, HVX_Vector values, HVX_VectorPred columns,
+                         uint32_t valid_cols, int add, int aligned) {
+  if (aligned) {
+    HVX_Vector *vector = (HVX_Vector *)row;
+    HVX_Vector sum = Q6_Vsf_equals_Vqf32(
+        add ? Q6_Vqf32_vadd_Vqf32Vsf(values, *vector) : values);
+    if (valid_cols < HMX_TILE) {
+      Q6_vmem_QRIV(columns, vector, sum);
+    } else {
+      *vector = sum;
+    }
+    return;
+  }
+  uint32_t offset = (uintptr_t)row % sizeof(HVX_Vector);
+  uint32_t end = offset + valid_cols * sizeof(float);
+  HVX_Vector *first = (HVX_Vector *)((uintptr_t)row - offset);
+  HVX_Vector sum = Q6_Vsf_equals_Vqf32(values);
+  if (add) {
+    // The row's values, from the aligned vectors that hold its bytes only.
+    HVX_Vector old =
+        Q6_V_valign_VVR(end > sizeof(HVX_Vector) ? first[1] : first[0],
+                        first[0], offset);
+    sum = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vadd_Vqf32Vsf(values, old));
+  }
+  HVX_Vector rotated = Q6_V_vlalign_VVR(sum, sum, offset);
+  Q6_vmem_QRIV(Q6_Q_and_QQn(Q6_Q_vsetq2_R(end < sizeof(HVX_Vector)
+                                              ? end
+                                              : sizeof(HVX_Vector)),
+                            Q6_Q_vsetq_R(offset)),
+               first, rotated);
+  if (end > sizeof(HVX_Vector)) {
+    Q6_vmem_QRIV(Q6_Q_vsetq_R(end - sizeof(HVX_Vector)), first + 1, rotated);
   }
 }
 
-// Adds a tile's rows, widened to f32, into vector-aligned destination rows
-// (stride a multiple of 32), up to `valid_rows`, or with `add` false stores
-// them. A row pair widens as one
+// Adds a tile's rows, widened to f32, into destination rows, vector-aligned
+// ones (stride a multiple of 32) if `aligned`, up to `valid_rows`, or with
+// `add` false stores them. A row pair widens as one
 // multiply by 1 into qf32, exact, which the add takes without a conversion.
 // Unrolled, so that row pairs overlap each other's latencies, and inlined, so
 // that a full tile's constant extents fold the masked stores and the odd row
 // away.
 static inline __attribute__((always_inline)) void
-iree_hexagon_hmx_unpack_aligned_rows(float *restrict dest,
-                                     const HVX_Vector *restrict src,
-                                     uint32_t dest_stride, uint32_t valid_rows,
-                                     uint32_t valid_cols, int add) {
+iree_hexagon_hmx_unpack_rows(float *restrict dest,
+                             const HVX_Vector *restrict src,
+                             uint32_t dest_stride, uint32_t valid_rows,
+                             uint32_t valid_cols, int add, int aligned) {
   HVX_VectorPred columns = Q6_Q_vsetq2_R(valid_cols * sizeof(float));
   const HVX_Vector ones = Q6_V_vsplat_R(0x3C003C00);
   uint32_t pair = 0;
@@ -676,39 +703,15 @@ iree_hexagon_hmx_unpack_aligned_rows(float *restrict dest,
   for (; pair < valid_rows / 2u; ++pair) {
     HVX_VectorPair rows = Q6_Wqf32_vmpy_VhfVhf(src[pair], ones);
     float *row0 = dest + 2u * pair * dest_stride;
-    iree_hexagon_hmx_add_row((HVX_Vector *)row0, Q6_V_lo_W(rows), columns,
-                             valid_cols, add);
-    iree_hexagon_hmx_add_row((HVX_Vector *)(row0 + dest_stride),
-                             Q6_V_hi_W(rows), columns, valid_cols, add);
+    iree_hexagon_hmx_add_row(row0, Q6_V_lo_W(rows), columns, valid_cols, add,
+                             aligned);
+    iree_hexagon_hmx_add_row(row0 + dest_stride, Q6_V_hi_W(rows), columns,
+                             valid_cols, add, aligned);
   }
   if (valid_rows % 2u) {
     HVX_VectorPair rows = Q6_Wqf32_vmpy_VhfVhf(src[pair], ones);
-    iree_hexagon_hmx_add_row((HVX_Vector *)(dest + 2u * pair * dest_stride),
-                             Q6_V_lo_W(rows), columns, valid_cols, add);
-  }
-}
-
-// Convert one HMX accumulator-read tile to f32 and add its valid `valid_rows` x
-// `valid_cols` sub-region into unaligned destination rows, or with `add` false
-// store it, element by element through a scratch, its slow path. Kept out of
-// line, so that only its callers carry the scratch's frame.
-static __attribute__((noinline)) void
-iree_hexagon_hmx_unpack_scalar_tile(float *dest, const HVX_Vector *src,
-                                    uint32_t dest_stride, uint32_t valid_rows,
-                                    uint32_t valid_cols, int add) {
-  float scratch[HMX_TILE * HMX_TILE] __attribute__((aligned(128)));
-  for (uint32_t row_pair = 0; row_pair < HMX_TILE / 2u; ++row_pair) {
-    HVX_VectorPair rows_f32 = Q6_Wsf_vcvt_Vhf(src[row_pair]);
-    *(HVX_Vector *)(scratch + (2u * row_pair) * HMX_TILE) = Q6_V_lo_W(rows_f32);
-    *(HVX_Vector *)(scratch + (2u * row_pair + 1u) * HMX_TILE) =
-        Q6_V_hi_W(rows_f32);
-  }
-  for (uint32_t r = 0; r < valid_rows; ++r) {
-    float *drow = dest + r * dest_stride;
-    const float *srow = scratch + r * HMX_TILE;
-    for (uint32_t c = 0; c < valid_cols; ++c) {
-      drow[c] = add ? drow[c] + srow[c] : srow[c];
-    }
+    iree_hexagon_hmx_add_row(dest + 2u * pair * dest_stride, Q6_V_lo_W(rows),
+                             columns, valid_cols, add, aligned);
   }
 }
 
@@ -724,8 +727,7 @@ iree_hexagon_hmx_unpack_f32_grid(float *dest, const _Float16 *source,
                                  uint32_t col_tiles, int add) {
   const uint8_t *src_tiles = (const uint8_t *)source;
   int aligned = iree_hexagon_hmx_rows_aligned(
-      (uintptr_t)dest, dest_stride, IREE_HEXAGON_HMX_UNPACK_F32_ALIGNMENT);
-  uint32_t scalar_tiles = 0u;
+      (uintptr_t)dest, dest_stride, sizeof(HVX_Vector));
   for (uint32_t row_tile = 0; row_tile < row_tiles; ++row_tile) {
     uint32_t valid_rows = iree_hexagon_hmx_tile_extent(actual_rows, row_tile);
     if (valid_rows == 0u) {
@@ -742,20 +744,16 @@ iree_hexagon_hmx_unpack_f32_grid(float *dest, const _Float16 *source,
       float *dtile =
           dest + (row_tile * HMX_TILE) * dest_stride + col_tile * HMX_TILE;
       if (!aligned) {
-        iree_hexagon_hmx_unpack_scalar_tile(dtile, src, dest_stride, valid_rows,
-                                            valid_cols, add);
-        ++scalar_tiles;
+        iree_hexagon_hmx_unpack_rows(dtile, src, dest_stride, valid_rows,
+                                     valid_cols, add, 0);
       } else if (valid_rows == HMX_TILE && valid_cols == HMX_TILE) {
-        iree_hexagon_hmx_unpack_aligned_rows(dtile, src, dest_stride, HMX_TILE,
-                                             HMX_TILE, add);
+        iree_hexagon_hmx_unpack_rows(dtile, src, dest_stride, HMX_TILE,
+                                     HMX_TILE, add, 1);
       } else {
-        iree_hexagon_hmx_unpack_aligned_rows(dtile, src, dest_stride,
-                                             valid_rows, valid_cols, add);
+        iree_hexagon_hmx_unpack_rows(dtile, src, dest_stride, valid_rows,
+                                     valid_cols, add, 1);
       }
     }
-  }
-  if (scalar_tiles) {
-    hexagon_runtime_counter_add(IREE_HEXAGON_HMX_SCALAR_TILES, scalar_tiles);
   }
 }
 

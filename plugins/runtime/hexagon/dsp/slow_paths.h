@@ -24,10 +24,8 @@ extern "C" {
 // The 2-D DMA starts issued a transfer a row.
 #define IREE_HEXAGON_DMA_SPLIT_STARTS "dma_split_starts"
 
-// The alignment of an HMX pack's f16 source rows (half a vector) and of an
-// unpack's f32 destination rows (a vector).
+// The alignment of an HMX pack's f16 source rows (half a vector).
 #define IREE_HEXAGON_HMX_PACK_ALIGNMENT 64u
-#define IREE_HEXAGON_HMX_UNPACK_F32_ALIGNMENT 128u
 
 // Whether rows `stride` elements apart, the first at address `first`, all
 // start at a multiple of `bytes`, as HVX's aligned loads and stores of them

@@ -156,8 +156,13 @@ int main(int argc, char **argv) {
   for (int store = 0; store < 2; ++store) {
     failures += run_unpack_f32_case(&resource, "unpack_f32_full_32x32", 32u,
                                     32u, 32u, 1u, 1u, 0u, store);
+    // Rows 41 elements apart start anywhere in a vector: a row of a whole
+    // tile spans two.
     failures += run_unpack_f32_case(&resource, "unpack_f32_ragged_35x37", 35u,
-                                    37u, 41u, 3u, 3u, 4u, store);
+                                    37u, 41u, 3u, 3u, 0u, store);
+    // A convolution's 16 output channels: every other row starts mid-vector.
+    failures += run_unpack_f32_case(&resource, "unpack_f32_unaligned_40x16",
+                                    40u, 16u, 16u, 2u, 1u, 0u, store);
     // Whole rows of 32 columns, fewer than a tile's, as a convolution's output
     // row of 25 pixels: rows past them keep their values.
     failures += run_unpack_f32_case(&resource, "unpack_f32_rows_25x64", 25u,

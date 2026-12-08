@@ -48,3 +48,48 @@ jobs:
             --target "${git_hash}" \
             --title "v${version}" \
             --notes "git hash ${git_hash}, github run id ${{ github.run_id }}"
+  model-status:
+    # The README's model status: the models marked badge in their model.yaml,
+    # from the test jobs' model-status artifacts, published on the branch
+    # ci-status. Also after failed tests, which is when it matters. Each run
+    # force-pushes a single new commit, so ci-status holds only the latest
+    # main run, and a push cannot fail on a race with another run (build's
+    # concurrency group also runs one main run at a time).
+    needs:
+      - ci
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the model status
+        uses: actions/download-artifact@v4
+        with:
+          pattern: model-status-*
+          path: model-status
+      - name: Render the badges
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # The standard library is enough: no venv here.
+          python3 -m integration_tests.model_status render \
+          --input-dir model-status \
+          --output "${RUNNER_TEMP}/ci-status" \
+          --run-url "${RUN_URL}" \
+          --commit "${GITHUB_SHA}"
+      - name: Publish on ci-status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "${RUNNER_TEMP}/ci-status"
+          git init -q -b ci-status
+          git add -A
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Model status of ${GITHUB_SHA}, run ${GITHUB_RUN_ID}"
+          git push -q --force \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            HEAD:refs/heads/ci-status

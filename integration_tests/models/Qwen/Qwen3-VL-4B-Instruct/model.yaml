@@ -30,3 +30,5 @@ expected_outcome:
   reason: "'iree_hexagon.hmx.pack' op source must be known to be 64-byte aligned"
   comment: >-
     Same as Qwen/Qwen3-VL-2B-Instruct: the import keeps attention in f16 (model_dtype_attention), so the attention batch matmuls of the 81-token prompt go through HMX, which cannot prove the alignment of the ragged (81) shapes. Same source lines in modeling_qwen3_vl.py (494, 550, 829) as the 2B model (2026-11-30).
+# Important: its status on main is a badge in the top-level README.
+marks: [badge]

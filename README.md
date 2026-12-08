@@ -1,5 +1,13 @@
 # IREE Hexagon Plugin
 
+[![build](https://github.com/RooflineAI/iree-hexagon-plugins/actions/workflows/build.yml/badge.svg?branch=main&event=push)](https://github.com/RooflineAI/iree-hexagon-plugins/actions/workflows/build.yml?query=branch%3Amain+event%3Apush)
+
+[![The status of the important models on main](https://raw.githubusercontent.com/RooflineAI/iree-hexagon-plugins/ci-status/models.svg)](https://github.com/RooflineAI/iree-hexagon-plugins/tree/ci-status)
+
+The status of the important models in the latest CI run on main: whether they
+compile, run on the phone and match the reference (see `marks` in
+[integration_tests/README.md](integration_tests/README.md#marks)).
+
 This repo contains experimental IREE compiler and runtime plugins for targeting
 the Qualcomm Hexagon NPU. It serves as a temporary staging area for the
 prototype code that is intended to be upstreamed into the experimental folder

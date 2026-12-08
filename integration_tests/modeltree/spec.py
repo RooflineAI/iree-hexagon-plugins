@@ -41,6 +41,7 @@ _DTYPES = ("float32", "float16", "bfloat16", "int64", "int32", "bool")
 # `pytest -m`. conftest.py registers them with pytest.
 MARKS = {
     "smoke": "a small subset of the models, for a quick check",
+    "badge": "an important model, whose outcome on main the top-level README shows",
 }
 
 _GENERATORS = ("normal", "uniform", "ones", "zeros", "image")
@@ -240,12 +241,28 @@ class ModelSpec:
                 f"profile run cases {profile_run_cases}"
             )
 
+    def device_test_ids(self) -> list[str]:
+        """The ids of the model's test_model_on_device tests, as conftest.py
+        parametrizes them: one per weights mode and run case."""
+        return [
+            device_test_id(self.name, run_case, weights)
+            for weights in self.weights
+            for run_case in self.run_cases
+        ]
+
     def profile_checks_for(self, run_case: str) -> list[ProfileCheckSpec]:
         return [c for c in self.profile_checks if c.applies_to(run_case)]
 
     @property
     def model_source(self) -> Path:
         return self.directory / "model.py"
+
+
+def device_test_id(model: str, run_case: str, weights: str) -> str:
+    """The id of one test_model_on_device test. Embedded weights keep the ids
+    tests had before the weights modes existed, so their history carries on."""
+    suffix = "-external" if weights == "external" else ""
+    return f"{model}-{run_case}{suffix}"
 
 
 _DACITE_CONFIG = dacite.Config(

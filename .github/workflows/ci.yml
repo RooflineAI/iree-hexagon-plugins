@@ -346,6 +346,24 @@ jobs:
       - *integration_tests
       - *disk_usage_after_tests
       - *leave_overlay
+      - name: Model status
+        # The status of the models marked badge, which build.yml's
+        # model-status job publishes for the README on main. Only this job's:
+        # the badges show the bazel build's results. Like the performance
+        # check, also after failed tests, and not for a filtered run.
+        if: ${{ !cancelled() && env.PHONE_ACCESS == 'true' && env.TEST_MARKS == '' && hashFiles('pytest-output.log') != '' }}
+        run: |
+          .venv/bin/python -m integration_tests.model_status collect \
+          --log pytest-output.log \
+          --job "${GITHUB_JOB}" \
+          --output model-status.json
+      - name: Upload the model status
+        if: ${{ !cancelled() && hashFiles('model-status.json') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-status-${{ github.job }}
+          path: model-status.json
+          retention-days: 1
       - *performance_check
   gatekeeper:
     needs:

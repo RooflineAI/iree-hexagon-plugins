@@ -57,7 +57,17 @@ _GENERATION_TIMES = (
     "prefill_turn2",
     "decode_per_token_turn2",
 )
-_PASSED = re.compile(r"^PASSED \S+::test_model_on_device\[(.+)\]$")
+# The outcomes of test_model_on_device: `-v` prints each test's as it
+# finishes, in the first section; -rA's short summary repeats them, except that
+# it only counts the skipped tests, by reason. A test that fails in teardown
+# has two, e.g. PASSED and ERROR.
+OUTCOMES = ("PASSED", "FAILED", "ERROR", "SKIPPED", "XFAIL", "XPASS")
+_PROGRESS = re.compile(
+    rf"^\S+::test_model_on_device\[(.+)\] ({'|'.join(OUTCOMES)})(?: |$)"
+)
+_SUMMARY = re.compile(
+    rf"^({'|'.join(OUTCOMES)}) \S+::test_model_on_device\[(.+?)\](?: - .*)?$"
+)
 
 
 def _is_timed(case_id: str) -> bool:
@@ -71,6 +81,23 @@ def _is_timed(case_id: str) -> bool:
 
 class LogParseError(ValueError):
     """The log is not the output of a single pytest session."""
+
+
+def parse_outcomes(text: str) -> dict[str, set[str]]:
+    """By test id, the outcomes of test_model_on_device in pytest's `-v -rA`
+    output (see OUTCOMES). A test the log does not name, e.g. because the
+    session died before it, is missing."""
+    section = None
+    outcomes: dict[str, set[str]] = {}
+    for raw_line in text.splitlines():
+        line = _GITHUB_PREFIX.sub("", raw_line, count=1).rstrip()
+        if match := _SECTION.match(line):
+            section = match.group(1)
+        elif section == "test session starts" and (match := _PROGRESS.match(line)):
+            outcomes.setdefault(match.group(1), set()).add(match.group(2))
+        elif section == "short test summary info" and (match := _SUMMARY.match(line)):
+            outcomes.setdefault(match.group(2), set()).add(match.group(1))
+    return outcomes
 
 
 def parse_log(text: str) -> dict[str, float]:
@@ -90,7 +117,6 @@ def parse_log(text: str) -> dict[str, float]:
     in_generation_timings = False
     # By test id, the times found for it, under their keys.
     times: dict[str, dict[str, float]] = {}
-    passed: set[str] = set()
 
     def add(key: str, seconds: float) -> None:
         assert case_id is not None
@@ -122,9 +148,9 @@ def parse_log(text: str) -> dict[str, float]:
                         add(f"{case_id}:{match.group(1)}", float(match.group(2)))
                 else:
                     in_generation_timings = False
-        elif section == "short test summary info":
-            if match := _PASSED.match(line):
-                passed.add(match.group(1))
+    passed = {
+        case for case, outcomes in parse_outcomes(text).items() if "PASSED" in outcomes
+    }
     timed = {case for case in passed if _is_timed(case)}
     run_times = {
         key: seconds for case in timed for key, seconds in times.get(case, {}).items()

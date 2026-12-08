@@ -23,3 +23,5 @@ tolerances:
 # The weights go to a parameter archive kept on the phone, so a run only
 # pushes them when they change.
 weights: [external]
+# Important: its status on main is a badge in the top-level README.
+marks: [badge]

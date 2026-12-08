@@ -24,7 +24,7 @@ from integration_tests.device.deploy import (
     deploy,
 )
 from integration_tests.modeltree import discover
-from integration_tests.modeltree.spec import MARKS, ModelSpec
+from integration_tests.modeltree.spec import MARKS, ModelSpec, device_test_id
 from integration_tests.prefetch import TEST_FAILED
 from integration_tests.stages.compiling import WEIGHTS_MODES
 from integration_tests.stages.running import (
@@ -229,10 +229,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
                     spec,
                     run,
                     weights,
-                    # Embedded weights keep the ids tests had before the
-                    # weights modes existed, so their history carries on.
-                    id=f"{spec.name}-{run.name}"
-                    + ("-external" if weights == "external" else ""),
+                    id=device_test_id(spec.name, run.name, weights),
                 )
                 for spec, run, weights in combinations
             ],

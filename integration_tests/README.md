@@ -390,6 +390,23 @@ marks: [smoke]
 `google/gemma-3-270m-it`. CI runs it in `test-cmake` on PRs
 (`pytest -m smoke`), as the bazel build covers the whole suite.
 
+`badge` marks the important models, whose status on main the top-level README
+shows. After the tests, the `test-bazel` job runs `model_status.py collect` on
+the session's `-v -rA` output (with the outcome parser of `perf_compare.py`);
+on main, the `model-status` job of `build.yml` renders it into `models.svg`
+and one badge per model, and force-pushes them as a single commit to the
+branch `ci-status`, whose README lists them with the run. A model is
+`failing` if any of its tests failed, else `known failure` (an XFAIL from
+`expected_outcome`), `skipped`, `passing`, or `not run` when no test has a
+result for it. A known failure is red like a failing model: it is still a
+failure, only an expected one.
+To see what a local session would show:
+```sh
+python -m integration_tests.model_status collect --log pytest-output.log \
+    --job local --output status/local.json
+python -m integration_tests.model_status render --input-dir status --output out
+```
+
 
 ## Host and device overlap
 

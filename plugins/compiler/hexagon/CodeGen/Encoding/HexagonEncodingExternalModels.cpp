@@ -30,9 +30,12 @@ using IREE::Codegen::TileSwizzle;
 // that any block of columns a schedule streams is one DMA transfer; the HMX
 // kernels take its column stride. Only a matmul the HMX schedules take as a
 // grid matmul is packed: A as [M, K], the result as [M, N], at least two rows
-// (iree-v2's hexagon/scripts/library/hmx_f16.mlir leaves one to HVX), and K
-// and N in whole tiles, of any depth: those schedules take K in blocks. Every
-// other operand keeps its layout.
+// (iree-v2's hexagon/scripts/library/hmx_f16.mlir leaves one to HVX), N in
+// whole tiles and K in whole 16-byte rows, of any depth: those schedules take
+// K in blocks, and a ragged K's last tile is padded with zeros, in B's pack
+// here and in A's as the schedules pack it. A K of 48 or 80, as a YOLO
+// concatenation's channels, then needs no copy of A padded to whole tiles.
+// Every other operand keeps its layout.
 MaterializeEncodingInfo getHmxWeightInfo(unsigned kPos, unsigned nPos) {
   MaterializeEncodingInfo info;
   info.outerDimsPerm = {nPos, kPos};
@@ -72,8 +75,7 @@ MaterializeEncodingInfo getHmxEncodingInfo(RankedTensorType type) {
   // A runtime M is fine: the schedules take row blocks of any size.
   int64_t m = sizes[0], n = sizes[1], k = sizes[2];
   if ((!ShapedType::isDynamic(m) && m < 2) || ShapedType::isDynamic(n) ||
-      n % kHmxLogicalTileSize != 0 || ShapedType::isDynamic(k) ||
-      k % kHmxLogicalTileSize != 0) {
+      n % kHmxLogicalTileSize != 0 || ShapedType::isDynamic(k) || k % 8 != 0) {
     return {};
   }
   std::optional<unsigned> kPos = encoding.mapDimToOperandIndex(2);

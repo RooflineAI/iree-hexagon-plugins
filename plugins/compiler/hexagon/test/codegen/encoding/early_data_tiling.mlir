@@ -47,16 +47,24 @@
 // CHECK-NOT: linalg.pack
 // CHECK: linalg.matmul ins(%{{.+}}, %{{.+}} : tensor<128x576xf16>, tensor<576x1536xf16>)
 
-// Nor do they take a transposed A or a ragged N or K.
+// Nor do they take a transposed A, a ragged N or a K in part of a 16-byte row.
 // CHECK-LABEL: util.func public @transposed_a
 // CHECK-NOT: linalg.pack
 // CHECK: linalg.matmul
 // CHECK-LABEL: util.func public @ragged_n
 // CHECK-NOT: linalg.pack
 // CHECK: linalg.matmul
-// CHECK-LABEL: util.func public @ragged_k
+// CHECK-LABEL: util.func public @part_row_k
 // CHECK-NOT: linalg.pack
 // CHECK: linalg.matmul
+
+// A K in whole 16-byte rows but not whole tiles is packed with its last tile
+// padded with zeros, as the schedules pad A's.
+// CHECK-LABEL: util.func public @ragged_k
+// CHECK: linalg.pack %{{.+}} padding_value(%{{.+}} : f16) outer_dims_perm = [1, 0] inner_dims_pos = [0, 1] inner_tiles = [32, 32]
+// CHECK-SAME: tensor<584x64xf16> -> tensor<2x19x32x32xf16>
+// CHECK: linalg.generic
+// CHECK-SAME: ins(%{{.+}}, %{{.+}} : tensor<128x584xf16>, tensor<2x19x16x32x2xf16>)
 
 // A deep B is packed all the same: the schedules take K in blocks.
 // CHECK-LABEL: util.func public @deep
@@ -81,6 +89,7 @@ module attributes {stream.affinity.default = #hal.device.affinity<@device>} {
   util.global private @w5 = #util.byte_pattern<5> : tensor<576x1000xf16>
   util.global private @w6 = #util.byte_pattern<6> : tensor<12288x64xf16>
   util.global private @w7 = #util.byte_pattern<7> : tensor<584x64xf16>
+  util.global private @w8 = #util.byte_pattern<8> : tensor<580x64xf16>
 
   util.func public @linear(%a: tensor<128x576xf16>) -> tensor<128x1536xf32> {
     %w = util.global.load @w1 : tensor<1536x576xf16>
@@ -155,6 +164,15 @@ module attributes {stream.affinity.default = #hal.device.affinity<@device>} {
     %fill = linalg.fill ins(%zero : f32) outs(%empty : tensor<128x1000xf32>) -> tensor<128x1000xf32>
     %mm = linalg.matmul ins(%a, %w : tensor<128x576xf16>, tensor<576x1000xf16>) outs(%fill : tensor<128x1000xf32>) -> tensor<128x1000xf32>
     util.return %mm : tensor<128x1000xf32>
+  }
+
+  util.func public @part_row_k(%a: tensor<128x580xf16>) -> tensor<128x64xf32> {
+    %w = util.global.load @w8 : tensor<580x64xf16>
+    %zero = arith.constant 0.0 : f32
+    %empty = tensor.empty() : tensor<128x64xf32>
+    %fill = linalg.fill ins(%zero : f32) outs(%empty : tensor<128x64xf32>) -> tensor<128x64xf32>
+    %mm = linalg.matmul ins(%a, %w : tensor<128x580xf16>, tensor<580x64xf16>) outs(%fill : tensor<128x64xf32>) -> tensor<128x64xf32>
+    util.return %mm : tensor<128x64xf32>
   }
 
   util.func public @ragged_k(%a: tensor<128x584xf16>) -> tensor<128x64xf32> {

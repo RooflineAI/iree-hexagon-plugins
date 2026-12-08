@@ -187,8 +187,15 @@ def model_dtype_attention(
             scores = scores.masked_fill(~attn_mask, float("-inf"))
         else:
             scores = scores + attn_mask.float()
-    # As the math kernel: a fully masked row gives zeros, not NaN.
-    weights = _aten._safe_softmax(scores, -1).to(query.dtype)
+    if attn_mask is None and not is_causal:
+        # No row can be fully masked, so the plain softmax is the same. The
+        # safe one adds a reduction over all the scores, [heads, L, S], to
+        # find such rows: for a vision encoder's long unmasked attention it
+        # costs more on the device than both matmuls together.
+        weights = torch.softmax(scores, -1).to(query.dtype)
+    else:
+        # As the math kernel: a fully masked row gives zeros, not NaN.
+        weights = _aten._safe_softmax(scores, -1).to(query.dtype)
     out = torch.matmul(weights, value)
     if out.dim() != 4:
         return out

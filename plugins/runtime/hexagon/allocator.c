@@ -166,7 +166,6 @@ static iree_status_t iree_hal_hexagon_allocator_query_memory_heaps(
           IREE_HAL_MEMORY_TYPE_HOST_COHERENT | IREE_HAL_MEMORY_TYPE_HOST_CACHED,
       .allowed_usage = IREE_HAL_BUFFER_USAGE_TRANSFER |
                        IREE_HAL_BUFFER_USAGE_DISPATCH |
-                       IREE_HAL_BUFFER_USAGE_SHARING_EXPORT |
                        IREE_HAL_BUFFER_USAGE_SHARING_REPLICATE |
                        IREE_HAL_BUFFER_USAGE_SHARING_CONCURRENT |
                        IREE_HAL_BUFFER_USAGE_SHARING_IMMUTABLE |

@@ -128,7 +128,11 @@ def _rss_bytes() -> int:
 
 
 def _import_in_child(
-    name: str, output_dir: pathlib.Path, externalize: bool, iree_run_vlm: pathlib.Path
+    name: str,
+    output_dir: pathlib.Path,
+    externalize: bool,
+    iree_run_vlm: pathlib.Path,
+    iree_run_alm: pathlib.Path,
 ) -> tuple[ImportedModel | None, str, int]:
     """Runs in the import child: (the import or None, its log, the child's RSS after importing)."""
     # Imported here, so that only the child loads torch.
@@ -148,7 +152,11 @@ def _import_in_child(
             try:
                 (spec,) = discover.select(names=[name])
                 imported = import_model(
-                    spec, output_dir, externalize=externalize, iree_run_vlm=iree_run_vlm
+                    spec,
+                    output_dir,
+                    externalize=externalize,
+                    iree_run_vlm=iree_run_vlm,
+                    iree_run_alm=iree_run_alm,
                 )
             except Exception:
                 traceback.print_exc()
@@ -173,6 +181,7 @@ class Prefetcher:
         iree_encode_parameters: pathlib.Path,
         lld: pathlib.Path | None,
         iree_run_vlm: pathlib.Path,
+        iree_run_alm: pathlib.Path,
         tmp_path_factory: pytest.TempPathFactory,
         depth: int,
         keep_outputs: bool = False,
@@ -181,6 +190,7 @@ class Prefetcher:
         self._iree_encode_parameters = iree_encode_parameters
         self._lld = lld
         self._iree_run_vlm = iree_run_vlm
+        self._iree_run_alm = iree_run_alm
         self._tmp_path_factory = tmp_path_factory
         # the worker thread.
         # Only 1 worker is allowed:
@@ -369,6 +379,7 @@ class Prefetcher:
                 output_dir,
                 externalize,
                 self._iree_run_vlm,
+                self._iree_run_alm,
             )
         except BrokenProcessPool:
             self._import_pool = self._new_import_pool()  # re-start
@@ -379,6 +390,7 @@ class Prefetcher:
                 output_dir,
                 externalize,
                 self._iree_run_vlm,
+                self._iree_run_alm,
             )
         # wait for completion
         try:

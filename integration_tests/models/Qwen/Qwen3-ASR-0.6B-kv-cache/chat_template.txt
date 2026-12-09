@@ -1,0 +1,7 @@
+{turn}
+{begin}<|im_start|>system
+<|im_end|>
+<|im_start|>user
+{media}<|im_end|>
+<|im_start|>assistant
+language {prompt}<asr_text>

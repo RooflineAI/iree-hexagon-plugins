@@ -1,0 +1,60 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Qwen3-ASR-0.6B, speech + text in, transcript tokens out (see
+# models/qwen3_asr.py): one module with the audio encoder as `audio`, the
+# language model as `prefill`, which also takes the encoder's audio
+# embeddings, and `decode`. On the device, iree-run-alm reads the WAV clip,
+# computes its log-mel features and runs `audio` on them first, end to end,
+# with the entry's alm.flags and chat_template.txt (see tools/alm_chat.py).
+#
+# The clip is inputs/speech-kitchen-lights.wav, "Please turn off the kitchen
+# lights before you go to bed." (3.04 s, 16 kHz mono PCM16), synthesized with
+# microsoft/speecht5_tts and microsoft/speecht5_hifigan, speaker x-vector
+# cmu_us_slt_arctic-wav-arctic_a0508 of Matthijs/cmu-arctic-xvectors and
+# torch.manual_seed(0) (2026-12-09). It is zero-padded to the encoder's 4 s
+# (400 frames).
+dtype: float16
+inputs:
+  # The export's example prompt (random token ids, no audio tokens): a
+  # multiple of 32 tokens (block_seq_stride), at least two blocks, shorter
+  # than max_seq_len (256). The example audio embeddings are qwen3_asr.py's.
+  - shape: [1, 128]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: null
+    seed: 0
+# Prefill logits with `audio` run on the device (hexagon-vtcm-hmx): 6.48%
+# relative L2, max abs diff 13.4 (2026-12-09), all 13 tokens match and the
+# argmax agrees at all 70 positions. Nearly all of it is at the audio
+# positions of the zero-padded silence (53-60: 2-59% each, 59% at 56); the
+# text positions are at 0.79%. Those positions are ill-conditioned in the
+# model itself: the eager f16 language model on the device's audio
+# embeddings (0.35% from the reference's) is 6.33% from the reference, 58% at
+# position 56, while the device's language model is 0.74% from it. Hence
+# these loose tolerances; the generated tokens are the tight check.
+tolerances:
+  atol: 16.0
+  rtol: 5.0e-2
+  relative_l2_percent: 8.0
+# The prompt is the transcription language: chat_template.txt is the model's
+# transcription request, as
+# Qwen3ASRProcessor.apply_transcription_request(language=<prompt>) builds it
+# (an empty system prompt, the language forced). iree-run-alm puts the clip
+# in as <|audio_start|><|audio_pad|><|audio_end|> and expands <|audio_pad|> to
+# one token per audio embedding (52), giving a 70-token prompt. The reference transcribes the clip exactly, in 12
+# tokens plus <|im_end|>, all with a margin of at least 10 (measured on the
+# host, 2026-12-09).
+generation:
+  - prompt: English
+    max_new_tokens: 13
+    audio: ../../../inputs/speech-kitchen-lights.wav
+    # audio_tolerances: the defaults. The device's audio embeddings were
+    # 0.35%, max abs diff 1.0e-3 (2026-12-09).
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]

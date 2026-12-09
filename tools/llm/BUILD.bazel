@@ -106,6 +106,23 @@ cc_library(
     ],
 )
 
+# The audio flags: which prompts take a clip, its length and how the model
+# takes it, in one struct, for the tools that take audio.
+cc_library(
+    name = "audio_flags",
+    srcs = ["audio_flags.c"],
+    hdrs = ["audio_flags.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        ":cli",
+        ":hf_config",
+        ":tokenizer",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/tooling:flags",
+        "@iree//runtime/src/iree/tokenizer",
+    ],
+)
+
 # Text side of the engine: tokenizes the prompt and detokenizes the generated
 # tokens with IREE's tokenizer, from a HuggingFace tokenizer.json. Separate so
 # that frontends that only exchange token IDs do not link a tokenizer.
@@ -184,5 +201,18 @@ cc_library(
         "@iree//runtime/src/iree/modules/hal:types",
         "@iree//runtime/src/iree/tooling:function_util",
         "@iree//runtime/src/iree/vm",
+    ],
+)
+
+# Audio preprocessing for speech models: a WAV clip to the log-mel features
+# their audio encoder takes. Reads no flags, like the engine.
+cc_library(
+    name = "audio",
+    srcs = ["audio.c"],
+    hdrs = ["audio.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/io:file_handle",
     ],
 )

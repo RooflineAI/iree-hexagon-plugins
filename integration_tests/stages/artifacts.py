@@ -80,6 +80,28 @@ class VisionFunction:
 
 
 @dataclass(frozen=True)
+class AudioFunction:
+    """An audio model's audio encoder, a function of the model's own module,
+    which iree-run-alm runs before prefill on the log-mel features it computes
+    from a prompt's WAV clip."""
+
+    # The clip's log-mel features as the encoder takes them, as .npy: the
+    # export's example input.
+    input_file: Path
+    # Its name in the module, for iree-run-alm --audio_function.
+    function: str
+    # The WAV clip itself, whose features iree-run-alm computes (--audio).
+    clip_file: Path
+    # The model entry's directory, which holds its committed chat_template.txt
+    # and alm.flags.
+    config_dir: Path
+    # Its results run eagerly on the same features, as .npy, one per result:
+    # what the device's (iree-run-alm --audio_output_prefix) are checked
+    # against.
+    reference_files: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True)
 class GenerationTurn:
     """One prompt of a generation, and the eager tokens it has to generate."""
 
@@ -98,6 +120,8 @@ class GenerationTurn:
     # For a VLM's prompt with an image: its encoder, which computes what
     # prefill takes after input_length from the image, on the device first.
     vision: VisionFunction | None = None
+    # For an audio model's prompt with a clip: its encoder, likewise.
+    audio: AudioFunction | None = None
 
     @property
     def tokens(self) -> tuple[int, ...]:

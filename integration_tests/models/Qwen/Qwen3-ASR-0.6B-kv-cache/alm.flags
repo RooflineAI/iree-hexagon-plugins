@@ -1,0 +1,15 @@
+# iree-run-alm's flags for this entry, all but the tokenizer, so it runs
+# without --hf_dir. Paths are relative to the directory iree-run-alm runs in.
+# From the HF files of Qwen/Qwen3-ASR-0.6B-hf@7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c:
+# the audio token (config.json's audio_token_id 151676) and the stop tokens
+# (generation_config.json's eos_token_id).
+--chat_template=chat_template.txt
+--add_special_tokens=false
+--audio_prompt=<|audio_start|>{audio_token}<|audio_end|>
+--audio_token=<|audio_pad|>
+--stop_token_id=151643
+--stop_token_id=151645
+# The export's own: 4 s clips (400 frames, 52 audio tokens, see model.py and
+# models/qwen3_asr.py); its prefill takes the audio embeddings.
+--audio_frames=400
+--prefill_audio_function=prefill

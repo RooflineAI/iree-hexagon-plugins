@@ -439,30 +439,46 @@ iree_llm_hf_find_processor(iree_string_view_t type) {
   return NULL;
 }
 
-static iree_status_t iree_llm_hf_read_image_token(iree_string_view_t hf_dir,
-                                                  iree_allocator_t allocator,
-                                                  int64_t *out_image_token) {
-  *out_image_token = -1;
+// Sets |out_token| to the first of |keys| that config.json in |hf_dir| has,
+// or -1 if it has none of them.
+static iree_status_t iree_llm_hf_read_config_token(iree_string_view_t hf_dir,
+                                                   const char *const *keys,
+                                                   iree_host_size_t key_count,
+                                                   iree_allocator_t allocator,
+                                                   int64_t *out_token) {
+  *out_token = -1;
   iree_llm_hf_file_t file;
   IREE_RETURN_IF_ERROR(
       iree_llm_hf_file_read(hf_dir, "config.json", allocator, &file));
   iree_status_t status = iree_ok_status();
-  const char *keys[] = {"image_token_id", "image_token_index"};
   for (iree_host_size_t i = 0;
-       i < IREE_ARRAYSIZE(keys) && iree_status_is_ok(status) &&
-       *out_image_token < 0;
-       ++i) {
+       i < key_count && iree_status_is_ok(status) && *out_token < 0; ++i) {
     iree_string_view_t value = iree_string_view_empty();
     bool found = false;
     status = iree_llm_hf_lookup(file.json, keys[i], &value, &found);
     if (iree_status_is_ok(status) && found) {
-      status =
-          iree_status_annotate_f(iree_json_parse_int64(value, out_image_token),
-                                 "config.json: %s", keys[i]);
+      status = iree_status_annotate_f(iree_json_parse_int64(value, out_token),
+                                      "config.json: %s", keys[i]);
     }
   }
   iree_llm_hf_file_deinitialize(&file);
   return status;
+}
+
+static iree_status_t iree_llm_hf_read_image_token(iree_string_view_t hf_dir,
+                                                  iree_allocator_t allocator,
+                                                  int64_t *out_image_token) {
+  static const char *const keys[] = {"image_token_id", "image_token_index"};
+  return iree_llm_hf_read_config_token(hf_dir, keys, IREE_ARRAYSIZE(keys),
+                                       allocator, out_image_token);
+}
+
+iree_status_t iree_llm_hf_load_audio_token(iree_string_view_t hf_dir,
+                                           iree_allocator_t allocator,
+                                           int64_t *out_audio_token) {
+  static const char *const keys[] = {"audio_token_id", "audio_token_index"};
+  return iree_llm_hf_read_config_token(hf_dir, keys, IREE_ARRAYSIZE(keys),
+                                       allocator, out_audio_token);
 }
 
 iree_status_t iree_llm_hf_load_image_options(iree_string_view_t hf_dir,

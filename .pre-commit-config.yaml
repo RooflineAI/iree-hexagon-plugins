@@ -10,6 +10,8 @@ repos:
       - id: check-yaml
         args: [--allow-multiple-documents]
       - id: end-of-file-fixer
+        # Used verbatim: the prompt ends at its last character.
+        exclude: ^integration_tests/models/Qwen/Qwen3-ASR-0\.6B-kv-cache/chat_template\.txt$
       - id: mixed-line-ending
         args: [--fix=lf]
       - id: trailing-whitespace

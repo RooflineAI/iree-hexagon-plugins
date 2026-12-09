@@ -12,8 +12,10 @@ COMPILER_BIN_TARGETS=(
     @iree//tools:iree-run-module
     @iree//tools:iree-benchmark-module
     @llvm-project//lld:ld.lld
-    # For the integration tests: preprocesses a VLM's images for the reference.
+    # For the integration tests: preprocess a VLM's images and an audio
+    # model's clips for the reference.
     //tools:iree-run-vlm
+    //tools:iree-run-alm
 )
 # Shared libraries the host tools load, packaged under lib/.
 COMPILER_LIB_TARGETS=(

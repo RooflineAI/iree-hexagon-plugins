@@ -31,6 +31,51 @@ iree_cc_library(
 
 iree_cc_library(
   NAME
+    chat
+  HDRS
+    "chat.h"
+  SRCS
+    "chat.c"
+  DEPS
+    iree::base
+    iree::io::file_handle
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    cli
+  HDRS
+    "cli.h"
+  SRCS
+    "cli.c"
+  DEPS
+    ::chat
+    ::engine
+    ::tokenizer
+    iree::base
+    iree::base::tooling::flags
+    iree::hal
+    iree::hal::replay::recorder
+    iree::io::file_handle
+    iree::io::stream
+    iree::modules::hal::types
+    iree::tokenizer
+    iree::tooling::context_util
+    iree::tooling::function_util
+    iree::tooling::numpy_io
+    iree::vm
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
     tokenizer
   HDRS
     "tokenizer.h"

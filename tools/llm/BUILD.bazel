@@ -30,6 +30,46 @@ cc_library(
     ],
 )
 
+# Chat templates: put each prompt of a conversation into the text the model
+# was trained on.
+cc_library(
+    name = "chat",
+    srcs = ["chat.c"],
+    hdrs = ["chat.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/io:file_handle",
+    ],
+)
+
+# The command line frontend shared by iree-run-llm and the tools built like it:
+# common flags, runtime setup from them, and the conversation loop. Unlike the
+# libraries above, it reads flags.
+cc_library(
+    name = "cli",
+    srcs = ["cli.c"],
+    hdrs = ["cli.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        ":chat",
+        ":engine",
+        ":tokenizer",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/tooling:flags",
+        "@iree//runtime/src/iree/hal",
+        "@iree//runtime/src/iree/hal/replay:recorder",
+        "@iree//runtime/src/iree/io:file_handle",
+        "@iree//runtime/src/iree/io:stream",
+        "@iree//runtime/src/iree/modules/hal:types",
+        "@iree//runtime/src/iree/tokenizer",
+        "@iree//runtime/src/iree/tooling:context_util",
+        "@iree//runtime/src/iree/tooling:function_util",
+        "@iree//runtime/src/iree/tooling:numpy_io",
+        "@iree//runtime/src/iree/vm",
+    ],
+)
+
 # Text side of the engine: tokenizes the prompt and detokenizes the generated
 # tokens with IREE's tokenizer, from a HuggingFace tokenizer.json. Separate so
 # that frontends that only exchange token IDs do not link a tokenizer.

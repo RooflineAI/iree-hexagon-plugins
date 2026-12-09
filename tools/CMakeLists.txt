@@ -19,18 +19,10 @@ iree_cc_binary(
     iree::base
     iree::base::tooling::flags
     iree::hal
-    iree::hal::replay::recorder
-    iree::io::file_handle
-    iree::io::stream
-    iree::modules::hal::types
-    iree::tokenizer
-    iree::tooling::context_util
     iree::tooling::function_io
     iree::tooling::function_util
-    iree::tooling::numpy_io
     iree::vm
-    iree_hexagon_plugins::tools::llm::engine
-    iree_hexagon_plugins::tools::llm::tokenizer
+    iree_hexagon_plugins::tools::llm::cli
     iree_hexagon_plugins::tools::llm::vlm
 )
 

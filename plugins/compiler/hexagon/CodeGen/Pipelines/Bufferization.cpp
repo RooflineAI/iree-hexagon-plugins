@@ -10,7 +10,6 @@
 #include "hexagon/CodeGen/Pipelines/TranslationPipeline.h"
 #include "hexagon/Transforms/Transforms.h"
 #include "iree/compiler/Codegen/Common/Passes.h"
-#include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Transforms/Passes.h"
@@ -30,22 +29,6 @@ mlir::LogicalResult memrefCopyFn(mlir::OpBuilder &builder, mlir::Location loc,
   return mlir::success();
 }
 
-mlir::FailureOr<mlir::Value> allocationFn(mlir::OpBuilder &builder,
-                                          mlir::Location loc,
-                                          mlir::MemRefType type,
-                                          mlir::ValueRange dynamicSizes,
-                                          unsigned alignment) {
-  if (auto storage = type.getMemorySpace();
-      storage && mlir::isa<IREE::HAL::DescriptorTypeAttr>(storage)) {
-    // A HAL descriptor memory space is a runtime binding, not an allocation
-    // target: allocate in the default space, as IREE's default does.
-    type = mlir::MemRefType::get(type.getShape(), type.getElementType(),
-                                 type.getLayout());
-  }
-  return mlir::memref::AllocOp::create(builder, loc, type, dynamicSizes)
-      .getResult();
-}
-
 } // namespace
 
 void addHexagonBufferizePasses(mlir::OpPassManager &funcPassManager,
@@ -54,7 +37,7 @@ void addHexagonBufferizePasses(mlir::OpPassManager &funcPassManager,
   // return allocations from within tiled loops. Their lifetime is managed by
   // the ownership-based deallocation pass below.
   mlir::iree_compiler::addIREEComprehensiveBufferizePasses(
-      funcPassManager, allocationFn, memrefCopyFn,
+      funcPassManager, /*allocationFn*/ {}, memrefCopyFn,
       mlir::iree_compiler::LoopAllocationMode::CallerManagesLifetime);
   // Convert dynamic memref.alloc ops to static ones before
   // ConvertToHexagonmemPass, which only accepts fully static VTCM memrefs.

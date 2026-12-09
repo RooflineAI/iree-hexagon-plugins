@@ -25,7 +25,11 @@
 // prefill may take more arguments after input_length, which the caller passes
 // as values (e.g. a VLM's image features, see
 // integration_tests/models/qwen3_vl.py). The engine passes them through as
-// they are; what they mean is between the caller and the module.
+// they are; what they mean is between the caller and the module. A module may
+// export more prefill functions of that form next to the text-only one, e.g. a
+// VLM's prefill_image, which the caller registers with
+// iree_llm_model_add_prefill_function and picks per prompt with
+// iree_llm_generate_params_t's prefill_function.
 //
 // Only the lengths of the cache_position arguments matter; the engine passes
 // 0, 1, 2, ... Both functions run in one VM context, so prefill writes to a
@@ -79,6 +83,11 @@ extern "C" {
 #define IREE_LLM_DEFAULT_PREFILL_FUNCTION "prefill"
 #define IREE_LLM_DEFAULT_DECODE_FUNCTION "decode"
 
+// At most this many prefill functions per model, options.prefill_function
+// included: one for text and one for images (prefill_image). Raise it when
+// adding prefill functions for further input modalities (e.g. prefill_audio).
+#define IREE_LLM_MAX_PREFILL_FUNCTIONS 2
+
 // How the module was exported; must match KvCacheLM's parameters.
 typedef struct iree_llm_model_options_t {
   // Context length: the padded prompt and every decode position fit in it.
@@ -130,6 +139,15 @@ iree_status_t iree_llm_model_create(iree_vm_context_t *context,
 // Frees |model|. NULL is a no-op.
 void iree_llm_model_free(iree_llm_model_t *model);
 
+// Looks up another prefill function of the main module, |name|, which takes
+// the same arguments as the prefill function and values after input_length
+// (e.g. a VLM's "prefill_image" taking image features). Sets |out_index| to
+// the index iree_llm_generate_params_t's prefill_function names it with.
+// options.prefill_function is at index 0; added ones follow from 1 on.
+iree_status_t iree_llm_model_add_prefill_function(iree_llm_model_t *model,
+                                                  iree_string_view_t name,
+                                                  iree_host_size_t *out_index);
+
 const iree_llm_model_options_t *
 iree_llm_model_options(const iree_llm_model_t *model);
 
@@ -148,7 +166,8 @@ iree_host_size_t iree_llm_model_position(const iree_llm_model_t *model);
 // position 0.
 void iree_llm_model_reset(iree_llm_model_t *model);
 
-// Runs prefill on |prompt|, padded with |pad_token|, at
+// Runs prefill (options.prefill_function) on |prompt|, padded with
+// |pad_token|, at
 // iree_llm_model_position, and returns the token following it. Padding is
 // never attended to, so any valid token ID works as |pad_token|.
 //
@@ -205,6 +224,9 @@ typedef struct iree_llm_generate_params_t {
   // Tokens that end generation; they are not passed to the token callback.
   iree_host_size_t stop_token_count;
   const int64_t *stop_tokens;
+  // Index of the prefill function to run the prompt with, see
+  // iree_llm_model_add_prefill_function; 0 for options.prefill_function.
+  iree_host_size_t prefill_function;
   // See iree_llm_model_prefill's |extra_inputs|; NULL for none.
   iree_vm_list_t *prefill_inputs;
 } iree_llm_generate_params_t;

@@ -205,6 +205,13 @@ iree_hal_hexagon_allocator_query_buffer_compatibility(
   // We are now optimal.
   params->type &= ~IREE_HAL_MEMORY_TYPE_OPTIMAL;
 
+  // All buffers are RPC memory, whatever type was requested: device local,
+  // host visible, and host cached. The HOST_LOCAL bit is only kept if
+  // requested, so allocator statistics still count it as device memory.
+  params->type |=
+      IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL | IREE_HAL_MEMORY_TYPE_HOST_VISIBLE |
+      IREE_HAL_MEMORY_TYPE_HOST_COHERENT | IREE_HAL_MEMORY_TYPE_HOST_CACHED;
+
   // Add flags for about what is possible with RPC memory.
   compatibility |= IREE_HAL_BUFFER_COMPATIBILITY_ALLOCATABLE |
                    IREE_HAL_BUFFER_COMPATIBILITY_QUEUE_DISPATCH |

@@ -55,6 +55,13 @@ generation:
     audio: ../../../inputs/speech-kitchen-lights.wav
     # audio_tolerances: the defaults. The device's audio embeddings were
     # 0.35%, max abs diff 1.0e-3 (2026-12-09).
+# The audio encoder's two 480-channel 3x3 convolutions take 285 s of its
+# 287 s through the convolution pipeline (2026-12-09). As channels-last
+# im2col matmuls they take 0.09 s and 0.03 s plus 0.37 s and 0.09 s for the
+# im2col gathers: the encoder alone runs in 1.4 s.
+extra_compile_flags:
+  - --iree-global-opt-use-im2col-for-convs
+  - --iree-preprocessing-pass-pipeline=builtin.module(util.func(iree-preprocessing-convert-conv-to-channels-last))
 # The weights go to a parameter archive kept on the phone, so a run only
 # pushes them when they change.
 weights: [external]

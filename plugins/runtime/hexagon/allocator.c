@@ -202,6 +202,12 @@ iree_hal_hexagon_allocator_query_buffer_compatibility(
   iree_hal_buffer_compatibility_t compatibility =
       IREE_HAL_BUFFER_COMPATIBILITY_NONE;
 
+  // Buffers cannot be exported (see export_buffer), so don't hand out buffers
+  // that claim they can be.
+  if (iree_any_bit_set(params->usage, IREE_HAL_BUFFER_USAGE_SHARING_EXPORT)) {
+    return IREE_HAL_BUFFER_COMPATIBILITY_NONE;
+  }
+
   // We are now optimal.
   params->type &= ~IREE_HAL_MEMORY_TYPE_OPTIMAL;
 

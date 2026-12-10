@@ -133,8 +133,7 @@ LogicalResult TensorHmxMatmulOp::verify() {
 LogicalResult HmxUnpackOp::verify() {
   auto sourceType = cast<MemRefType>(getSource().getType());
   auto destType = cast<MemRefType>(getDest().getType());
-  if (failed(verifyHmxUnpackContract(getOperation(), sourceType, destType,
-                                     getMode())) ||
+  if (failed(verifyHmxUnpackContract(getOperation(), sourceType, destType)) ||
       failed(verifyHmxBufferInVTCM(getOperation(), getSource(), "source")) ||
       failed(verifyHmxBufferInVTCM(getOperation(), getDest(), "destination"))) {
     return failure();
@@ -175,7 +174,7 @@ LogicalResult TensorHmxUnpackOp::verify() {
       return emitOpError("permutation must preserve the innermost dimension");
   }
   return verifyHmxUnpackContract(getOperation(), getSource().getType(),
-                                 getLogicalDestType(), getMode());
+                                 getLogicalDestType());
 }
 
 LogicalResult HmxAccSetupReadOp::verify() {

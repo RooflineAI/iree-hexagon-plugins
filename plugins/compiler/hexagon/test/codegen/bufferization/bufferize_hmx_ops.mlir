@@ -195,14 +195,14 @@ func.func @bufferize_overwrite_unpack_dest(
 
 // -----
 
-// Narrow mode, likewise, with an f16 destination.
-// CHECK-LABEL: func.func @bufferize_narrow_unpack_dest(
+// Overwrite also needs no initialization copy for an f16 destination.
+// CHECK-LABEL: func.func @bufferize_overwrite_f16_unpack_dest(
 // CHECK:       %[[ALLOC:.+]] = memref.alloc() {{.*}}: memref<32x32xf16, 1>
 // CHECK-NOT:   memref.copy {{.*}}, %[[ALLOC]]
 // CHECK:       iree_hexagon.hmx.unpack
 // CHECK-SAME:  outs(%[[ALLOC]]
-// CHECK-SAME:  <mode = narrow>
-func.func @bufferize_narrow_unpack_dest(
+// CHECK-SAME:  <mode = overwrite>
+func.func @bufferize_overwrite_f16_unpack_dest(
     %source_buffer: memref<1x1x16x32x2xf16, 1>,
     %dest_buffer: memref<32x32xf16, 1>,
     %out_buffer: memref<32x32xf16, 1>,
@@ -214,7 +214,7 @@ func.func @bufferize_narrow_unpack_dest(
   %unpacked = iree_hexagon.hmx.tensor_unpack
       ins(%source : tensor<1x1x16x32x2xf16>)
       outs(%dest : tensor<32x32xf16>)
-      <mode = narrow> -> tensor<32x32xf16>
+      <mode = overwrite> -> tensor<32x32xf16>
   bufferization.materialize_in_destination %unpacked in restrict writable
       %out_buffer : (tensor<32x32xf16>, memref<32x32xf16, 1>) -> ()
   bufferization.materialize_in_destination %dest in restrict writable

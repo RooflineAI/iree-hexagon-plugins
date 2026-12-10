@@ -85,14 +85,11 @@ struct HmxMatmulInfo {
   int64_t mUpperBound;
   int64_t nUpperBound;
   int64_t kUpperBound;
-  // How the result is read out, and into what (see selectReadout).
-  IREE::Hexagon::HmxReadoutMode mode =
-      IREE::Hexagon::HmxReadoutMode::Accumulate;
-  // The +0.0 fill init that overwrite and narrow erase.
+  // A +0.0 fill permits overwrite. Record it for removal after conversion.
   linalg::FillOp zeroFill;
-  // Narrow: the uses of the f32 result whose payload only rounds it to f16.
+  // The uses of the f32 result whose payload only rounds it to f16.
   SmallVector<OpOperand *> truncfUses;
-  // Narrow: a consumer that only rounds the result, elementwise, into a VTCM
+  // A consumer that only rounds the result, elementwise, into a VTCM
   // destination. The read-out then writes that destination directly.
   linalg::GenericOp truncfCopy;
 };
@@ -102,21 +99,18 @@ struct HmxMatmulInfo {
 //
 // An HMX matmul accumulates its whole K in the HMX accumulator and reads it
 // out once, as f16 (TensorHmxMatmulOp). The unpack then either adds that
-// read-out into the matmul's init (accumulate), or stores it (overwrite into
-// f32, narrow into f16), leaving the init unread. Storing is exact only when
+// read-out into the matmul's init (accumulate), or stores it in the
+// destination element type, leaving the init unread. Storing is exact only when
 // the init is +0.0: x + 0.0 == x except that -0.0 + 0.0 is +0.0, a zero-sign
-// difference we accept. Narrow also drops a truncf to f16: rounding the
-// widened f16 read-out back to f16 returns it, so that truncf is exact too,
-// for default (to-nearest-even) rounding.
+// difference we accept. Rounding the widened read-out back to f16 returns the
+// original value under default (to-nearest-even) rounding.
 //
 // The conditions are local to this matmul, so they hold whatever K this op
 // covers, including one chunk of a split K:
 // - overwrite needs a +0.0 fill init used only by this matmul. Overwriting
 //   that init equals accumulating into it, for any K.
-// - narrow also needs every use of the result to be a payload that only
-//   rounds it to f16. It then rewrites exactly that rounding of this op's
-//   result. A K chunk's result feeds the next chunk (as its init) or a
-//   combining add, so it never qualifies.
+// - truncation folding requires every use to round the result to f16. A K
+//   chunk consumed by another chunk or a combining add cannot qualify.
 //===----------------------------------------------------------------------===//
 
 // The init when it is a `linalg.fill` of +0.0 whose only use is the matmul.
@@ -200,8 +194,7 @@ static linalg::GenericOp getTruncfCopy(linalg::GenericOp generic) {
   return generic;
 }
 
-// Selects the read-out mode of `info.op` (see above). Anything that does not
-// meet every condition of overwrite or narrow stays accumulate.
+// Identify a removable fill and any consumers that can use the f16 read-out.
 static void selectReadout(HmxMatmulInfo &info) {
   linalg::LinalgOp op = info.op;
   linalg::FillOp zeroFill = getPositiveZeroFill(op.getDpsInitOperand(0)->get());
@@ -212,15 +205,9 @@ static void selectReadout(HmxMatmulInfo &info) {
   Value result = op->getResult(0);
   // An f16 result is the f16 read-out itself.
   if (cast<ShapedType>(result.getType()).getElementType().isF16()) {
-    info.mode = IREE::Hexagon::HmxReadoutMode::Narrow;
     return;
   }
   info.truncfUses = getTruncfOnlyUses(result);
-  if (info.truncfUses.empty()) {
-    info.mode = IREE::Hexagon::HmxReadoutMode::Overwrite;
-    return;
-  }
-  info.mode = IREE::Hexagon::HmxReadoutMode::Narrow;
   if (info.truncfUses.size() == 1) {
     info.truncfCopy = getTruncfCopy(
         cast<linalg::GenericOp>(info.truncfUses.front()->getOwner()));
@@ -335,14 +322,14 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
       accumulatorRead);
 
   // The destination of the read-out. Accumulate adds into the init. Overwrite
-  // and narrow do not read their destination, so they write where the init's
+  // writes where the init's
   // +0.0 fill wrote, or, for a narrowed f32 result, where the consumer that
   // only rounds it writes; otherwise into a new (unfilled) f16 VTCM value of
   // the init's shape. The consumer's permutation is carried by the unpack.
   linalg::FillOp zeroFill = info.zeroFill;
   linalg::GenericOp truncfCopy = info.truncfCopy;
   Value destination = output;
-  if (info.mode != IREE::Hexagon::HmxReadoutMode::Accumulate) {
+  if (zeroFill) {
     destination = zeroFill.getDpsInitOperand(0)->get();
   }
   if (truncfCopy) {
@@ -383,9 +370,11 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
       permutation = rewriter.getDenseI64ArrayAttr(dims);
     }
   }
+  auto mode = zeroFill ? IREE::Hexagon::HmxReadoutMode::Overwrite
+                       : IREE::Hexagon::HmxReadoutMode::Accumulate;
   auto unpack = IREE::Hexagon::TensorHmxUnpackOp::create(
       rewriter, loc, TypeRange{destination.getType()}, hmxMatmul.getResult(),
-      destination, info.mode, permutation);
+      destination, mode, permutation);
   setLoweringConfig(unpack,
                     getHmxUnpackLoweringConfig(matmulOp, info.batchRank));
 
@@ -412,7 +401,7 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
     rewriter.replaceOp(matmulOp, unpack.getResult());
   }
   if (zeroFill) {
-    // Its destination goes too when only the fill wrote it (narrow).
+    // Its destination goes too when only the fill wrote it.
     Value filled = zeroFill.getDpsInitOperand(0)->get();
     rewriter.eraseOp(zeroFill);
     if (auto empty = filled.getDefiningOp<IREE::Hexagon::VTCMEmptyOp>();

@@ -289,6 +289,15 @@ iree_status_t iree_llm_generate(iree_llm_model_t *model, const int64_t *prompt,
 bool iree_llm_generate_prompt_fits(const iree_llm_model_t *model,
                                    iree_host_size_t prompt_length);
 
+// Copies the dense row-major host tensor |data| (|byte_length| bytes) of
+// |shape| and |element_type| into a new device-local buffer view on |device|,
+// allocated from |device_allocator|. The caller releases |out_buffer_view|.
+iree_status_t iree_llm_upload_tensor(
+    iree_hal_device_t *device, iree_hal_allocator_t *device_allocator,
+    iree_hal_element_type_t element_type, iree_host_size_t rank,
+    const iree_hal_dim_t *shape, const void *data, iree_host_size_t byte_length,
+    iree_hal_buffer_view_t **out_buffer_view);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif // __cplusplus

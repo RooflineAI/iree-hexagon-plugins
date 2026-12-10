@@ -176,11 +176,26 @@ iree_llm_copy_to_mapping(iree_hal_buffer_mapping_t *mapping, void *user_data) {
   return iree_ok_status();
 }
 
-// Appends an i64 tensor of |shape| holding |values| to |list|.
-//
 // Written through a host mapping of the buffer, as iree-run-module does for
 // its inputs: an upload with iree_hal_device_transfer_h2d would need command
 // buffer update_buffer, which the Hexagon driver does not implement.
+iree_status_t iree_llm_upload_tensor(
+    iree_hal_device_t *device, iree_hal_allocator_t *device_allocator,
+    iree_hal_element_type_t element_type, iree_host_size_t rank,
+    const iree_hal_dim_t *shape, const void *data, iree_host_size_t byte_length,
+    iree_hal_buffer_view_t **out_buffer_view) {
+  const iree_hal_buffer_params_t params = {
+      .type = IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL,
+      .usage = IREE_HAL_BUFFER_USAGE_DEFAULT,
+  };
+  iree_const_byte_span_t span = iree_make_const_byte_span(data, byte_length);
+  return iree_hal_buffer_view_generate_buffer(
+      device, device_allocator, rank, shape, element_type,
+      IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR, params, iree_llm_copy_to_mapping,
+      &span, out_buffer_view);
+}
+
+// Appends an i64 tensor of |shape| holding |values| to |list|.
 static iree_status_t iree_llm_append_i64(iree_llm_model_t *model,
                                          iree_host_size_t rank,
                                          const iree_hal_dim_t *shape,
@@ -189,17 +204,10 @@ static iree_status_t iree_llm_append_i64(iree_llm_model_t *model,
   iree_host_size_t count = 1;
   for (iree_host_size_t i = 0; i < rank; ++i)
     count *= shape[i];
-  const iree_hal_buffer_params_t params = {
-      .type = IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL,
-      .usage = IREE_HAL_BUFFER_USAGE_DEFAULT,
-  };
-  iree_const_byte_span_t data =
-      iree_make_const_byte_span(values, count * sizeof(values[0]));
   iree_hal_buffer_view_t *buffer_view = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_buffer_view_generate_buffer(
-      model->lead_device, model->device_allocator, rank, shape,
-      IREE_HAL_ELEMENT_TYPE_INT_64, IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR,
-      params, iree_llm_copy_to_mapping, &data, &buffer_view));
+  IREE_RETURN_IF_ERROR(iree_llm_upload_tensor(
+      model->lead_device, model->device_allocator, IREE_HAL_ELEMENT_TYPE_INT_64,
+      rank, shape, values, count * sizeof(values[0]), &buffer_view));
   iree_vm_ref_t ref = iree_hal_buffer_view_move_ref(buffer_view);
   return iree_vm_list_push_ref_move(list, &ref);
 }

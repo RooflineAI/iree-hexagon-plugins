@@ -155,6 +155,7 @@ iree_cc_library(
   SRCS
     "vlm.c"
   DEPS
+    ::engine
     iree::base
     iree::hal
     iree::modules::hal::types

@@ -6,7 +6,9 @@
 
 #include "llm/vlm.h"
 
+#include "iree/modules/hal/types.h"
 #include "iree/tooling/function_util.h"
+#include "llm/engine.h"
 
 struct iree_llm_vision_t {
   iree_allocator_t host_allocator;
@@ -55,20 +57,15 @@ void iree_llm_vision_free(iree_llm_vision_t *vision) {
   iree_allocator_free(vision->host_allocator, vision);
 }
 
-iree_status_t iree_llm_vision_arguments_cconv(const iree_llm_vision_t *vision,
-                                              iree_string_view_t *out_cconv) {
-  *out_cconv = iree_string_view_empty();
-  iree_vm_function_signature_t signature =
-      iree_vm_function_signature(&vision->function);
-  iree_string_view_t results_cconv = iree_string_view_empty();
-  return iree_vm_function_call_get_cconv_fragments(&signature, out_cconv,
-                                                   &results_cconv);
-}
-
-iree_status_t iree_llm_vision_run(iree_llm_vision_t *vision,
-                                  iree_vm_list_t *inputs,
-                                  iree_vm_list_t **out_results,
-                                  iree_duration_t *out_duration) {
+// Runs the vision function on |inputs| and waits until it is done on the
+// device. |inputs| is not modified; an async function gets its fences on a
+// copy. |out_results| receives its results in device memory. If
+// |out_duration| is not NULL, it receives the time from the invocation until
+// the device finished.
+static iree_status_t iree_llm_vision_run(iree_llm_vision_t *vision,
+                                         iree_vm_list_t *inputs,
+                                         iree_vm_list_t **out_results,
+                                         iree_duration_t *out_duration) {
   *out_results = NULL;
   if (out_duration)
     *out_duration = 0;
@@ -109,5 +106,56 @@ iree_status_t iree_llm_vision_run(iree_llm_vision_t *vision,
   }
   iree_hal_fence_release(finish_fence);
   iree_vm_list_release(arguments);
+  return status;
+}
+
+iree_status_t iree_llm_vision_encode(
+    iree_llm_vision_t *vision, iree_hal_element_type_t element_type,
+    iree_host_size_t rank, const iree_hal_dim_t *shape, const void *data,
+    iree_host_size_t byte_length, iree_vm_list_t **out_results,
+    iree_host_size_t *out_token_count, iree_duration_t *out_duration) {
+  *out_results = NULL;
+  *out_token_count = 0;
+  iree_hal_buffer_view_t *pixel_values = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_llm_upload_tensor(
+          vision->device, iree_hal_device_allocator(vision->device),
+          element_type, rank, shape, data, byte_length, &pixel_values),
+      "uploading the pixel values");
+  iree_vm_list_t *inputs = NULL;
+  iree_status_t status = iree_vm_list_create(
+      iree_vm_make_undefined_type_def(), 1, vision->host_allocator, &inputs);
+  if (iree_status_is_ok(status)) {
+    iree_vm_ref_t ref = iree_hal_buffer_view_move_ref(pixel_values);
+    pixel_values = NULL;
+    status = iree_vm_list_push_ref_move(inputs, &ref);
+  }
+  iree_vm_list_t *results = NULL;
+  if (iree_status_is_ok(status))
+    status = iree_llm_vision_run(vision, inputs, &results, out_duration);
+  iree_hal_buffer_view_t *embeddings = NULL;
+  if (iree_status_is_ok(status)) {
+    embeddings = iree_vm_list_size(results) > 0
+                     ? iree_vm_list_get_buffer_view_assign(results, 0)
+                     : NULL;
+    if (!embeddings || iree_hal_buffer_view_shape_rank(embeddings) == 0) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "the vision function returned no tensor of "
+                                "embeddings as its first result");
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    const iree_host_size_t embedding_rank =
+        iree_hal_buffer_view_shape_rank(embeddings);
+    const iree_hal_dim_t hidden =
+        iree_hal_buffer_view_shape_dim(embeddings, embedding_rank - 1);
+    *out_token_count =
+        hidden ? iree_hal_buffer_view_element_count(embeddings) / hidden : 0;
+    *out_results = results;
+    results = NULL;
+  }
+  iree_vm_list_release(results);
+  iree_vm_list_release(inputs);
+  iree_hal_buffer_view_release(pixel_values);
   return status;
 }

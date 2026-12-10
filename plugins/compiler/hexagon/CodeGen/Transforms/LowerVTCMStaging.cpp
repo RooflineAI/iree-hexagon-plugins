@@ -109,7 +109,7 @@ static bool isPrivateReadoutLoop(scf::ForOp loop) {
 
 // Find the entire private grid. Tiling a single-tile unpack can leave a
 // rank-reducing extract_slice of exactly the full allocation.
-static Value getPrivateReadoutGrid(Value source) {
+static Value getPrivateReadoutGrid(Value source, OpOperand *&sharedInit) {
   if (!source.hasOneUse())
     return {};
   if (auto slice = source.getDefiningOp<tensor::ExtractSliceOp>()) {
@@ -122,15 +122,25 @@ static Value getPrivateReadoutGrid(Value source) {
     if (!source.hasOneUse())
       return {};
   }
-  Value init;
+  OpOperand *init = nullptr;
   if (auto matmul = source.getDefiningOp<IREEHexagon::TensorHmxMatmulOp>())
-    init = matmul.getAcc();
+    init = &matmul.getAccMutable();
   else if (auto loop = source.getDefiningOp<scf::ForOp>();
            loop && isPrivateReadoutLoop(loop))
-    init = loop.getInitArgs().front();
-  if (!init || !init.hasOneUse() ||
-      !init.getDefiningOp<IREEHexagon::VTCMEmptyOp>())
+    init = loop.getTiedLoopInit(cast<OpResult>(source));
+  if (!init || !init->get().getDefiningOp<IREEHexagon::VTCMEmptyOp>())
     return {};
+  // CSE may give the readout and input packs the same undefined tensor.
+  // Independent write-only destinations can be split when materializing
+  // storage. Leave any actual reader of the original grid alone.
+  for (OpOperand &use : init->get().getUses()) {
+    if (&use == init)
+      continue;
+    auto pack = dyn_cast<IREEHexagon::TensorHmxPackOp>(use.getOwner());
+    if (!pack || &use != &pack.getDestMutable())
+      return {};
+    sharedInit = init;
+  }
   return source;
 }
 
@@ -148,7 +158,8 @@ static void lowerPrivateReadout(IRRewriter &rewriter,
       (logical.getRank() != 2 &&
        !(logical.getRank() == 3 && logical.getDimSize(0) == 1)))
     return;
-  Value source = getPrivateReadoutGrid(unpack.getSource());
+  OpOperand *sharedInit = nullptr;
+  Value source = getPrivateReadoutGrid(unpack.getSource(), sharedInit);
   if (!source)
     return;
   auto gridShape = cast<RankedTensorType>(source.getType()).getShape();
@@ -182,6 +193,17 @@ static void lowerPrivateReadout(IRRewriter &rewriter,
   }
   if (stores.empty())
     return;
+  if (sharedInit) {
+    // A real allocation keeps the readout private through further CSE.
+    rewriter.setInsertionPoint(sharedInit->getOwner());
+    auto empty = sharedInit->get().getDefiningOp<IREEHexagon::VTCMEmptyOp>();
+    auto alloc = bufferization::AllocTensorOp::create(
+        rewriter, empty.getLoc(), empty.getResult().getType(),
+        empty.getDynamicSizes());
+    alloc.setMemorySpaceAttr(space);
+    rewriter.modifyOpInPlace(sharedInit->getOwner(),
+                             [&] { sharedInit->set(alloc.getResult()); });
+  }
   rewriter.setInsertionPoint(unpack);
   auto loc = unpack.getLoc();
   // Writable to_buffer lets One-Shot Bufferize see the destructive readout.

@@ -23,8 +23,6 @@ tolerances:
   rtol: 5.0e-2
   relative_l2_percent: 0.5
 run_timeout: 3600
-# The configuration the token-generation path is meant to run in.
-compile_cases: [hexagon-vtcm-hmx]
 # Token generation with iree-run-llm: the first prompt, then the second,
 # which continues the sequence after the first's tokens. With these prompts,
 # the reference's most likely token leads the runner-up by at least 1.38

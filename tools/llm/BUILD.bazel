@@ -54,6 +54,7 @@ cc_library(
     deps = [
         ":chat",
         ":engine",
+        ":hf_config",
         ":tokenizer",
         "@iree//runtime/src/iree/base",
         "@iree//runtime/src/iree/base/tooling:flags",
@@ -87,6 +88,53 @@ cc_library(
     ],
 )
 
+# Image preprocessing for VLMs, on the host: decodes PNG, JPEG and BMP files
+# (stb_image) and turns them into a vision encoder's pixel values as HF's
+# image processors do. Reads no flags.
+cc_library(
+    name = "image",
+    srcs = [
+        "image.c",
+        "stb_image_impl.c",
+    ],
+    hdrs = ["image.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/internal",
+        "@iree//runtime/src/iree/io:file_handle",
+        "@stb//:stb_image",
+    ],
+)
+
+# Reads a model's settings from its HuggingFace JSON files (tokenizer, stop
+# tokens, image processor), for the values flags leave open. Reads no flags.
+cc_library(
+    name = "hf_config",
+    srcs = [
+        "hf_config.c",
+        "hf_image_processors.h",
+    ],
+    hdrs = ["hf_config.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        ":image",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/internal:json",
+        "@iree//runtime/src/iree/io:file_handle",
+    ],
+)
+
+# Media placeholders in a prompt: one token that becomes as many as the
+# encoder returned embeddings. The same for every modality.
+cc_library(
+    name = "media",
+    srcs = ["media.c"],
+    hdrs = ["media.h"],
+    strip_include_prefix = "/tools",
+    deps = ["@iree//runtime/src/iree/base"],
+)
+
 # VLM support for the engine: runs a VLM's vision function, whose results
 # prefill takes. Reads no flags, like the engine.
 cc_library(
@@ -97,6 +145,7 @@ cc_library(
     deps = [
         "@iree//runtime/src/iree/base",
         "@iree//runtime/src/iree/hal",
+        "@iree//runtime/src/iree/modules/hal:types",
         "@iree//runtime/src/iree/tooling:function_util",
         "@iree//runtime/src/iree/vm",
     ],

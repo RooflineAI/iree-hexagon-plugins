@@ -40,6 +40,7 @@
 #include "iree/vm/api.h"
 #include "llm/chat.h"
 #include "llm/engine.h"
+#include "llm/hf_config.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -65,6 +66,12 @@ typedef struct iree_llm_cli_t {
   // The last --module=, the model's; retained.
   iree_vm_module_t *main_module;
   iree_llm_model_t *model;
+  // What --hf_dir sets; empty without it.
+  iree_llm_hf_text_config_t hf_text_config;
+  // Ends generation: --stop_token_id, else the eos_token_id of --hf_dir, else
+  // the tokenizer's EOS token; none with --ignore_eos.
+  iree_host_size_t stop_token_count;
+  int64_t stop_tokens[IREE_LLM_HF_MAX_STOP_TOKENS];
 } iree_llm_cli_t;
 
 // Sets up |out_cli| from the flags: loads the --tokenizer and the
@@ -76,6 +83,15 @@ iree_status_t iree_llm_cli_initialize(const char *tool_name,
                                       iree_llm_cli_t *out_cli);
 
 void iree_llm_cli_deinitialize(iree_llm_cli_t *cli);
+
+// Attaches |attachment| (e.g. an image's path, which must outlive the cli) to
+// the next --prompt or --prompt_file; with --interactive, after the last one,
+// to the first prompt from stdin. For a tool's flag callbacks; a prompt takes
+// one attachment.
+iree_status_t iree_llm_cli_attach(iree_string_view_t attachment);
+
+// The --hf_dir flag; empty without it.
+iree_string_view_t iree_llm_cli_hf_dir(void);
 
 // The number of --prompt and --prompt_file prompts.
 iree_host_size_t iree_llm_cli_prompt_count(void);
@@ -90,6 +106,7 @@ bool iree_llm_cli_is_interactive(void);
 iree_status_t iree_llm_cli_encode_prompt(const iree_llm_cli_t *cli,
                                          iree_string_view_t text,
                                          iree_host_size_t index,
+                                         iree_string_view_t image_text,
                                          int64_t **out_tokens,
                                          iree_host_size_t *out_count);
 
@@ -127,14 +144,19 @@ iree_status_t iree_llm_cli_build_text_turn(const iree_llm_cli_t *cli,
                                            iree_host_size_t index,
                                            iree_llm_cli_turn_t *out_turn);
 
-// Builds |out_turn|, which is zeroed, from the text of prompt |index| from 0.
-// On failure, the cli frees what |out_turn| holds.
+// Builds |out_turn|, which is zeroed, from the text of prompt |index| from 0
+// and its |attachment|, if any (see iree_llm_cli_attach). On failure, the cli
+// frees what |out_turn| holds.
 typedef iree_status_t (*iree_llm_cli_build_turn_fn_t)(
-    void *user_data, const iree_llm_cli_t *cli, iree_string_view_t text,
-    iree_host_size_t index, iree_llm_cli_turn_t *out_turn);
+    void *user_data, iree_llm_cli_t *cli, iree_string_view_t text,
+    iree_host_size_t index, iree_string_view_t attachment,
+    iree_llm_cli_turn_t *out_turn);
 typedef struct iree_llm_cli_turn_builder_t {
   iree_llm_cli_build_turn_fn_t fn;
   void *user_data;
+  // With --interactive, a line "<attach_command> PATH" attaches PATH to the
+  // next prompt, e.g. "/image"; NULL if the tool takes no attachments.
+  const char *attach_command;
 } iree_llm_cli_turn_builder_t;
 
 // Runs the conversation: generates from each prompt in turn, as one sequence,

@@ -25,7 +25,15 @@
 // Flags
 //===----------------------------------------------------------------------===//
 
-IREE_FLAG(string, tokenizer, "", "Path to a HuggingFace tokenizer.json.");
+IREE_FLAG(string, hf_dir, "",
+          "Directory with the model's HuggingFace files (tokenizer.json, "
+          "generation_config.json, config.json, ...; see llm/hf_config.h). "
+          "Sets what flags leave open: --tokenizer, --stop_token_id and, in "
+          "tools that take images, the image preprocessing. Relative to the "
+          "working directory, also in a --flagfile.");
+IREE_FLAG(string, tokenizer, "",
+          "Path to a HuggingFace tokenizer.json. Defaults to the one in "
+          "--hf_dir.");
 IREE_FLAG(bool, add_special_tokens, true,
           "Add the tokenizer's special tokens (e.g. BOS) to the first prompt, "
           "as HuggingFace's tokenizer(prompt) does by default. Further "
@@ -44,7 +52,8 @@ IREE_FLAG(int32_t, pad_token_id, -1,
           "any valid ID works. Defaults to the tokenizer's pad token, else 0.");
 IREE_FLAG_LIST(string, stop_token_id,
                "Token ID that ends generation; repeatable. Defaults to the "
-               "tokenizer's EOS token, if it has one.");
+               "eos_token_id of --hf_dir, else the tokenizer's EOS token, if "
+               "it has one.");
 IREE_FLAG(bool, ignore_eos, false,
           "Generate --max_new_tokens tokens regardless of stop tokens.");
 IREE_FLAG(bool, print_special_tokens, false,
@@ -78,6 +87,9 @@ typedef struct iree_llm_cli_prompt_t {
   iree_host_size_t max_new_tokens;
   // The --prefill_logits_output right before it, if any; empty otherwise.
   iree_string_view_t prefill_logits_output;
+  // What iree_llm_cli_attach attached to it (e.g. an image's path); empty if
+  // nothing.
+  iree_string_view_t attachment;
 } iree_llm_cli_prompt_t;
 
 typedef struct iree_llm_cli_prompts_t {
@@ -85,6 +97,8 @@ typedef struct iree_llm_cli_prompts_t {
   iree_host_size_t max_new_tokens;
   // The --prefill_logits_output for the next prompt only, if any.
   iree_string_view_t prefill_logits_output;
+  // The attachment for the next prompt only, if any.
+  iree_string_view_t attachment;
   // Whether a --max_new_tokens came after the last prompt, which no prompt
   // uses then; an error, as is a --prefill_logits_output there.
   bool max_new_tokens_unused;
@@ -190,8 +204,10 @@ static iree_status_t iree_llm_cli_append_prompt(iree_llm_cli_prompts_t *prompts,
       .is_file = is_file,
       .max_new_tokens = prompts->max_new_tokens,
       .prefill_logits_output = prompts->prefill_logits_output,
+      .attachment = prompts->attachment,
   };
   prompts->prefill_logits_output = iree_string_view_empty();
+  prompts->attachment = iree_string_view_empty();
   prompts->max_new_tokens_unused = false;
   return iree_ok_status();
 }
@@ -333,19 +349,81 @@ static iree_status_t iree_llm_cli_create_model(iree_llm_cli_t *cli) {
   return status;
 }
 
+// Sets |cli|'s stop tokens from --stop_token_id, else the eos_token_id of
+// --hf_dir, else the tokenizer's EOS token; none with --ignore_eos.
+static iree_status_t iree_llm_cli_parse_stop_tokens(iree_llm_cli_t *cli) {
+  int64_t *out_values = cli->stop_tokens;
+  iree_host_size_t *out_count = &cli->stop_token_count;
+  *out_count = 0;
+  if (FLAG_ignore_eos)
+    return iree_ok_status();
+  const iree_flag_string_list_t list = FLAG_stop_token_id_list();
+  if (list.count > IREE_LLM_HF_MAX_STOP_TOKENS) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "at most %d --stop_token_id flags",
+                            IREE_LLM_HF_MAX_STOP_TOKENS);
+  }
+  for (iree_host_size_t i = 0; i < list.count; ++i) {
+    int64_t value = 0;
+    if (!iree_string_view_atoi_int64(list.values[i], &value)) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "--stop_token_id='%.*s' is not an integer",
+                              (int)list.values[i].size, list.values[i].data);
+    }
+    out_values[(*out_count)++] = value;
+  }
+  if (*out_count == 0) {
+    memcpy(out_values, cli->hf_text_config.stop_tokens,
+           cli->hf_text_config.stop_token_count * sizeof(*out_values));
+    *out_count = cli->hf_text_config.stop_token_count;
+  }
+  if (*out_count == 0) {
+    int64_t eos = iree_llm_tokenizer_eos_token(cli->tokenizer);
+    if (eos >= 0)
+      out_values[(*out_count)++] = eos;
+  }
+  return iree_ok_status();
+}
+
+iree_status_t iree_llm_cli_attach(iree_string_view_t attachment) {
+  if (!iree_string_view_is_empty(iree_llm_cli_prompts.attachment)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "'%.*s' follows another attachment for the same "
+                            "prompt; a prompt takes one",
+                            (int)attachment.size, attachment.data);
+  }
+  iree_llm_cli_prompts.attachment = attachment;
+  return iree_ok_status();
+}
+
+iree_string_view_t iree_llm_cli_hf_dir(void) {
+  return iree_make_cstring_view(FLAG_hf_dir);
+}
+
 iree_status_t iree_llm_cli_initialize(const char *tool_name,
                                       iree_allocator_t host_allocator,
                                       iree_llm_cli_t *out_cli) {
   memset(out_cli, 0, sizeof(*out_cli));
   out_cli->tool_name = tool_name;
   out_cli->host_allocator = host_allocator;
-  if (FLAG_tokenizer[0] == '\0') {
+  if (FLAG_hf_dir[0] != '\0') {
+    IREE_RETURN_IF_ERROR(
+        iree_llm_hf_load_text_config(iree_make_cstring_view(FLAG_hf_dir),
+                                     host_allocator, &out_cli->hf_text_config),
+        "--hf_dir=%s", FLAG_hf_dir);
+  }
+  const char *tokenizer_path = FLAG_tokenizer[0] != '\0'
+                                   ? FLAG_tokenizer
+                                   : out_cli->hf_text_config.tokenizer_path;
+  if (tokenizer_path[0] == '\0') {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "missing --tokenizer=tokenizer.json");
+                            "missing --tokenizer=tokenizer.json, or "
+                            "--hf_dir with one");
   }
   IREE_RETURN_IF_ERROR(
-      iree_llm_tokenizer_load_file(iree_make_cstring_view(FLAG_tokenizer),
+      iree_llm_tokenizer_load_file(iree_make_cstring_view(tokenizer_path),
                                    host_allocator, &out_cli->tokenizer));
+  IREE_RETURN_IF_ERROR(iree_llm_cli_parse_stop_tokens(out_cli));
   if (FLAG_chat_template[0] != '\0') {
     IREE_RETURN_IF_ERROR(iree_llm_chat_template_load_file(
                              iree_make_cstring_view(FLAG_chat_template),
@@ -375,6 +453,7 @@ void iree_llm_cli_deinitialize(iree_llm_cli_t *cli) {
   iree_llm_cli_prompts.values = NULL;
   iree_llm_cli_prompts.count = 0;
   iree_llm_cli_prompts.capacity = 0;
+  iree_llm_cli_prompts.attachment = iree_string_view_empty();
   memset(cli, 0, sizeof(*cli));
 }
 
@@ -400,6 +479,13 @@ static iree_status_t iree_llm_cli_check_prompts(void) {
                             "--max_new_tokens after the last prompt applies to "
                             "no prompt; put it before the prompts it is for");
   }
+  if (!iree_string_view_is_empty(iree_llm_cli_prompts.attachment)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "'%.*s' after the last prompt is attached to no "
+                            "prompt; put it before the prompt it is for",
+                            (int)iree_llm_cli_prompts.attachment.size,
+                            iree_llm_cli_prompts.attachment.data);
+  }
   if (!iree_string_view_is_empty(iree_llm_cli_prompts.prefill_logits_output)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "--prefill_logits_output after the last prompt "
@@ -411,19 +497,17 @@ static iree_status_t iree_llm_cli_check_prompts(void) {
 iree_status_t iree_llm_cli_encode_prompt(const iree_llm_cli_t *cli,
                                          iree_string_view_t text,
                                          iree_host_size_t index,
+                                         iree_string_view_t image_text,
                                          int64_t **out_tokens,
                                          iree_host_size_t *out_count) {
   *out_tokens = NULL;
   *out_count = 0;
-  iree_status_t status = iree_ok_status();
   char *templated = NULL;
-  if (cli->chat_template.contents) {
-    iree_host_size_t templated_size = 0;
-    status = iree_llm_chat_template_apply(
-        &cli->chat_template, text, /*is_first_prompt=*/index == 0,
-        cli->host_allocator, &templated, &templated_size);
-    text = iree_make_string_view(templated, templated_size);
-  }
+  iree_host_size_t templated_size = 0;
+  iree_status_t status = iree_llm_chat_template_apply(
+      &cli->chat_template, text, /*is_first_prompt=*/index == 0, image_text,
+      cli->host_allocator, &templated, &templated_size);
+  text = iree_make_string_view(templated, templated_size);
   if (iree_status_is_ok(status)) {
     status = iree_llm_tokenizer_encode(
         cli->tokenizer, text, FLAG_add_special_tokens && index == 0,
@@ -446,43 +530,9 @@ iree_status_t iree_llm_cli_build_text_turn(const iree_llm_cli_t *cli,
                                            iree_llm_cli_turn_t *out_turn) {
   const iree_time_t start = iree_time_now();
   IREE_RETURN_IF_ERROR(iree_llm_cli_encode_prompt(
-      cli, text, index, &out_turn->tokens, &out_turn->token_count));
+      cli, text, index, /*image_text=*/iree_string_view_empty(),
+      &out_turn->tokens, &out_turn->token_count));
   out_turn->tokenize_duration = iree_time_now() - start;
-  return iree_ok_status();
-}
-
-// At most this many --stop_token_id flags.
-#define IREE_LLM_CLI_MAX_STOP_TOKENS 16
-
-// Parses --stop_token_id, defaulting to the tokenizer's EOS token, into
-// |out_values|; none with --ignore_eos.
-static iree_status_t
-iree_llm_cli_parse_stop_tokens(const iree_tokenizer_t *tokenizer,
-                               int64_t *out_values,
-                               iree_host_size_t *out_count) {
-  *out_count = 0;
-  if (FLAG_ignore_eos)
-    return iree_ok_status();
-  const iree_flag_string_list_t list = FLAG_stop_token_id_list();
-  if (list.count > IREE_LLM_CLI_MAX_STOP_TOKENS) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "at most %d --stop_token_id flags",
-                            IREE_LLM_CLI_MAX_STOP_TOKENS);
-  }
-  for (iree_host_size_t i = 0; i < list.count; ++i) {
-    int64_t value = 0;
-    if (!iree_string_view_atoi_int64(list.values[i], &value)) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "--stop_token_id='%.*s' is not an integer",
-                              (int)list.values[i].size, list.values[i].data);
-    }
-    out_values[(*out_count)++] = value;
-  }
-  if (*out_count == 0) {
-    int64_t eos = iree_llm_tokenizer_eos_token(tokenizer);
-    if (eos >= 0)
-      out_values[(*out_count)++] = eos;
-  }
   return iree_ok_status();
 }
 
@@ -677,7 +727,8 @@ static iree_status_t iree_llm_cli_generate_turn(
   }
   iree_llm_cli_turn_t turn;
   memset(&turn, 0, sizeof(turn));
-  iree_status_t status = builder.fn(builder.user_data, cli, text, index, &turn);
+  iree_status_t status = builder.fn(builder.user_data, cli, text, index,
+                                    prompt_flag->attachment, &turn);
   iree_io_file_contents_free(contents);
   if (!iree_status_is_ok(status)) {
     iree_llm_cli_turn_deinitialize(&turn, host_allocator);
@@ -774,6 +825,13 @@ static iree_status_t iree_llm_cli_generate_interactive(
       .max_new_tokens = iree_llm_cli_prompts.max_new_tokens,
       .prefill_logits_output = iree_llm_cli_prompts.prefill_logits_output,
   };
+  // The attachment for the next prompt: the one after the last flag prompt,
+  // then from |builder.attach_command| lines, copied into |attachment_buffer|.
+  iree_string_view_t attachment = iree_llm_cli_prompts.attachment;
+  char *attachment_buffer = NULL;
+  const iree_string_view_t attach_command =
+      builder.attach_command ? iree_make_cstring_view(builder.attach_command)
+                             : iree_string_view_empty();
   // getline's buffer, reused for each line.
   char *line = NULL;
   size_t line_capacity = 0;
@@ -807,15 +865,44 @@ static iree_status_t iree_llm_cli_generate_interactive(
     }
     if (length == 0)
       continue;
-    prompt.value = iree_make_string_view(line, (iree_host_size_t)length);
+    iree_string_view_t value =
+        iree_make_string_view(line, (iree_host_size_t)length);
+    iree_string_view_t command = iree_string_view_empty();
+    iree_string_view_t argument = iree_string_view_empty();
+    iree_string_view_split(value, ' ', &command, &argument);
+    if (!iree_string_view_is_empty(attach_command) &&
+        iree_string_view_equal(command, attach_command)) {
+      argument = iree_string_view_trim(argument);
+      if (iree_string_view_is_empty(argument)) {
+        fprintf(stderr, "%s: usage: %s PATH\n", cli->tool_name,
+                builder.attach_command);
+        continue;
+      }
+      free(attachment_buffer);
+      attachment_buffer = strndup(argument.data, argument.size);
+      if (!attachment_buffer) {
+        status =
+            iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED, "copying '%.*s'",
+                             (int)argument.size, argument.data);
+        break;
+      }
+      attachment = iree_make_cstring_view(attachment_buffer);
+      fprintf(stderr, "%s: '%s' is attached to the next prompt\n",
+              cli->tool_name, attachment_buffer);
+      continue;
+    }
+    prompt.value = value;
+    prompt.attachment = attachment;
     bool skipped = false;
     status = iree_llm_cli_generate_turn(cli, builder, *params, &prompt, index,
                                         /*count=*/0, &skipped);
     if (iree_status_is_ok(status) && !skipped) {
       ++index;
       prompt.prefill_logits_output = iree_string_view_empty();
+      attachment = iree_string_view_empty();
     }
   }
+  free(attachment_buffer);
   free(line);
   return status;
 }
@@ -831,10 +918,8 @@ iree_status_t iree_llm_cli_run(iree_llm_cli_t *cli,
                        ? FLAG_pad_token_id
                        : iree_llm_tokenizer_pad_token(cli->tokenizer),
   };
-  int64_t stop_tokens[IREE_LLM_CLI_MAX_STOP_TOKENS];
-  IREE_RETURN_IF_ERROR(iree_llm_cli_parse_stop_tokens(
-      cli->tokenizer, stop_tokens, &params.stop_token_count));
-  params.stop_tokens = stop_tokens;
+  params.stop_tokens = cli->stop_tokens;
+  params.stop_token_count = cli->stop_token_count;
 
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;

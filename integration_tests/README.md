@@ -259,6 +259,22 @@ other models.
 These models cannot use a profile run case (e.g. `parallel-profile`):
 `iree-run-llm` does not run under Tracy, and the test rejects it.
 
+#### One-shot entries and KV-cache ones for integration tests
+
+A model's KV-cache entry (`<model>-kv-cache`) does not replace its one-shot
+entry (`<model>`), although both have the same weights and layers since the
+compiler lowers them differently. Therefore, the CI runs both.
+
+The one-shot `main` is static, with 128-token rows. The KV-cache `prefill` has a
+dynamic sequence length, and `decode` is static with a single row. As a result:
+
+* Only the one-shot entries cover the fully static paths
+* Only the KV-cache entries cover the dynamic paths
+
+The two also check different things: the one-shot entries check all logits
+of random tokens, the KV-cache entries check prefill logits and greedy
+tokens of real prompts.
+
 ## Profiling
 
 A profile run case runs the module with the Tracy runtime and

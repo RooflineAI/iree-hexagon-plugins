@@ -1,0 +1,1614 @@
+diff --git a/runtime/src/iree/tokenizer/normalizer.h b/runtime/src/iree/tokenizer/normalizer.h
+index 535685a8e7..389eea363d 100644
+--- a/runtime/src/iree/tokenizer/normalizer.h
++++ b/runtime/src/iree/tokenizer/normalizer.h
+@@ -158,6 +158,8 @@ static inline void iree_tokenizer_normalizer_state_deinitialize(
+ // Reads up to |input.size| bytes and writes up to |output.size| bytes.
+ // |flags| communicates segment boundary information from the tokenizer.
+ // Returns bytes consumed in |out_consumed| and bytes written in |out_written|.
++// Returns IREE_STATUS_INTERNAL if the normalizer reports consuming more than
++// |input.size| or writing more than |output.size| bytes.
+ //
+ // May consume less than the full input if the output buffer is full or if the
+ // normalizer is waiting for more input to complete a normalization unit (e.g.,
+@@ -174,8 +176,16 @@ static inline iree_status_t iree_tokenizer_normalizer_state_process(
+     iree_mutable_string_view_t output, iree_tokenizer_normalizer_flags_t flags,
+     iree_host_size_t* IREE_RESTRICT out_consumed,
+     iree_host_size_t* IREE_RESTRICT out_written) {
+-  return state->normalizer->vtable->state_process(state, input, output, flags,
+-                                                  out_consumed, out_written);
++  IREE_RETURN_IF_ERROR(state->normalizer->vtable->state_process(
++      state, input, output, flags, out_consumed, out_written));
++  if (IREE_UNLIKELY(*out_consumed > input.size || *out_written > output.size)) {
++    return iree_make_status(
++        IREE_STATUS_INTERNAL,
++        "normalizer consumed %" PRIhsz " of %" PRIhsz
++        " input bytes and wrote %" PRIhsz " of %" PRIhsz " output bytes",
++        *out_consumed, input.size, *out_written, output.size);
++  }
++  return iree_ok_status();
+ }
+ 
+ // Finalizes the stream, flushing all buffered data.
+diff --git a/runtime/src/iree/tokenizer/normalizer/BUILD.bazel b/runtime/src/iree/tokenizer/normalizer/BUILD.bazel
+index 2f5980ac22..b1b4137525 100644
+--- a/runtime/src/iree/tokenizer/normalizer/BUILD.bazel
++++ b/runtime/src/iree/tokenizer/normalizer/BUILD.bazel
+@@ -275,7 +275,9 @@ iree_runtime_cc_test(
+     srcs = ["regex_replace_test.cc"],
+     deps = [
+         ":normalizer_test_util",
++        ":passthrough",
+         ":regex_replace",
++        ":sequence",
+         "//runtime/src/iree/base",
+         "//runtime/src/iree/testing:gtest",
+         "//runtime/src/iree/testing:gtest_main",
+@@ -288,6 +290,7 @@ iree_runtime_cc_library(
+     hdrs = ["sequence.h"],
+     deps = [
+         "//runtime/src/iree/base",
++        "//runtime/src/iree/base/internal:unicode",
+         "//runtime/src/iree/tokenizer:normalizer",
+     ],
+ )
+@@ -297,6 +300,7 @@ iree_runtime_cc_test(
+     srcs = ["sequence_test.cc"],
+     deps = [
+         ":deferred",
++        ":nfc",
+         ":normalizer_test_util",
+         ":passthrough",
+         ":prepend",
+diff --git a/runtime/src/iree/tokenizer/normalizer/CMakeLists.txt b/runtime/src/iree/tokenizer/normalizer/CMakeLists.txt
+index 0953fc5da0..8db5c1f7a2 100644
+--- a/runtime/src/iree/tokenizer/normalizer/CMakeLists.txt
++++ b/runtime/src/iree/tokenizer/normalizer/CMakeLists.txt
+@@ -304,7 +304,9 @@ iree_cc_test(
+     "regex_replace_test.cc"
+   DEPS
+     ::normalizer_test_util
++    ::passthrough
+     ::regex_replace
++    ::sequence
+     iree::base
+     iree::testing::gtest
+     iree::testing::gtest_main
+@@ -319,6 +321,7 @@ iree_cc_library(
+     "sequence.c"
+   DEPS
+     iree::base
++    iree::base::internal::unicode
+     iree::tokenizer::normalizer
+   PUBLIC
+ )
+@@ -330,6 +333,7 @@ iree_cc_test(
+     "sequence_test.cc"
+   DEPS
+     ::deferred
++    ::nfc
+     ::normalizer_test_util
+     ::passthrough
+     ::prepend
+diff --git a/runtime/src/iree/tokenizer/normalizer/bert.c b/runtime/src/iree/tokenizer/normalizer/bert.c
+index 3e0dc38a3e..e10ce17f50 100644
+--- a/runtime/src/iree/tokenizer/normalizer/bert.c
++++ b/runtime/src/iree/tokenizer/normalizer/bert.c
+@@ -350,16 +350,6 @@ static iree_status_t iree_tokenizer_normalizer_bert_state_process(
+     }
+ 
+     // Non-ASCII byte encountered - decode full codepoint.
+-    uint8_t lead_byte = *in_ptr;
+-    iree_host_size_t seq_length = iree_unicode_utf8_sequence_length(lead_byte);
+-    iree_host_size_t available = (iree_host_size_t)(in_end - in_ptr);
+-
+-    // Per normalizer contract, input must be on codepoint boundaries.
+-    IREE_ASSERT(available >= seq_length,
+-                "incomplete UTF-8 at end of normalizer input violates "
+-                "interface contract");
+-
+-    // Decode the codepoint.
+     iree_string_view_t remaining = {
+         (const char*)in_ptr,
+         (iree_host_size_t)(in_end - in_ptr),
+diff --git a/runtime/src/iree/tokenizer/normalizer/bert_test.cc b/runtime/src/iree/tokenizer/normalizer/bert_test.cc
+index a0c9aa54e2..43dd449221 100644
+--- a/runtime/src/iree/tokenizer/normalizer/bert_test.cc
++++ b/runtime/src/iree/tokenizer/normalizer/bert_test.cc
+@@ -599,5 +599,27 @@ TEST(BertHFCompatTest, DefaultStripAccentsMatchesLowercase) {
+   EXPECT_EQ(result, "e");  // É → NFD → E + mark → E → e
+ }
+ 
++//===----------------------------------------------------------------------===//
++// Malformed UTF-8
++//===----------------------------------------------------------------------===//
++
++TEST_F(BertNormalizerTest, MalformedSequenceAtEndOfInput) {
++  // E2 starts a 3-byte sequence, but only "b" follows it. Text cleaning drops
++  // it; without flags it is kept.
++  TestWithAllChunkSizes(normalizer(),
++                        "a\xE2"
++                        "b",
++                        "ab",
++                        /*expect_pending_after_process=*/false);
++  ScopedNormalizer plain =
++      CreateBertNormalizer(IREE_TOKENIZER_BERT_NORMALIZER_FLAG_NONE);
++  TestWithAllChunkSizes(plain.get(),
++                        "a\xE2"
++                        "b",
++                        "a\xE2"
++                        "b",
++                        /*expect_pending_after_process=*/false);
++}
++
+ }  // namespace
+ }  // namespace iree::tokenizer
+diff --git a/runtime/src/iree/tokenizer/normalizer/lowercase.c b/runtime/src/iree/tokenizer/normalizer/lowercase.c
+index 68df84bc4e..58b3fdb808 100644
+--- a/runtime/src/iree/tokenizer/normalizer/lowercase.c
++++ b/runtime/src/iree/tokenizer/normalizer/lowercase.c
+@@ -184,16 +184,6 @@ static iree_status_t iree_tokenizer_normalizer_lowercase_state_process(
+     }
+ 
+     // Non-ASCII byte encountered - use full Unicode path.
+-    uint8_t lead_byte = *in_ptr;
+-    iree_host_size_t seq_length = iree_unicode_utf8_sequence_length(lead_byte);
+-    iree_host_size_t available = (iree_host_size_t)(in_end - in_ptr);
+-
+-    // Per normalizer contract, input must be on codepoint boundaries.
+-    IREE_ASSERT(available >= seq_length,
+-                "incomplete UTF-8 at end of normalizer input violates "
+-                "interface contract");
+-
+-    // Decode the codepoint.
+     iree_string_view_t remaining = {
+         (const char*)in_ptr,
+         (iree_host_size_t)(in_end - in_ptr),
+diff --git a/runtime/src/iree/tokenizer/normalizer/lowercase_test.cc b/runtime/src/iree/tokenizer/normalizer/lowercase_test.cc
+index 7ee06e001c..a7534982dc 100644
+--- a/runtime/src/iree/tokenizer/normalizer/lowercase_test.cc
++++ b/runtime/src/iree/tokenizer/normalizer/lowercase_test.cc
+@@ -238,5 +238,19 @@ TEST_F(LowercaseNormalizerTest, Capacity1WithExpansion) {
+   EXPECT_EQ(result, "i\xCC\x87");
+ }
+ 
++//===----------------------------------------------------------------------===//
++// Malformed UTF-8
++//===----------------------------------------------------------------------===//
++
++TEST_F(LowercaseNormalizerTest, MalformedSequenceAtEndOfInput) {
++  // E2 starts a 3-byte sequence, but only "B" follows it.
++  TestWithAllChunkSizes(normalizer(),
++                        "A\xE2"
++                        "B",
++                        "a\xEF\xBF\xBD"
++                        "b",
++                        /*expect_pending_after_process=*/false);
++}
++
+ }  // namespace
+ }  // namespace iree::tokenizer
+diff --git a/runtime/src/iree/tokenizer/normalizer/nfc.c b/runtime/src/iree/tokenizer/normalizer/nfc.c
+index d81b8f0ea7..c87580e52e 100644
+--- a/runtime/src/iree/tokenizer/normalizer/nfc.c
++++ b/runtime/src/iree/tokenizer/normalizer/nfc.c
+@@ -445,20 +445,9 @@ static iree_status_t iree_tokenizer_normalizer_nfc_state_process(
+     }
+ 
+     // Decode the next codepoint without advancing in_ptr yet.
+-    iree_host_size_t byte_count;
+-    if ((*in_ptr & 0x80) == 0) {
+-      byte_count = 1;
+-    } else {
+-      byte_count = iree_unicode_utf8_sequence_length(*in_ptr);
+-    }
+-    iree_host_size_t available = (iree_host_size_t)(in_end - in_ptr);
+-    IREE_ASSERT(available >= byte_count,
+-                "incomplete UTF-8 at end of normalizer input violates "
+-                "interface contract");
+-
+     iree_string_view_t remaining_input = {
+         (const char*)in_ptr,
+-        available,
++        (iree_host_size_t)(in_end - in_ptr),
+     };
+     iree_host_size_t decode_position = 0;
+     uint32_t codepoint =
+@@ -487,7 +476,7 @@ static iree_status_t iree_tokenizer_normalizer_nfc_state_process(
+     }
+ 
+     if (!all_consumed) break;
+-    in_ptr += byte_count;
++    in_ptr += decode_position;
+   }
+ 
+   // At segment end, flush pending combining sequence. The combining marks are
+diff --git a/runtime/src/iree/tokenizer/normalizer/nfc_fuzz.cc b/runtime/src/iree/tokenizer/normalizer/nfc_fuzz.cc
+index e5bf54ba30..2385b57860 100644
+--- a/runtime/src/iree/tokenizer/normalizer/nfc_fuzz.cc
++++ b/runtime/src/iree/tokenizer/normalizer/nfc_fuzz.cc
+@@ -105,6 +105,8 @@ static void process_with_chunk_size(iree_tokenizer_normalizer_t* normalizer,
+     } else {
+       stall_count = 0;
+     }
++    // A normalizer never consumes more than its input.
++    if (consumed > this_chunk) abort();
+     offset += consumed;
+   }
+ 
+diff --git a/runtime/src/iree/tokenizer/normalizer/nfc_test.cc b/runtime/src/iree/tokenizer/normalizer/nfc_test.cc
+index 77a6de6a3f..11a2d3f12f 100644
+--- a/runtime/src/iree/tokenizer/normalizer/nfc_test.cc
++++ b/runtime/src/iree/tokenizer/normalizer/nfc_test.cc
+@@ -643,6 +643,92 @@ TEST_F(NFCNormalizerTest, StateReuse) {
+             "\xC3\xA9");
+ }
+ 
++//===----------------------------------------------------------------------===//
++// Malformed UTF-8
++//===----------------------------------------------------------------------===//
++
++TEST_F(NFCNormalizerTest, MalformedSequenceKeepsFollowingBytes) {
++  // E2 starts a 3-byte sequence, but "A" and "B" are not continuation bytes.
++  // E2 becomes U+FFFD (EF BF BD) and "AB" is kept.
++  TestWithAllChunkSizes(normalizer(),
++                        "\xE2"
++                        "ABc",
++                        "\xEF\xBF\xBD"
++                        "ABc",
++                        /*expect_pending_after_process=*/true);
++  TestLimitedOutputCapacity(normalizer(),
++                            "\xE2"
++                            "ABc",
++                            "\xEF\xBF\xBD"
++                            "ABc");
++}
++
++TEST_F(NFCNormalizerTest, MalformedSequenceAfterCombiningSequence) {
++  // "e" + U+0301 composes to U+00E9 (C3 A9) before E2 becomes U+FFFD.
++  TestWithAllChunkSizes(normalizer(),
++                        "e\xCC\x81\xE2"
++                        "A",
++                        "\xC3\xA9\xEF\xBF\xBD"
++                        "A",
++                        /*expect_pending_after_process=*/true);
++  TestLimitedOutputCapacity(normalizer(),
++                            "e\xCC\x81\xE2"
++                            "A",
++                            "\xC3\xA9\xEF\xBF\xBD"
++                            "A");
++}
++
++TEST_F(NFCNormalizerTest, InvalidSequenceWithContinuationBytes) {
++  // Overlong (E0 80 80) and surrogate (ED A0 80) encodings: each byte becomes
++  // U+FFFD.
++  TestWithAllChunkSizes(normalizer(),
++                        "\xE0\x80\x80"
++                        "a",
++                        "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"
++                        "a",
++                        /*expect_pending_after_process=*/true);
++  TestWithAllChunkSizes(normalizer(),
++                        "\xED\xA0\x80"
++                        "a",
++                        "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"
++                        "a",
++                        /*expect_pending_after_process=*/true);
++}
++
++TEST_F(NFCNormalizerTest, MalformedSequenceAtEndOfInput) {
++  // E2 and F0 start 3- and 4-byte sequences, but only "A" follows them.
++  TestWithAllChunkSizes(normalizer(),
++                        "x\xE2"
++                        "A",
++                        "x\xEF\xBF\xBD"
++                        "A",
++                        /*expect_pending_after_process=*/true);
++  TestWithAllChunkSizes(normalizer(),
++                        "x\xF0"
++                        "A",
++                        "x\xEF\xBF\xBD"
++                        "A",
++                        /*expect_pending_after_process=*/true);
++  TestLimitedOutputCapacity(normalizer(),
++                            "x\xE2"
++                            "A",
++                            "x\xEF\xBF\xBD"
++                            "A");
++
++  // Consumes exactly the input.
++  ScopedNormalizerState state(normalizer());
++  char output_buffer[64];
++  iree_host_size_t consumed = 0;
++  iree_host_size_t written = 0;
++  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
++      state.get(),
++      IREE_SV("x\xE2"
++              "A"),
++      iree_make_mutable_string_view(output_buffer, sizeof(output_buffer)),
++      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
++  EXPECT_EQ(consumed, 3u);
++}
++
+ //===----------------------------------------------------------------------===//
+ // Sequence Overflow
+ //===----------------------------------------------------------------------===//
+diff --git a/runtime/src/iree/tokenizer/normalizer/nfd.c b/runtime/src/iree/tokenizer/normalizer/nfd.c
+index 0abe07f38c..034f05d63d 100644
+--- a/runtime/src/iree/tokenizer/normalizer/nfd.c
++++ b/runtime/src/iree/tokenizer/normalizer/nfd.c
+@@ -404,20 +404,9 @@ static iree_status_t iree_tokenizer_normalizer_nfd_state_process(
+     }
+ 
+     // Decode the next codepoint.
+-    iree_host_size_t byte_count;
+-    if ((*in_ptr & 0x80) == 0) {
+-      byte_count = 1;
+-    } else {
+-      byte_count = iree_unicode_utf8_sequence_length(*in_ptr);
+-    }
+-    iree_host_size_t available = (iree_host_size_t)(in_end - in_ptr);
+-    IREE_ASSERT(available >= byte_count,
+-                "incomplete UTF-8 at end of normalizer input violates "
+-                "interface contract");
+-
+     iree_string_view_t remaining_input = {
+         (const char*)in_ptr,
+-        available,
++        (iree_host_size_t)(in_end - in_ptr),
+     };
+     iree_host_size_t decode_position = 0;
+     uint32_t codepoint =
+@@ -433,7 +422,7 @@ static iree_status_t iree_tokenizer_normalizer_nfd_state_process(
+ 
+     // Advance input pointer - we've committed to processing this codepoint.
+     // The decomposed buffer will be drained on subsequent calls if needed.
+-    in_ptr += byte_count;
++    in_ptr += decode_position;
+   }
+ 
+   // At segment end, flush pending combining sequence.
+diff --git a/runtime/src/iree/tokenizer/normalizer/nfd_fuzz.cc b/runtime/src/iree/tokenizer/normalizer/nfd_fuzz.cc
+index 0e676f0e1d..80a21a5d1a 100644
+--- a/runtime/src/iree/tokenizer/normalizer/nfd_fuzz.cc
++++ b/runtime/src/iree/tokenizer/normalizer/nfd_fuzz.cc
+@@ -110,6 +110,8 @@ static void process_with_chunk_size(iree_tokenizer_normalizer_t* normalizer,
+     } else {
+       stall_count = 0;
+     }
++    // A normalizer never consumes more than its input.
++    if (consumed > this_chunk) abort();
+     offset += consumed;
+   }
+ 
+diff --git a/runtime/src/iree/tokenizer/normalizer/nfd_test.cc b/runtime/src/iree/tokenizer/normalizer/nfd_test.cc
+index 47717e97dc..2a2f8031a6 100644
+--- a/runtime/src/iree/tokenizer/normalizer/nfd_test.cc
++++ b/runtime/src/iree/tokenizer/normalizer/nfd_test.cc
+@@ -195,6 +195,92 @@ TEST_F(NFDNormalizerTest, DefectiveCombiningSequence) {
+                         /*expect_pending_after_process=*/true);
+ }
+ 
++//===----------------------------------------------------------------------===//
++// Malformed UTF-8
++//===----------------------------------------------------------------------===//
++
++TEST_F(NFDNormalizerTest, MalformedSequenceKeepsFollowingBytes) {
++  // E2 starts a 3-byte sequence, but "A" and "B" are not continuation bytes.
++  // E2 becomes U+FFFD (EF BF BD) and "AB" is kept.
++  TestWithAllChunkSizes(normalizer(),
++                        "\xE2"
++                        "ABc",
++                        "\xEF\xBF\xBD"
++                        "ABc",
++                        /*expect_pending_after_process=*/true);
++  TestLimitedOutputCapacity(normalizer(),
++                            "\xE2"
++                            "ABc",
++                            "\xEF\xBF\xBD"
++                            "ABc");
++}
++
++TEST_F(NFDNormalizerTest, MalformedSequenceAfterCombiningSequence) {
++  // "e" + U+0301 stays decomposed before E2 becomes U+FFFD.
++  TestWithAllChunkSizes(normalizer(),
++                        "e\xCC\x81\xE2"
++                        "A",
++                        "e\xCC\x81\xEF\xBF\xBD"
++                        "A",
++                        /*expect_pending_after_process=*/true);
++  TestLimitedOutputCapacity(normalizer(),
++                            "e\xCC\x81\xE2"
++                            "A",
++                            "e\xCC\x81\xEF\xBF\xBD"
++                            "A");
++}
++
++TEST_F(NFDNormalizerTest, InvalidSequenceWithContinuationBytes) {
++  // Overlong (E0 80 80) and surrogate (ED A0 80) encodings: each byte becomes
++  // U+FFFD.
++  TestWithAllChunkSizes(normalizer(),
++                        "\xE0\x80\x80"
++                        "a",
++                        "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"
++                        "a",
++                        /*expect_pending_after_process=*/true);
++  TestWithAllChunkSizes(normalizer(),
++                        "\xED\xA0\x80"
++                        "a",
++                        "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"
++                        "a",
++                        /*expect_pending_after_process=*/true);
++}
++
++TEST_F(NFDNormalizerTest, MalformedSequenceAtEndOfInput) {
++  // E2 and F0 start 3- and 4-byte sequences, but only "A" follows them.
++  TestWithAllChunkSizes(normalizer(),
++                        "x\xE2"
++                        "A",
++                        "x\xEF\xBF\xBD"
++                        "A",
++                        /*expect_pending_after_process=*/true);
++  TestWithAllChunkSizes(normalizer(),
++                        "x\xF0"
++                        "A",
++                        "x\xEF\xBF\xBD"
++                        "A",
++                        /*expect_pending_after_process=*/true);
++  TestLimitedOutputCapacity(normalizer(),
++                            "x\xE2"
++                            "A",
++                            "x\xEF\xBF\xBD"
++                            "A");
++
++  // Consumes exactly the input.
++  ScopedNormalizerState state(normalizer());
++  char output_buffer[64];
++  iree_host_size_t consumed = 0;
++  iree_host_size_t written = 0;
++  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
++      state.get(),
++      IREE_SV("x\xE2"
++              "A"),
++      iree_make_mutable_string_view(output_buffer, sizeof(output_buffer)),
++      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
++  EXPECT_EQ(consumed, 3u);
++}
++
+ //===----------------------------------------------------------------------===//
+ // NFD vs NFC
+ //===----------------------------------------------------------------------===//
+diff --git a/runtime/src/iree/tokenizer/normalizer/nfkd.c b/runtime/src/iree/tokenizer/normalizer/nfkd.c
+index 5feb7ae955..8a08d3e75f 100644
+--- a/runtime/src/iree/tokenizer/normalizer/nfkd.c
++++ b/runtime/src/iree/tokenizer/normalizer/nfkd.c
+@@ -416,23 +416,9 @@ static iree_status_t iree_tokenizer_normalizer_nfkd_state_process(
+     }
+ 
+     // Decode the next codepoint.
+-    // For contract verification: check that we have a complete UTF-8 sequence.
+-    // The caller is responsible for ensuring input ends on codepoint boundaries
+-    // (see normalizer.h), but we verify this in debug builds.
+-    iree_host_size_t expected_byte_count;
+-    if ((*in_ptr & 0x80) == 0) {
+-      expected_byte_count = 1;
+-    } else {
+-      expected_byte_count = iree_unicode_utf8_sequence_length(*in_ptr);
+-    }
+-    iree_host_size_t available = (iree_host_size_t)(in_end - in_ptr);
+-    IREE_ASSERT(available >= expected_byte_count,
+-                "incomplete UTF-8 at end of normalizer input violates "
+-                "interface contract");
+-
+     iree_string_view_t remaining_input = {
+         (const char*)in_ptr,
+-        available,
++        (iree_host_size_t)(in_end - in_ptr),
+     };
+     iree_host_size_t decode_position = 0;
+     uint32_t codepoint =
+diff --git a/runtime/src/iree/tokenizer/normalizer/nfkd_test.cc b/runtime/src/iree/tokenizer/normalizer/nfkd_test.cc
+index 5bd0728dea..d25b642e12 100644
+--- a/runtime/src/iree/tokenizer/normalizer/nfkd_test.cc
++++ b/runtime/src/iree/tokenizer/normalizer/nfkd_test.cc
+@@ -287,5 +287,19 @@ TEST_F(NFKDNormalizerTest, CanonicalDecompositionSameAsNFD) {
+   EXPECT_EQ(result, "e\xCC\x81");
+ }
+ 
++//===----------------------------------------------------------------------===//
++// Malformed UTF-8
++//===----------------------------------------------------------------------===//
++
++TEST_F(NFKDNormalizerTest, MalformedSequenceAtEndOfInput) {
++  // E2 starts a 3-byte sequence, but only "b" follows it.
++  TestWithAllChunkSizes(normalizer(),
++                        "a\xE2"
++                        "b",
++                        "a\xEF\xBF\xBD"
++                        "b",
++                        /*expect_pending_after_process=*/true);
++}
++
+ }  // namespace
+ }  // namespace iree::tokenizer
+diff --git a/runtime/src/iree/tokenizer/normalizer/regex_replace.c b/runtime/src/iree/tokenizer/normalizer/regex_replace.c
+index 93eb27e7d6..72402cbf01 100644
+--- a/runtime/src/iree/tokenizer/normalizer/regex_replace.c
++++ b/runtime/src/iree/tokenizer/normalizer/regex_replace.c
+@@ -27,10 +27,18 @@ typedef struct iree_tokenizer_normalizer_regex_replace_state_t {
+   iree_tokenizer_normalizer_state_t base;
+ 
+   // Position tracking (all absolute byte offsets).
+-  // Total bytes fed to regex.
++  // Total bytes consumed from the caller.
+   iree_host_size_t bytes_processed;
+   // Bytes committed to output stream.
+   iree_host_size_t output_position;
++  // Total bytes fed to regex. Below bytes_processed after the regex was reset
++  // to resume inside the held bytes, which are fed again before more input.
++  iree_host_size_t scan_position;
++
++  // Consumed bytes that are not emitted yet: held[0] is at held_start and the
++  // last byte at bytes_processed - 1.
++  uint8_t held[IREE_TOKENIZER_UTIL_REGEX_REWIND_BUFFER_SIZE];
++  iree_host_size_t held_start;
+ 
+   // Pending match: when we've consumed a match's input but haven't finished
+   // emitting its replacement content. This happens when output buffer fills
+@@ -183,9 +191,12 @@ static void iree_tokenizer_normalizer_regex_replace_state_deinitialize(
+ 
+ // Callback context for inline match processing.
+ typedef struct iree_tokenizer_regex_replace_context_t {
+-  // Input/output pointers.
++  // Input/output pointers. Bytes before chunk_base come from held, which
++  // starts at held_start.
+   const uint8_t* input_base;
+   iree_host_size_t chunk_base;
++  const uint8_t* held;
++  iree_host_size_t held_start;
+   uint8_t** out_ptr;
+   uint8_t* out_end;
+ 
+@@ -203,27 +214,37 @@ typedef struct iree_tokenizer_regex_replace_context_t {
+   uint8_t content_length;
+ } iree_tokenizer_regex_replace_context_t;
+ 
+-// Emits bytes from input that aren't part of a match (passthrough).
+-// Returns the number of bytes written.
+-static iree_host_size_t iree_tokenizer_regex_replace_emit_passthrough(
++// Emits bytes that aren't part of a match (passthrough) up to
++// |target_position| or until the output is full.
++static iree_status_t iree_tokenizer_regex_replace_emit_passthrough(
+     iree_tokenizer_regex_replace_context_t* context,
+     iree_host_size_t target_position) {
+-  if (target_position <= context->output_position) {
+-    return 0;
+-  }
+-  iree_host_size_t to_copy = target_position - context->output_position;
+-  iree_host_size_t output_available =
+-      (iree_host_size_t)(context->out_end - *context->out_ptr);
+-  iree_host_size_t to_write =
+-      to_copy < output_available ? to_copy : output_available;
+-  if (to_write > 0) {
+-    iree_host_size_t input_offset =
+-        context->output_position - context->chunk_base;
+-    memcpy(*context->out_ptr, context->input_base + input_offset, to_write);
++  while (context->output_position < target_position &&
++         *context->out_ptr < context->out_end) {
++    const uint8_t* source = NULL;
++    iree_host_size_t source_end = target_position;
++    if (context->output_position < context->chunk_base) {
++      if (context->output_position < context->held_start) {
++        return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
++                                "regex replace passthrough at %" PRIhsz
++                                " precedes the held bytes at %" PRIhsz,
++                                context->output_position, context->held_start);
++      }
++      source = context->held + (context->output_position - context->held_start);
++      if (source_end > context->chunk_base) source_end = context->chunk_base;
++    } else {
++      source = context->input_base +
++               (context->output_position - context->chunk_base);
++    }
++    iree_host_size_t to_write = source_end - context->output_position;
++    iree_host_size_t output_available =
++        (iree_host_size_t)(context->out_end - *context->out_ptr);
++    if (to_write > output_available) to_write = output_available;
++    memcpy(*context->out_ptr, source, to_write);
+     *context->out_ptr += to_write;
+     context->output_position += to_write;
+   }
+-  return to_write;
++  return iree_ok_status();
+ }
+ 
+ // Emits replacement content. Returns true if all content was emitted.
+@@ -260,7 +281,8 @@ static iree_status_t iree_tokenizer_regex_replace_match_callback(
+       (iree_tokenizer_regex_replace_context_t*)user_data;
+ 
+   // Emit passthrough bytes from output_position to match.start.
+-  iree_tokenizer_regex_replace_emit_passthrough(context, match.start);
++  IREE_RETURN_IF_ERROR(
++      iree_tokenizer_regex_replace_emit_passthrough(context, match.start));
+   if (context->output_position < match.start) {
+     return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+   }
+@@ -281,6 +303,30 @@ static iree_status_t iree_tokenizer_regex_replace_match_callback(
+   return iree_ok_status();
+ }
+ 
++// Keeps the consumed bytes from |hold_from| on in |state|->held, at most the
++// last IREE_TOKENIZER_UTIL_REGEX_REWIND_BUFFER_SIZE of them. |consumed| are the
++// bytes consumed from the input at |chunk_base|; earlier bytes come from the
++// held bytes.
++static void iree_tokenizer_regex_replace_hold(
++    iree_tokenizer_normalizer_regex_replace_state_t* state,
++    iree_host_size_t chunk_base, iree_string_view_t consumed,
++    iree_host_size_t hold_from) {
++  iree_host_size_t end = chunk_base + consumed.size;
++  iree_host_size_t start =
++      hold_from > state->held_start ? hold_from : state->held_start;
++  if (end - start > sizeof(state->held)) start = end - sizeof(state->held);
++  if (start < chunk_base) {
++    iree_host_size_t from_held = chunk_base - start;
++    memmove(state->held, state->held + (start - state->held_start), from_held);
++    if (consumed.size > 0) {
++      memcpy(state->held + from_held, consumed.data, consumed.size);
++    }
++  } else if (end > start) {
++    memcpy(state->held, consumed.data + (start - chunk_base), end - start);
++  }
++  state->held_start = start;
++}
++
+ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
+     iree_tokenizer_normalizer_state_t* base_state, iree_string_view_t input,
+     iree_mutable_string_view_t output, iree_tokenizer_normalizer_flags_t flags,
+@@ -332,6 +378,8 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
+   iree_tokenizer_regex_replace_context_t context = {
+       .input_base = (const uint8_t*)input.data,
+       .chunk_base = chunk_base,
++      .held = state->held,
++      .held_start = state->held_start,
+       .out_ptr = &out_ptr,
+       .out_end = out_end,
+       .output_position = state->output_position,
+@@ -342,11 +390,24 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
+       .content_length = state->content_length,
+   };
+ 
+-  // Feed regex; matches are processed inline via callback.
+-  iree_status_t feed_status = iree_tokenizer_regex_exec_feed(
+-      &normalizer->dfa, &state->regex_state, input, chunk_base,
+-      normalizer->stride, iree_tokenizer_regex_replace_match_callback,
+-      &context);
++  // Feed held bytes the regex was reset over, then the input; matches are
++  // processed inline via callback.
++  iree_status_t feed_status = iree_ok_status();
++  if (state->scan_position < chunk_base) {
++    feed_status = iree_tokenizer_regex_exec_feed(
++        &normalizer->dfa, &state->regex_state,
++        iree_make_string_view((const char*)state->held +
++                                  (state->scan_position - state->held_start),
++                              chunk_base - state->scan_position),
++        state->scan_position, normalizer->stride,
++        iree_tokenizer_regex_replace_match_callback, &context);
++  }
++  if (iree_status_is_ok(feed_status)) {
++    feed_status = iree_tokenizer_regex_exec_feed(
++        &normalizer->dfa, &state->regex_state, input, chunk_base,
++        normalizer->stride, iree_tokenizer_regex_replace_match_callback,
++        &context);
++  }
+ 
+   // Handle feed result.
+   if (!iree_status_is_ok(feed_status) &&
+@@ -356,49 +417,50 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_process(
+   bool output_full = iree_status_is_resource_exhausted(feed_status);
+   iree_status_ignore(feed_status);
+ 
+-  iree_host_size_t input_end = chunk_base + input.size;
+-
+   if (output_full) {
+     // Output filled mid-chunk. Save state for resume.
+-    state->output_position = context.output_position;
+     state->content_emitted = context.content_emitted;
+     state->has_pending_match = context.has_pending_match;
+     state->pending_match_end = context.pending_match_end;
+-
+-    // Reset regex for re-entry. If we have a pending match, the match's input
+-    // has been consumed but content emission was interrupted. Regex resumes
+-    // from pending_match_end (after the match). Otherwise, resume from
+-    // output_position.
+-    iree_host_size_t resume_position = context.has_pending_match
+-                                           ? context.pending_match_end
+-                                           : context.output_position;
+-    state->bytes_processed = resume_position;
+-    iree_tokenizer_regex_exec_initialize(&state->regex_state, &normalizer->dfa);
+-    *out_consumed = resume_position - chunk_base;
+   } else {
+     // Normal case: all input was scanned. Emit passthrough up to confirmed end.
+     // If regex is tracking a partial match, only emit up to match_start.
+     iree_host_size_t confirmed_end = state->regex_state.in_match
+                                          ? state->regex_state.match_start
+-                                         : input_end;
+-    iree_tokenizer_regex_replace_emit_passthrough(&context, confirmed_end);
++                                         : chunk_base + input.size;
++    IREE_RETURN_IF_ERROR(
++        iree_tokenizer_regex_replace_emit_passthrough(&context, confirmed_end));
++    // Output filled during final passthrough: re-feed from output_position.
++    output_full = context.output_position < confirmed_end;
++  }
++  state->output_position = context.output_position;
+ 
+-    // Only consume up to what we actually emitted. If output was full during
+-    // passthrough, output_position will be less than confirmed_end, and we
+-    // need to re-process the remaining bytes next call.
+-    state->output_position = context.output_position;
+-    if (context.output_position < confirmed_end) {
+-      // Output filled during final passthrough. Re-feed from output_position.
+-      state->bytes_processed = context.output_position;
+-      iree_tokenizer_regex_exec_initialize(&state->regex_state,
+-                                           &normalizer->dfa);
+-      *out_consumed = context.output_position - chunk_base;
+-    } else {
+-      // All confirmed bytes emitted. Consume all input.
+-      state->bytes_processed = input_end;
+-      *out_consumed = input.size;
++  // First byte that is neither emitted nor replaced by pending content.
++  iree_host_size_t emit_start = state->has_pending_match
++                                    ? state->pending_match_end
++                                    : state->output_position;
++  if (output_full) {
++    // Reset regex for re-entry at emit_start. If a pending match's input has
++    // been consumed but content emission was interrupted, this is after the
++    // match. Bytes before this input are fed again from the held bytes.
++    if (emit_start < state->held_start) {
++      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
++                              "regex replace resume position %" PRIhsz
++                              " precedes the held bytes at %" PRIhsz,
++                              emit_start, state->held_start);
+     }
++    iree_tokenizer_regex_exec_initialize(&state->regex_state, &normalizer->dfa);
++    state->scan_position = emit_start;
++    *out_consumed = emit_start > chunk_base ? emit_start - chunk_base : 0;
++  } else {
++    // All confirmed bytes emitted. Consume all input.
++    state->scan_position = chunk_base + input.size;
++    *out_consumed = input.size;
+   }
++  iree_tokenizer_regex_replace_hold(
++      state, chunk_base, iree_make_string_view(input.data, *out_consumed),
++      emit_start);
++  state->bytes_processed = chunk_base + *out_consumed;
+ 
+   *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);
+   return iree_ok_status();
+@@ -438,42 +500,77 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
+     state->has_pending_match = false;
+   }
+ 
++  // Passthrough in finalize comes from the held bytes only.
++  iree_tokenizer_regex_replace_context_t context = {
++      .input_base = NULL,
++      .chunk_base = state->bytes_processed,
++      .held = state->held,
++      .held_start = state->held_start,
++      .out_ptr = &out_ptr,
++      .out_end = out_end,
++      .output_position = state->output_position,
++      .content_emitted = 0,
++      .pending_match_end = 0,
++      .has_pending_match = false,
++      .content = state->content,
++      .content_length = state->content_length,
++  };
++
+   if (!state->finalize_done) {
+-    iree_tokenizer_regex_replace_context_t context = {
+-        .input_base = NULL,  // No input for passthrough in callback.
+-        .chunk_base = state->bytes_processed,
+-        .out_ptr = &out_ptr,
+-        .out_end = out_end,
+-        .output_position = state->output_position,
+-        .content_emitted = 0,
+-        .pending_match_end = 0,
+-        .has_pending_match = false,
+-        .content = state->content,
+-        .content_length = state->content_length,
+-    };
+-
+-    // Finalize regex (may produce one final match at end-of-input).
+-    iree_status_t finalize_status = iree_tokenizer_regex_exec_finalize(
+-        &normalizer->dfa, &state->regex_state, state->bytes_processed,
+-        iree_tokenizer_regex_replace_match_callback, &context);
++    // Feed held bytes the regex was reset over, then finalize regex (may
++    // produce one final match at end-of-input).
++    iree_status_t finalize_status = iree_ok_status();
++    bool rescanning = state->scan_position < state->bytes_processed;
++    if (rescanning) {
++      finalize_status = iree_tokenizer_regex_exec_feed(
++          &normalizer->dfa, &state->regex_state,
++          iree_make_string_view((const char*)state->held +
++                                    (state->scan_position - state->held_start),
++                                state->bytes_processed - state->scan_position),
++          state->scan_position, normalizer->stride,
++          iree_tokenizer_regex_replace_match_callback, &context);
++    }
++    if (iree_status_is_ok(finalize_status)) {
++      rescanning = false;
++      finalize_status = iree_tokenizer_regex_exec_finalize(
++          &normalizer->dfa, &state->regex_state, state->bytes_processed,
++          iree_tokenizer_regex_replace_match_callback, &context);
++    }
+ 
+     if (iree_status_is_ok(finalize_status)) {
+       state->finalize_done = true;
++      state->scan_position = state->bytes_processed;
+       state->output_position = context.output_position;
+       state->content_emitted = context.content_emitted;
+       state->has_pending_match = context.has_pending_match;
+       state->pending_match_end = context.pending_match_end;
+     } else if (iree_status_is_resource_exhausted(finalize_status)) {
+       // Output full. Commit what we have and return for re-entry.
+-      // Mark finalize_done so re-entry skips exec_finalize and resumes content
+-      // emission. Without this, exec_finalize would be called again,
+-      // potentially double-emitting matches.
+-      state->finalize_done = true;
+       state->output_position = context.output_position;
+       state->content_emitted = context.content_emitted;
+       state->has_pending_match = context.has_pending_match;
+       state->pending_match_end = context.pending_match_end;
+       iree_status_ignore(finalize_status);
++      if (rescanning || !state->has_pending_match) {
++        // Re-entry feeds the held bytes again from the first byte that is
++        // neither emitted nor replaced by pending content.
++        iree_host_size_t emit_start = state->has_pending_match
++                                          ? state->pending_match_end
++                                          : state->output_position;
++        if (emit_start < state->held_start) {
++          return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
++                                  "regex replace resume position %" PRIhsz
++                                  " precedes the held bytes at %" PRIhsz,
++                                  emit_start, state->held_start);
++        }
++        iree_tokenizer_regex_exec_initialize(&state->regex_state,
++                                             &normalizer->dfa);
++        state->scan_position = emit_start;
++      } else {
++        // Re-entry resumes content emission and skips exec_finalize, which
++        // would emit the match again.
++        state->finalize_done = true;
++      }
+       *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);
+       return iree_ok_status();
+     } else {
+@@ -481,37 +578,12 @@ static iree_status_t iree_tokenizer_normalizer_regex_replace_state_finalize(
+     }
+   }
+ 
+-  // Emit trailing passthrough bytes that process() couldn't emit because the
+-  // regex DFA was evaluating a partial match. The gap between output_position
+-  // and bytes_processed represents bytes consumed by process() but held by the
+-  // DFA. After exec_finalize resolves the partial match (as non-matching), the
+-  // bytes must be emitted as passthrough. The data is in the regex exec state's
+-  // rewind buffer, which exec_feed populates for partial matches and
+-  // exec_finalize does not modify.
++  // Emit trailing passthrough bytes that process() consumed but did not emit.
+   if (state->output_position < state->bytes_processed) {
+-    iree_host_size_t gap = state->bytes_processed - state->output_position;
+-    if (state->output_position < state->regex_state.rewind_buffer_start ||
+-        state->output_position - state->regex_state.rewind_buffer_start + gap >
+-            state->regex_state.rewind_buffer_length) {
+-      return iree_make_status(
+-          IREE_STATUS_OUT_OF_RANGE,
+-          "regex replace finalize: trailing passthrough [%" PRIhsz ", %" PRIhsz
+-          ") not in rewind buffer [%" PRIhsz ", %" PRIhsz ")",
+-          state->output_position, state->bytes_processed,
+-          state->regex_state.rewind_buffer_start,
+-          state->regex_state.rewind_buffer_start +
+-              state->regex_state.rewind_buffer_length);
+-    }
+-    iree_host_size_t rewind_offset =
+-        state->output_position - state->regex_state.rewind_buffer_start;
+-    iree_host_size_t output_available = (iree_host_size_t)(out_end - out_ptr);
+-    iree_host_size_t to_write = gap < output_available ? gap : output_available;
+-    if (to_write > 0) {
+-      memcpy(out_ptr, state->regex_state.rewind_buffer + rewind_offset,
+-             to_write);
+-      out_ptr += to_write;
+-      state->output_position += to_write;
+-    }
++    context.output_position = state->output_position;
++    IREE_RETURN_IF_ERROR(iree_tokenizer_regex_replace_emit_passthrough(
++        &context, state->bytes_processed));
++    state->output_position = context.output_position;
+   }
+ 
+   *out_written = (iree_host_size_t)(out_ptr - (uint8_t*)output.data);
+@@ -525,7 +597,7 @@ static bool iree_tokenizer_normalizer_regex_replace_state_has_pending(
+   if (state->has_pending_match || state->content_emitted > 0) return true;
+   // Trailing passthrough gap: process() consumed bytes the regex DFA was
+   // evaluating but couldn't emit. After finalize resolves the partial match,
+-  // the gap bytes are emitted from the rewind buffer.
++  // the gap bytes are emitted from the held bytes.
+   if (state->output_position < state->bytes_processed) return true;
+   return false;
+ }
+diff --git a/runtime/src/iree/tokenizer/normalizer/regex_replace_test.cc b/runtime/src/iree/tokenizer/normalizer/regex_replace_test.cc
+index 6809639419..e929be66b9 100644
+--- a/runtime/src/iree/tokenizer/normalizer/regex_replace_test.cc
++++ b/runtime/src/iree/tokenizer/normalizer/regex_replace_test.cc
+@@ -7,11 +7,14 @@
+ #include "iree/tokenizer/normalizer/regex_replace.h"
+ 
+ #include <string>
++#include <vector>
+ 
+ #include "iree/base/api.h"
+ #include "iree/testing/gtest.h"
+ #include "iree/testing/status_matchers.h"
+ #include "iree/tokenizer/normalizer/normalizer_test_util.h"
++#include "iree/tokenizer/normalizer/passthrough.h"
++#include "iree/tokenizer/normalizer/sequence.h"
+ 
+ namespace iree::tokenizer {
+ namespace {
+@@ -385,5 +388,135 @@ TEST_F(RegexReplaceNormalizerTest, TrailingPassthrough_WordCharsAtEnd) {
+   EXPECT_EQ(result, "X");
+ }
+ 
++// Inputs in separate buffers.
++
++// Feeds each of |chunks| from its own heap buffer, passing unconsumed bytes
++// again, with |output_capacity| bytes of output per call, then finalizes.
++std::string ProcessSeparateBuffers(iree_tokenizer_normalizer_t* normalizer,
++                                   const std::vector<std::string>& chunks,
++                                   size_t output_capacity) {
++  ScopedNormalizerState state(normalizer);
++  std::vector<char> output(output_capacity);
++  std::string result;
++  for (const std::string& chunk : chunks) {
++    std::vector<char> buffer(chunk.begin(), chunk.end());
++    size_t position = 0;
++    while (position < buffer.size()) {
++      iree_host_size_t consumed = 0;
++      iree_host_size_t written = 0;
++      IREE_EXPECT_OK(iree_tokenizer_normalizer_state_process(
++          state.get(),
++          iree_make_string_view(buffer.data() + position,
++                                buffer.size() - position),
++          iree_make_mutable_string_view(output.data(), output.size()),
++          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
++      result.append(output.data(), written);
++      if (consumed == 0 && written == 0) break;
++      position += consumed;
++    }
++  }
++  iree_host_size_t written = 0;
++  do {
++    IREE_EXPECT_OK(iree_tokenizer_normalizer_state_finalize(
++        state.get(),
++        iree_make_mutable_string_view(output.data(), output.size()), &written));
++    result.append(output.data(), written);
++  } while (written > 0);
++  EXPECT_FALSE(iree_tokenizer_normalizer_state_has_pending(state.get()));
++  return result;
++}
++
++TEST_F(RegexReplaceNormalizerTest, PartialMatchAcrossSeparateBuffers) {
++  // The space ending the first buffer starts a possible match.
++  auto normalizer = CreateRegexReplace(IREE_SV(" {2,}"), IREE_SV(" "));
++  for (size_t output_capacity : {1, 64}) {
++    SCOPED_TRACE(::testing::Message() << "output_capacity=" << output_capacity);
++    EXPECT_EQ(
++        ProcessSeparateBuffers(normalizer.get(), {"a ", "b"}, output_capacity),
++        "a b");
++    EXPECT_EQ(
++        ProcessSeparateBuffers(normalizer.get(), {"a ", " b"}, output_capacity),
++        "a b");
++    EXPECT_EQ(ProcessSeparateBuffers(normalizer.get(), {"a", " ", "b"},
++                                     output_capacity),
++              "a b");
++  }
++}
++
++TEST_F(RegexReplaceNormalizerTest, LongPartialMatchAcrossSeparateBuffers) {
++  // Two spaces end the first buffer; with a one-byte output the passthrough
++  // of the failed match stops before the second buffer.
++  auto normalizer = CreateRegexReplace(IREE_SV(" {3,}"), IREE_SV(" "));
++  for (size_t output_capacity : {1, 2, 64}) {
++    SCOPED_TRACE(::testing::Message() << "output_capacity=" << output_capacity);
++    EXPECT_EQ(
++        ProcessSeparateBuffers(normalizer.get(), {"a  ", "b"}, output_capacity),
++        "a  b");
++    EXPECT_EQ(ProcessSeparateBuffers(normalizer.get(), {"a  ", " b"},
++                                     output_capacity),
++              "a b");
++  }
++}
++
++TEST_F(RegexReplaceNormalizerTest, PartialMatchAcrossSequenceTiles) {
++  // As a later child of a sequence, the space ends the first 64-byte tile.
++  iree_tokenizer_normalizer_t* children[2] = {nullptr, nullptr};
++  IREE_ASSERT_OK(iree_tokenizer_normalizer_passthrough_allocate(
++      iree_allocator_system(), &children[0]));
++  IREE_ASSERT_OK(iree_tokenizer_normalizer_regex_replace_allocate(
++      IREE_SV(" {2,}"), IREE_SV(" "), iree_allocator_system(), &children[1]));
++  iree_tokenizer_normalizer_t* raw_sequence = nullptr;
++  IREE_ASSERT_OK(iree_tokenizer_normalizer_sequence_allocate(
++      children, 2, iree_allocator_system(), &raw_sequence));
++  ScopedNormalizer sequence(raw_sequence);
++  std::string input = std::string(63, 'a') + " b";
++  EXPECT_EQ(ProcessAndFinalize(sequence.get(), input,
++                               /*expect_pending_after_process=*/false),
++            input);
++}
++
++TEST_F(RegexReplaceNormalizerTest, HeldBytesScannedAgainAfterFullOutput) {
++  // "bb" from the first buffer only matches once "d" shows that "c" does not
++  // follow; with a small output the held bytes are scanned again.
++  auto normalizer = CreateRegexReplace(IREE_SV("ax*b*c|b{2,}"), IREE_SV("_"));
++  for (size_t output_capacity : {1, 2, 3, 64}) {
++    SCOPED_TRACE(::testing::Message() << "output_capacity=" << output_capacity);
++    EXPECT_EQ(ProcessSeparateBuffers(normalizer.get(), {"zaxxbb", "bd"},
++                                     output_capacity),
++              "zaxx_d");
++  }
++}
++
++TEST_F(RegexReplaceNormalizerTest, FinalizeAfterHeldBytesWithFullOutput) {
++  // The second call fills the output while passing through held bytes and
++  // consumes nothing; the caller then finalizes without that input.
++  auto normalizer = CreateRegexReplace(IREE_SV("ax*b*c|b{2,}"), IREE_SV("_"));
++  ScopedNormalizerState state(normalizer.get());
++  char output = 0;
++  iree_host_size_t consumed = 0;
++  iree_host_size_t written = 0;
++  std::string result;
++  std::vector<char> first = {'z', 'a', 'x', 'x', 'b', 'b'};
++  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
++      state.get(), iree_make_string_view(first.data(), first.size()),
++      iree_make_mutable_string_view(&output, 1),
++      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
++  EXPECT_EQ(consumed, first.size());
++  result.append(&output, written);
++  std::vector<char> second = {'b', 'd'};
++  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
++      state.get(), iree_make_string_view(second.data(), second.size()),
++      iree_make_mutable_string_view(&output, 1),
++      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
++  EXPECT_EQ(consumed, 0u);
++  result.append(&output, written);
++  do {
++    IREE_ASSERT_OK(iree_tokenizer_normalizer_state_finalize(
++        state.get(), iree_make_mutable_string_view(&output, 1), &written));
++    result.append(&output, written);
++  } while (written > 0);
++  EXPECT_EQ(result, "zaxx_");
++}
++
+ }  // namespace
+ }  // namespace iree::tokenizer
+diff --git a/runtime/src/iree/tokenizer/normalizer/sequence.c b/runtime/src/iree/tokenizer/normalizer/sequence.c
+index 06c18f8bc9..bb23ea2786 100644
+--- a/runtime/src/iree/tokenizer/normalizer/sequence.c
++++ b/runtime/src/iree/tokenizer/normalizer/sequence.c
+@@ -8,6 +8,8 @@
+ 
+ #include <string.h>
+ 
++#include "iree/base/internal/unicode.h"
++
+ //===----------------------------------------------------------------------===//
+ // Sequence Normalizer Implementation
+ //===----------------------------------------------------------------------===//
+@@ -27,13 +29,14 @@
+ 
+ // Spillover buffer size for when processing produces more output than the
+ // caller can accept. During finalize_pipe, we may need to save both:
+-//   - Unconsumed data from current scratch half (up to half-1 bytes)
+-//   - Leftover input that didn't fit in scratch (up to half bytes)
+-// Total worst case is ~2*half - 1, so we size spillover to match scratch_size.
+-// With MIN_BATCH=64 and SCRATCH_MULTIPLIER=8, this is 512 bytes.
+-#define IREE_TOKENIZER_NORMALIZER_SEQUENCE_SPILLOVER_SIZE \
+-  (IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH *         \
+-   IREE_TOKENIZER_NORMALIZER_SEQUENCE_SCRATCH_MULTIPLIER)
++//   - Unconsumed data from current scratch half (up to half bytes)
++//   - Leftover input that didn't fit in scratch (up to half bytes, plus the
++//     start of a character cut off at the scratch boundary)
++// With MIN_BATCH=64 and SCRATCH_MULTIPLIER=8, this is 515 bytes.
++#define IREE_TOKENIZER_NORMALIZER_SEQUENCE_SPILLOVER_SIZE      \
++  (IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH *              \
++       IREE_TOKENIZER_NORMALIZER_SEQUENCE_SCRATCH_MULTIPLIER + \
++   IREE_UNICODE_UTF8_MAX_BYTE_LENGTH - 1)
+ 
+ typedef struct iree_tokenizer_normalizer_sequence_t {
+   iree_tokenizer_normalizer_t base;
+@@ -538,13 +541,21 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_process(
+       return iree_ok_status();
+     }
+ 
+-    // Spillover fully drained. Commit the deferred input consumption.
+-    *out_consumed = state->deferred_consumed;
+-    state->deferred_consumed = 0;
+     state->spillover_length = 0;
+     state->spillover_offset = 0;
+   }
+ 
++  // Spillover fully drained. Commit the deferred input consumption, which the
++  // caller may pass again over several calls.
++  if (state->deferred_consumed > 0) {
++    *out_consumed = iree_min(state->deferred_consumed, input.size);
++    state->deferred_consumed -= *out_consumed;
++    if (state->deferred_consumed > 0) {
++      *out_written = total_written;
++      return iree_ok_status();
++    }
++  }
++
+   // Phase 2: Process new input through the child chain.
+   // Key insight: enforce minimum batch size to give lazy normalizers enough
+   // lookahead context. Don't let a small output buffer shrink the input window.
+@@ -564,8 +575,11 @@ static iree_status_t iree_tokenizer_normalizer_sequence_state_process(
+     // caller provides a tiny output buffer.
+     iree_host_size_t tile_size = remaining_input.size;
+     if (tile_size > IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH) {
+-      // Limit tile to what we can handle in scratch.
++      // Limit tile to what we can handle in scratch, ending on a codepoint
++      // boundary.
+       tile_size = IREE_TOKENIZER_NORMALIZER_SEQUENCE_MIN_BATCH;
++      tile_size -= iree_unicode_utf8_incomplete_tail_length(
++          remaining_input.data, tile_size);
+     }
+ 
+     // Process one tile through all children.
+@@ -627,7 +641,11 @@ static iree_status_t iree_tokenizer_normalizer_sequence_finalize_pipe(
+   uint8_t* buffer_b = scratch + half;
+ 
+   // Copy input to buffer_a to start ping-pong.
+-  iree_host_size_t to_process = input_length < half ? input_length : half;
++  iree_host_size_t to_process = input_length;
++  if (to_process > half) {
++    to_process = half - iree_unicode_utf8_incomplete_tail_length(
++                            (const char*)input_data, half);
++  }
+   memcpy(buffer_a, input_data, to_process);
+   uint8_t* read_buf = buffer_a;
+   iree_host_size_t read_count = to_process;
+diff --git a/runtime/src/iree/tokenizer/normalizer/sequence_test.cc b/runtime/src/iree/tokenizer/normalizer/sequence_test.cc
+index fa23e15f3e..8a33240555 100644
+--- a/runtime/src/iree/tokenizer/normalizer/sequence_test.cc
++++ b/runtime/src/iree/tokenizer/normalizer/sequence_test.cc
+@@ -12,6 +12,7 @@
+ #include "iree/testing/gtest.h"
+ #include "iree/testing/status_matchers.h"
+ #include "iree/tokenizer/normalizer/deferred.h"
++#include "iree/tokenizer/normalizer/nfc.h"
+ #include "iree/tokenizer/normalizer/normalizer_test_util.h"
+ #include "iree/tokenizer/normalizer/passthrough.h"
+ #include "iree/tokenizer/normalizer/prepend.h"
+@@ -63,6 +64,17 @@ class SequenceNormalizerTest : public ::testing::Test {
+     return ScopedNormalizer(raw);
+   }
+ 
++  // Creates an NFC normalizer.
++  ScopedNormalizer CreateNFC() {
++    iree_tokenizer_normalizer_t* raw = nullptr;
++    iree_status_t status =
++        iree_tokenizer_normalizer_nfc_allocate(iree_allocator_system(), &raw);
++    if (!iree_status_is_ok(status)) {
++      return ScopedNormalizer(nullptr);
++    }
++    return ScopedNormalizer(raw);
++  }
++
+   // Creates a deferred normalizer (buffers during process, emits on finalize).
+   ScopedNormalizer CreateDeferred() {
+     iree_tokenizer_normalizer_t* raw = nullptr;
+@@ -356,6 +368,181 @@ TEST_F(SequenceNormalizerTest, FlatteningSingleChildReturnsChildDirectly) {
+                         /*expect_pending_after_process=*/false);
+ }
+ 
++//===----------------------------------------------------------------------===//
++// Tile Boundaries
++//===----------------------------------------------------------------------===//
++
++TEST_F(SequenceNormalizerTest, TileBoundaryInsideCharacter) {
++  // 22 x U+65E5 (E6 97 A5) is 66 bytes, so the 64-byte tile boundary falls
++  // inside the last character.
++  std::string input;
++  for (int i = 0; i < 22; ++i) {
++    input += "\xE6\x97\xA5";
++  }
++
++  std::vector<ScopedNormalizer> nfc_first;
++  nfc_first.push_back(CreateNFC());
++  nfc_first.push_back(CreateSpaceToMetaspace());
++  auto normalizer = CreateSequence(std::move(nfc_first));
++  ASSERT_NE(normalizer.get(), nullptr);
++  TestWithAllChunkSizes(normalizer.get(), input, input,
++                        /*expect_pending_after_process=*/true);
++
++  std::vector<ScopedNormalizer> nfc_last;
++  nfc_last.push_back(CreateSpaceToMetaspace());
++  nfc_last.push_back(CreateNFC());
++  normalizer = CreateSequence(std::move(nfc_last));
++  ASSERT_NE(normalizer.get(), nullptr);
++  TestWithAllChunkSizes(normalizer.get(), input, input,
++                        /*expect_pending_after_process=*/true);
++}
++
++TEST_F(SequenceNormalizerTest, FinalizeBoundaryInsideCharacter) {
++  // Deferred emits all 300 bytes on finalize, and the sequence passes them on
++  // in 256-byte pieces; byte 256 falls inside the 86th character.
++  std::string input;
++  for (int i = 0; i < 100; ++i) {
++    input += "\xE6\x97\xA5";
++  }
++
++  std::vector<ScopedNormalizer> children;
++  children.push_back(CreateDeferred());
++  children.push_back(CreateNFC());
++  auto normalizer = CreateSequence(std::move(children));
++  ASSERT_NE(normalizer.get(), nullptr);
++  TestWithAllChunkSizes(normalizer.get(), input, input,
++                        /*expect_pending_after_process=*/true);
++}
++
++TEST_F(SequenceNormalizerTest, FinalizeSpilloverAfterCharacterCut) {
++  // Deferred emits all 512 bytes on finalize; the first piece ends before the
++  // 4-byte U+1F600 at byte 253, and a one-byte output keeps the rest of the
++  // middle stage's output and the leftover input in spillover.
++  std::string input =
++      std::string(253, 'a') + "\xF0\x9F\x98\x80" + std::string(255, 'b');
++  std::vector<ScopedNormalizer> children;
++  children.push_back(CreateDeferred());
++  children.push_back(CreatePrependMetaspace(/*skip_if_prefix_matches=*/true));
++  children.push_back(CreatePassthrough());
++  auto normalizer = CreateSequence(std::move(children));
++  ASSERT_NE(normalizer.get(), nullptr);
++  TestLimitedOutputCapacity(normalizer.get(), input, "\xE2\x96\x81" + input);
++}
++
++//===----------------------------------------------------------------------===//
++// Consumed Count Check
++//===----------------------------------------------------------------------===//
++
++// Normalizer that reports consuming one byte more than its input.
++void OverConsumingDestroy(iree_tokenizer_normalizer_t* normalizer) {
++  iree_allocator_free(iree_allocator_system(), normalizer);
++}
++iree_status_t OverConsumingStateInitialize(
++    const iree_tokenizer_normalizer_t* normalizer, void* storage,
++    iree_tokenizer_normalizer_state_t** out_state) {
++  auto* state = static_cast<iree_tokenizer_normalizer_state_t*>(storage);
++  state->normalizer = normalizer;
++  *out_state = state;
++  return iree_ok_status();
++}
++void OverConsumingStateDeinitialize(iree_tokenizer_normalizer_state_t*) {}
++iree_status_t OverConsumingStateProcess(iree_tokenizer_normalizer_state_t*,
++                                        iree_string_view_t input,
++                                        iree_mutable_string_view_t,
++                                        iree_tokenizer_normalizer_flags_t,
++                                        iree_host_size_t* out_consumed,
++                                        iree_host_size_t* out_written) {
++  *out_consumed = input.size + 1;
++  *out_written = 0;
++  return iree_ok_status();
++}
++iree_status_t OverConsumingStateFinalize(iree_tokenizer_normalizer_state_t*,
++                                         iree_mutable_string_view_t,
++                                         iree_host_size_t* out_written) {
++  *out_written = 0;
++  return iree_ok_status();
++}
++bool OverConsumingStateHasPending(const iree_tokenizer_normalizer_state_t*) {
++  return false;
++}
++const iree_tokenizer_normalizer_vtable_t kOverConsumingVTable = {
++    OverConsumingDestroy,           OverConsumingStateInitialize,
++    OverConsumingStateDeinitialize, OverConsumingStateProcess,
++    OverConsumingStateFinalize,     OverConsumingStateHasPending,
++};
++
++TEST_F(SequenceNormalizerTest, OverReportedConsumptionIsAnError) {
++  iree_tokenizer_normalizer_t* raw = nullptr;
++  IREE_ASSERT_OK(iree_allocator_malloc(iree_allocator_system(), sizeof(*raw),
++                                       (void**)&raw));
++  iree_tokenizer_normalizer_initialize(
++      raw, &kOverConsumingVTable, sizeof(iree_tokenizer_normalizer_state_t));
++  ScopedNormalizer over_consuming(raw);
++
++  char output[16];
++  iree_host_size_t consumed = 0;
++  iree_host_size_t written = 0;
++  {
++    ScopedNormalizerState state(over_consuming.get());
++    IREE_EXPECT_STATUS_IS(
++        IREE_STATUS_INTERNAL,
++        iree_tokenizer_normalizer_state_process(
++            state.get(), IREE_SV("abc"),
++            iree_make_mutable_string_view(output, sizeof(output)),
++            IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
++  }
++
++  // The sequence returns the error of a later child.
++  std::vector<ScopedNormalizer> children;
++  children.push_back(CreatePassthrough());
++  children.push_back(std::move(over_consuming));
++  auto normalizer = CreateSequence(std::move(children));
++  ASSERT_NE(normalizer.get(), nullptr);
++  ScopedNormalizerState state(normalizer.get());
++  IREE_EXPECT_STATUS_IS(
++      IREE_STATUS_INTERNAL,
++      iree_tokenizer_normalizer_state_process(
++          state.get(), IREE_SV("abc"),
++          iree_make_mutable_string_view(output, sizeof(output)),
++          IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
++}
++
++TEST_F(SequenceNormalizerTest, DeferredConsumptionOverShorterInputs) {
++  std::vector<ScopedNormalizer> children;
++  children.push_back(CreatePassthrough());
++  children.push_back(CreatePassthrough());
++  auto normalizer = CreateSequence(std::move(children));
++  ASSERT_NE(normalizer.get(), nullptr);
++  ScopedNormalizerState state(normalizer.get());
++
++  // A one-byte output keeps "ello" in spillover and defers the consumption of
++  // all five bytes.
++  char output[16];
++  iree_host_size_t consumed = 0;
++  iree_host_size_t written = 0;
++  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
++      state.get(), IREE_SV("hello"), iree_make_mutable_string_view(output, 1),
++      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
++  EXPECT_EQ(consumed, 0u);
++  std::string result(output, written);
++
++  // Passed again in two pieces, the five bytes are consumed once.
++  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
++      state.get(), IREE_SV("he"),
++      iree_make_mutable_string_view(output, sizeof(output)),
++      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
++  EXPECT_EQ(consumed, 2u);
++  result.append(output, written);
++  IREE_ASSERT_OK(iree_tokenizer_normalizer_state_process(
++      state.get(), IREE_SV("llo"),
++      iree_make_mutable_string_view(output, sizeof(output)),
++      IREE_TOKENIZER_NORMALIZER_FLAG_NONE, &consumed, &written));
++  EXPECT_EQ(consumed, 3u);
++  result.append(output, written);
++  EXPECT_EQ(result, "hello");
++  EXPECT_FALSE(iree_tokenizer_normalizer_state_has_pending(state.get()));
++}
++
+ //===----------------------------------------------------------------------===//
+ // Buffering Normalizer Tests
+ //===----------------------------------------------------------------------===//
+diff --git a/runtime/src/iree/tokenizer/normalizer/strip.c b/runtime/src/iree/tokenizer/normalizer/strip.c
+index 6ff07f6ec1..ad56ba133d 100644
+--- a/runtime/src/iree/tokenizer/normalizer/strip.c
++++ b/runtime/src/iree/tokenizer/normalizer/strip.c
+@@ -283,13 +283,8 @@ static iree_status_t iree_tokenizer_normalizer_strip_state_process(
+       is_ws = iree_tokenizer_strip_is_ascii_whitespace(byte);
+     } else {
+       // UTF-8 multi-byte sequence.
+-      seq_length = iree_unicode_utf8_sequence_length(byte);
+-      iree_host_size_t available = (iree_host_size_t)(in_end - in_ptr);
+-      IREE_ASSERT(available >= seq_length,
+-                  "incomplete UTF-8 at end of normalizer input violates "
+-                  "interface contract");
+-      iree_string_view_t remaining =
+-          iree_make_string_view((const char*)in_ptr, available);
++      iree_string_view_t remaining = iree_make_string_view(
++          (const char*)in_ptr, (iree_host_size_t)(in_end - in_ptr));
+       iree_host_size_t position = 0;
+       uint32_t codepoint = iree_unicode_utf8_decode(remaining, &position);
+       seq_length = position;
+diff --git a/runtime/src/iree/tokenizer/normalizer/strip_accents.c b/runtime/src/iree/tokenizer/normalizer/strip_accents.c
+index d523495cf4..b0064624c7 100644
+--- a/runtime/src/iree/tokenizer/normalizer/strip_accents.c
++++ b/runtime/src/iree/tokenizer/normalizer/strip_accents.c
+@@ -117,16 +117,6 @@ static iree_status_t iree_tokenizer_normalizer_strip_accents_state_process(
+     }
+ 
+     // Non-ASCII byte encountered - decode codepoint and check if it's a mark.
+-    uint8_t lead_byte = *in_ptr;
+-    iree_host_size_t seq_length = iree_unicode_utf8_sequence_length(lead_byte);
+-    iree_host_size_t available = (iree_host_size_t)(in_end - in_ptr);
+-
+-    // Per normalizer contract, input must be on codepoint boundaries.
+-    IREE_ASSERT(available >= seq_length,
+-                "incomplete UTF-8 at end of normalizer input violates "
+-                "interface contract");
+-
+-    // Decode the codepoint.
+     iree_string_view_t remaining = {
+         (const char*)in_ptr,
+         (iree_host_size_t)(in_end - in_ptr),
+diff --git a/runtime/src/iree/tokenizer/normalizer/strip_accents_test.cc b/runtime/src/iree/tokenizer/normalizer/strip_accents_test.cc
+index ca9a3f95dc..6814db3cc0 100644
+--- a/runtime/src/iree/tokenizer/normalizer/strip_accents_test.cc
++++ b/runtime/src/iree/tokenizer/normalizer/strip_accents_test.cc
+@@ -421,5 +421,20 @@ TEST_F(StripAccentsNormalizerTest, HasPendingAlwaysFalse) {
+   EXPECT_EQ(finalize_written, 0u);
+ }
+ 
++//===----------------------------------------------------------------------===//
++// Malformed UTF-8
++//===----------------------------------------------------------------------===//
++
++TEST_F(StripAccentsNormalizerTest, MalformedSequenceAtEndOfInput) {
++  // E2 starts a 3-byte sequence, but only "b" follows it. It is not a mark, so
++  // it is kept.
++  TestWithAllChunkSizes(normalizer(),
++                        "a\xE2"
++                        "b",
++                        "a\xE2"
++                        "b",
++                        /*expect_pending_after_process=*/false);
++}
++
+ }  // namespace
+ }  // namespace iree::tokenizer
+diff --git a/runtime/src/iree/tokenizer/normalizer/strip_test.cc b/runtime/src/iree/tokenizer/normalizer/strip_test.cc
+index 8d6233e27e..ea60d29664 100644
+--- a/runtime/src/iree/tokenizer/normalizer/strip_test.cc
++++ b/runtime/src/iree/tokenizer/normalizer/strip_test.cc
+@@ -680,5 +680,20 @@ TEST_F(StripNormalizerTest, SegmentEndWithUnicodeWhitespace) {
+   EXPECT_EQ(output[0], 'A');
+ }
+ 
++//===----------------------------------------------------------------------===//
++// Malformed UTF-8
++//===----------------------------------------------------------------------===//
++
++TEST_F(StripNormalizerTest, MalformedSequenceAtEndOfInput) {
++  // E2 starts a 3-byte sequence, but only "b" follows it.
++  auto normalizer = CreateStrip(/*strip_left=*/true, /*strip_right=*/true);
++  TestWithAllChunkSizes(normalizer.get(),
++                        "a\xE2"
++                        "b",
++                        "a\xE2"
++                        "b",
++                        /*expect_pending_after_process=*/false);
++}
++
+ }  // namespace
+ }  // namespace iree::tokenizer
+diff --git a/runtime/src/iree/tokenizer/tokenizer_huggingface_test.cc b/runtime/src/iree/tokenizer/tokenizer_huggingface_test.cc
+index bc5b3c773d..48090b5b62 100644
+--- a/runtime/src/iree/tokenizer/tokenizer_huggingface_test.cc
++++ b/runtime/src/iree/tokenizer/tokenizer_huggingface_test.cc
+@@ -642,6 +642,128 @@ TEST_F(WhitespacePreTokenizerTest, WhitespaceSplitAlias) {
+   if (tokenizer) iree_tokenizer_free(tokenizer);
+ }
+ 
++//===----------------------------------------------------------------------===//
++// Malformed UTF-8 With NFC and NFD Normalizers
++//===----------------------------------------------------------------------===//
++
++// ByteLevel BPE without merges, so each byte of the normalized text is one
++// token: "a" = 0, "A" = 1, and the bytes of U+FFFD (EF BF BD) = 2, 3, 4. The
++// special token is matched before normalization.
++class MalformedUtf8NormalizerTest
++    : public ::testing::TestWithParam<const char*> {
++ protected:
++  void SetUp() override {
++    std::string json =
++        std::string(R"({"normalizer": {"type": ")") + GetParam() + R"("},
++      "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false,
++                        "trim_offsets": false, "use_regex": false},
++      "model": {
++        "type": "BPE",
++        "vocab": {"a": 0, "A": 1, "ï": 2, "¿": 3, "½": 4,
++                  "<|special|>": 5},
++        "merges": []
++      },
++      "added_tokens": [{
++        "id": 5,
++        "content": "<|special|>",
++        "single_word": false,
++        "lstrip": false,
++        "rstrip": false,
++        "normalized": false,
++        "special": true
++      }]
++    })";
++    iree_tokenizer_t* tokenizer = nullptr;
++    IREE_CHECK_OK(iree_tokenizer_from_huggingface_json(
++        iree_make_string_view(json.data(), json.size()),
++        iree_allocator_system(), &tokenizer));
++    tokenizer_.reset(tokenizer);
++  }
++
++  // Expects |expected| from one-shot and streaming encoding of |text|.
++  void ExpectTokens(iree_string_view_t text,
++                    const std::vector<iree_tokenizer_token_id_t>& expected) {
++    IREE_ASSERT_OK_AND_ASSIGN(auto one_shot,
++                              EncodeOneShot(tokenizer_.get(), text));
++    EXPECT_EQ(one_shot, expected);
++    for (iree_host_size_t chunk_size : {0, 2, 3}) {
++      SCOPED_TRACE(::testing::Message() << "chunk_size=" << chunk_size);
++      IREE_ASSERT_OK_AND_ASSIGN(
++          auto streaming,
++          EncodeStreaming(tokenizer_.get(), text, 4096, chunk_size));
++      EXPECT_EQ(streaming, expected);
++    }
++  }
++
++ private:
++  ScopedTokenizer tokenizer_;
++};
++
++TEST_P(MalformedUtf8NormalizerTest, MalformedSequenceAtEndOfInput) {
++  // E2 starts a 3-byte sequence, but only "A" follows it.
++  ExpectTokens(IREE_SV("a\xE2"
++                       "A"),
++               {0, 2, 3, 4, 1});
++}
++
++TEST_P(MalformedUtf8NormalizerTest, MalformedSequenceKeepsFollowingText) {
++  // E2 starts a 3-byte sequence, but "AA" are not continuation bytes.
++  ExpectTokens(IREE_SV("\xE2"
++                       "AAa"),
++               {2, 3, 4, 1, 1, 0});
++}
++
++TEST_P(MalformedUtf8NormalizerTest, MalformedSequenceBeforeSpecialToken) {
++  // Normalizing "\xE2A" must not consume the "<" of the special token.
++  ExpectTokens(IREE_SV("a\xE2"
++                       "A<|special|>"),
++               {0, 2, 3, 4, 1, 5});
++}
++
++INSTANTIATE_TEST_SUITE_P(NFCAndNFD, MalformedUtf8NormalizerTest,
++                         ::testing::Values("NFC", "NFD"));
++
++//===----------------------------------------------------------------------===//
++// Expanding Sequence Normalizer With Small Transform Buffers
++//===----------------------------------------------------------------------===//
++
++TEST(ExpandingSequenceNormalizerTest, SmallTransformBuffers) {
++  // The normalizer triples every "a", so its output spills when the transform
++  // buffer is small, and the next call gets less input than it consumed.
++  const char* json = R"({
++    "normalizer": {"type": "Sequence", "normalizers": [
++      {"type": "Replace", "pattern": {"String": "a"}, "content": "aaa"},
++      {"type": "Lowercase"}]},
++    "pre_tokenizer": {"type": "Whitespace"},
++    "model": {"type": "BPE", "vocab": {"a": 0, "b": 1}, "merges": []}
++  })";
++  iree_tokenizer_t* raw_tokenizer = nullptr;
++  IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
++      iree_make_string_view(json, strlen(json)), iree_allocator_system(),
++      &raw_tokenizer));
++  ScopedTokenizer tokenizer(raw_tokenizer);
++
++  std::string text;
++  for (int i = 0; i < 128; ++i) {
++    text += "aa ab ba aaa b ";
++  }
++  iree_string_view_t input = iree_make_string_view(text.data(), text.size());
++  std::vector<iree_tokenizer_token_id_t> expected(8192);
++  iree_host_size_t expected_count = 0;
++  IREE_ASSERT_OK(iree_tokenizer_encode(
++      tokenizer.get(), input, IREE_TOKENIZER_ENCODE_FLAG_NONE,
++      iree_tokenizer_make_token_output(expected.data(), nullptr, nullptr,
++                                       expected.size()),
++      iree_allocator_system(), &expected_count));
++  expected.resize(expected_count);
++  for (iree_host_size_t buffer_size : {32, 64, 128, 256}) {
++    SCOPED_TRACE(::testing::Message() << "buffer_size=" << buffer_size);
++    IREE_ASSERT_OK_AND_ASSIGN(
++        auto actual, EncodeStreaming(tokenizer.get(), input, buffer_size));
++    EXPECT_EQ(actual, expected);
++  }
++}
++
+ //===----------------------------------------------------------------------===//
+ // HuggingFace Ground Truth Validation Tests
+ //===----------------------------------------------------------------------===//

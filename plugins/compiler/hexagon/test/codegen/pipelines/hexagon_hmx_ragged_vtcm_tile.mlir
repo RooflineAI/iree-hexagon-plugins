@@ -6,7 +6,6 @@
 // line goes through the whole translation, including that verifier.
 
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-expand-hmx-matmul \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s

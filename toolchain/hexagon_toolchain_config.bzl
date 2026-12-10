@@ -194,7 +194,7 @@ def _hexagon_toolchain_config_impl(ctx):
                     ACTION_NAMES.cpp_compile,
                 ],
                 flag_groups = [flag_group(flags = [
-                    "-O2",
+                    "-O3",
                     "-DNDEBUG",
                 ])],
             ),

@@ -268,12 +268,6 @@ LogicalResult planVTCMTiling(const PlanningContext &context,
                              DispatchStrategy &strategy) {
   if (contract.vtcmRequirement == VTCMRequirement::Unsupported)
     return success();
-  if (!context.options.enableVTCM) {
-    return handleUnavailableVTCM(
-        context, dispatchShape, contract,
-        "selected Hexagon pipeline requires VTCM tiling",
-        "VTCM tiling is disabled");
-  }
 
   auto linalgOp = dyn_cast_or_null<linalg::LinalgOp>(dispatchShape.root);
   if (!linalgOp || !linalgOp.hasPureTensorSemantics()) {

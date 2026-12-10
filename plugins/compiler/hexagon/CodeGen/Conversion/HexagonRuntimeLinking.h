@@ -24,6 +24,8 @@ inline constexpr llvm::StringLiteral kNativeRuntimeLinkVariantAttrName =
 inline constexpr llvm::StringLiteral kHmxAccClearFn =
     "iree_hexagon_hmx_acc_clear_f16";
 inline constexpr llvm::StringLiteral kHmxAccSetupReadFn =
+    "iree_hexagon_hmx_acc_setup_read_f16_v2";
+inline constexpr llvm::StringLiteral kHmxLegacyAccSetupReadFn =
     "iree_hexagon_hmx_acc_setup_read_f16";
 inline constexpr llvm::StringLiteral kHmxPackFn = "iree_hexagon_hmx_pack_f16";
 inline constexpr llvm::StringLiteral kHmxUnpackF32Fn =

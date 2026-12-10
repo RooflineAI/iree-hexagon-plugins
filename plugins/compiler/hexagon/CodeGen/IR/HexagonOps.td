@@ -203,7 +203,8 @@ def IREEHexagon_HmxMatmulOp :
   let arguments = (ins
     AnyMemRef:$lhs,
     AnyMemRef:$rhs,
-    AnyMemRef:$acc
+    AnyMemRef:$acc,
+    OptionalAttr<F16Attr>:$bias
   );
 
   let results = (outs);
@@ -305,8 +306,9 @@ def IREEHexagon_TensorHmxMatmulOp :
 
     For every output tile, HMX accumulates the products over **all** K tiles
     in its accumulator, at f32 precision or more, then reads the accumulator
-    out once, rounded to f16. The op therefore cannot be split along K: its
-    iteration domain is [B?, M_tiles, N_tiles], all parallel, and K stays
+    out once, rounded to f16. An optional scalar f16 `bias` is added
+    uniformly to the accumulator before this rounding. The op cannot be split
+    along K: its iteration domain is [B?, M_tiles, N_tiles], all parallel, and K stays
     inside each iteration. K can only be split on `linalg`, before
     conversion; each chunk then becomes its own op, with its own rounding.
     The init is not read, so a slice of an empty VTCM value as init
@@ -315,15 +317,15 @@ def IREEHexagon_TensorHmxMatmulOp :
     a dynamic tile grid, which the verifier rejects, so tiling fails instead.
 
     The init `acc` is not read: it only provides the result's shape and
-    storage. An initial value of the matmul (a bias, or anything that is not
-    an empty buffer) is the destination of the `hmx.tensor_unpack` that reads
-    this result.
+    storage. Other initial values that must be added after this rounding
+    are supplied to `hmx.tensor_unpack`.
   }];
 
   let arguments = (ins
     AnyRankedTensor:$lhs,
     AnyRankedTensor:$rhs,
-    AnyRankedTensor:$acc
+    AnyRankedTensor:$acc,
+    OptionalAttr<F16Attr>:$bias
   );
 
   let results = (outs
@@ -490,17 +492,15 @@ def IREEHexagon_HmxAccSetupReadOp :
   let summary = "Program HMX accumulator read conversion state";
   let description = [{
     Programs the bias/scale state consumed by `hmx.acc.read`. For the FP16
-    read-out path this is a pass-through bias block in VTCM: scale=1.0 and all
-    other terms zero. The setup is separate from `hmx.acc.read` because the
-    hardware state persists and should be initialized once before the tile loop,
-    not reloaded for every accumulator read.
+    read-out path it selects unit scale and a uniform additive term (zero by
+    default) before conversion to f16. This state persists across reads.
   }];
 
-  let arguments = (ins AnyMemRef:$config);
+  let arguments = (ins AnyMemRef:$config, OptionalAttr<F16Attr>:$bias);
 
   let results = (outs);
 
-  let assemblyFormat = "$config attr-dict `:` type($config)";
+  let assemblyFormat = "$config prop-dict attr-dict `:` type($config)";
 
   let hasVerifier = 1;
 }

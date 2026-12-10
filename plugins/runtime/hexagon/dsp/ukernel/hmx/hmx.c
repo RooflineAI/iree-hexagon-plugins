@@ -23,7 +23,6 @@
 #define HMX_ACT_RT 0x7FFFu
 #define HMX_WEI_RT 1920u
 #define HMX_CVT_RS 0u
-#define HMX_BIAS_BYTES 256u
 #define HMX_TILE IREE_HEXAGON_HMX_TILE
 #define HMX_TILE_BYTES IREE_HEXAGON_HMX_TILE_BYTES
 #define HMX_TILE_VECTORS 16u
@@ -46,19 +45,20 @@ static inline bool iree_hexagon_hmx_rows_aligned(const void *origin,
          ((stride * element_bytes) % alignment) == 0u;
 }
 
-void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config) {
-  memset(config, 0, HMX_BIAS_BYTES);
-  for (uint32_t c = 0; c < HMX_TILE; ++c) {
-    config[c * 4u + 1u] = 0x3Cu;
-  }
-
-  // Program bias set 0 as a raw pass-through for FP16 accumulator read-out:
-  // scale=1.0 and all additive terms zero. The later convert/read instruction
-  // selects this state with Rs=0.
-  // TODO: Measure the table layout and test per-output-column bias and scale
-  // during f16 conversion before adding a compiler rule for linear-layer
-  // bias broadcast across M.
+// Bias set 0 stores a binary16 scale and a post-scale addend per column.
+void iree_hexagon_hmx_acc_setup_read_f16_v2(uint8_t *config,
+                                            uint32_t bias_bits) {
+  // The aligned 256-byte table has 32 four-byte channel records per vector.
+  HVX_Vector *table = (HVX_Vector *)config;
+  uint32_t scale_bias = 0x3c00u | (bias_bits << 16);
+  table[0] = Q6_V_vsplat_R(scale_bias);
+  table[1] = Q6_V_vzero();
   Q6_bias_mxmem2_A(config);
+}
+
+// Older VMFBs import this one-argument symbol from the DSP skeleton.
+void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config) {
+  iree_hexagon_hmx_acc_setup_read_f16_v2(config, 0);
 }
 
 void iree_hexagon_hmx_acc_clear_f16(void) { Q6_mxclracc_hf(); }

@@ -40,6 +40,8 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
+#include "llvm/Support/CommandLine.h"
+
 #include <optional>
 
 namespace mlir::iree_compiler::hexagon::codegen {
@@ -50,6 +52,12 @@ namespace mlir::iree_compiler::hexagon::codegen {
 namespace {
 
 namespace linalg = mlir::linalg;
+
+static llvm::cl::opt<bool> clEnableHmxReadoutBias(
+    "iree-hexagon-enable-hmx-readout-bias",
+    llvm::cl::desc("Use HMX readout bias on contractions that allow adding "
+                   "their scalar init before f16 rounding"),
+    llvm::cl::init(true));
 
 // Matches the element types and contraction structure that the HMX path can
 // handle, independent of how many batch dimensions are present: two f16 inputs,
@@ -85,8 +93,9 @@ struct HmxMatmulInfo {
   int64_t mUpperBound;
   int64_t nUpperBound;
   int64_t kUpperBound;
-  // A +0.0 fill permits overwrite. Record it for removal after conversion.
-  linalg::FillOp zeroFill;
+  // The removable fill supplies either zero or the permitted readout bias.
+  linalg::FillOp initFill;
+  FloatAttr bias;
   // The uses of the f32 result whose payload only rounds it to f16.
   SmallVector<OpOperand *> truncfUses;
   // A consumer that only rounds the result, elementwise, into a VTCM
@@ -104,28 +113,16 @@ struct HmxMatmulInfo {
 // the init is +0.0: x + 0.0 == x except that -0.0 + 0.0 is +0.0, a zero-sign
 // difference we accept. Rounding the widened read-out back to f16 returns the
 // original value under default (to-nearest-even) rounding.
+// An explicitly permitted nonzero f16 fill may be added before this rounding.
 //
 // The conditions are local to this matmul, so they hold whatever K this op
 // covers, including one chunk of a split K:
-// - overwrite needs a +0.0 fill init used only by this matmul. Overwriting
-//   that init equals accumulating into it, for any K.
+// - a +0.0 fill used only by this matmul permits overwrite. Overwriting
+//   that init equals accumulating into it, for any K. A nonzero scalar fill
+//   is eligible only when its addition before f16 rounding is permitted.
 // - truncation folding requires every use to round the result to f16. A K
 //   chunk consumed by another chunk or a combining add cannot qualify.
 //===----------------------------------------------------------------------===//
-
-// The init when it is a `linalg.fill` of +0.0 whose only use is the matmul.
-static linalg::FillOp getPositiveZeroFill(Value init) {
-  auto fill = init.getDefiningOp<linalg::FillOp>();
-  if (!fill || !fill->hasOneUse()) {
-    return {};
-  }
-  FloatAttr value;
-  if (!matchPattern(fill.getInputs().front(), m_Constant(&value)) ||
-      !value.getValue().isPosZero()) {
-    return {};
-  }
-  return fill;
-}
 
 // The uses of `result` if every one is an input of a linalg.generic whose
 // payload only rounds it to f16 with default rounding; empty otherwise.
@@ -197,12 +194,25 @@ static linalg::GenericOp getTruncfCopy(linalg::GenericOp generic) {
 // Identify a removable fill and any consumers that can use the f16 read-out.
 static void selectReadout(HmxMatmulInfo &info) {
   linalg::LinalgOp op = info.op;
-  linalg::FillOp zeroFill = getPositiveZeroFill(op.getDpsInitOperand(0)->get());
-  if (!zeroFill) {
+  auto fill = op.getDpsInitOperand(0)->get().getDefiningOp<linalg::FillOp>();
+  FloatAttr value;
+  if (!fill || !fill->hasOneUse() ||
+      !matchPattern(fill.getInputs().front(), m_Constant(&value))) {
     return;
   }
-  info.zeroFill = zeroFill;
   Value result = op->getResult(0);
+  if (!value.getValue().isPosZero()) {
+    // A + b rounded once can differ from f16(A) + b, even under RN-even.
+    // The source contraction must explicitly permit the former order.
+    if (!clEnableHmxReadoutBias ||
+        !op->hasAttrOfType<UnitAttr>("iree_hexagon.allow_pre_rounding_bias") ||
+        !value.getType().isF16() || !value.getValue().isFinite() ||
+        value.getValue().isZero()) {
+      return;
+    }
+    info.bias = value;
+  }
+  info.initFill = fill;
   // An f16 result is the f16 read-out itself.
   if (cast<ShapedType>(result.getType()).getElementType().isF16()) {
     return;
@@ -340,18 +350,17 @@ static LogicalResult rewriteMatmulToHmx(IRRewriter &rewriter,
       batchShape, info.mUpperBound, info.nUpperBound, rewriter.getF16Type()));
   auto hmxMatmul = IREE::Hexagon::TensorHmxMatmulOp::create(
       rewriter, loc, accumulatorRead.getType(), packedLhs, packedRhs,
-      accumulatorRead);
+      accumulatorRead, info.bias);
 
   // The destination of the read-out. Accumulate adds into the init. Overwrite
-  // writes where the init's
-  // +0.0 fill wrote, or, for a narrowed f32 result, where the consumer that
-  // only rounds it writes; otherwise into a new (unfilled) f16 VTCM value of
-  // the init's shape. The consumer's permutation is carried by the unpack.
-  linalg::FillOp zeroFill = info.zeroFill;
+  // writes where the absorbed fill wrote, or, for a narrowed f32 result,
+  // directly to the consumer's destination. Other folded truncations use a
+  // fresh f16 VTCM value of the init's shape. Unpack carries the permutation.
+  linalg::FillOp initFill = info.initFill;
   linalg::GenericOp truncfCopy = info.truncfCopy;
   Value destination = output;
-  if (zeroFill) {
-    destination = zeroFill.getDpsInitOperand(0)->get();
+  if (initFill) {
+    destination = initFill.getDpsInitOperand(0)->get();
   }
   if (truncfCopy) {
     destination = truncfCopy.getDpsInitOperand(0)->get();
@@ -391,7 +400,7 @@ static LogicalResult rewriteMatmulToHmx(IRRewriter &rewriter,
       permutation = rewriter.getDenseI64ArrayAttr(dims);
     }
   }
-  auto mode = zeroFill ? IREE::Hexagon::HmxReadoutMode::Overwrite
+  auto mode = initFill ? IREE::Hexagon::HmxReadoutMode::Overwrite
                        : IREE::Hexagon::HmxReadoutMode::Accumulate;
   auto unpack = IREE::Hexagon::TensorHmxUnpackOp::create(
       rewriter, loc, TypeRange{destination.getType()}, hmxMatmul.getResult(),
@@ -425,10 +434,10 @@ static LogicalResult rewriteMatmulToHmx(IRRewriter &rewriter,
   } else {
     rewriter.replaceOp(matmulOp, unpack.getResult());
   }
-  if (zeroFill) {
+  if (initFill) {
     // Its destination goes too when only the fill wrote it.
-    Value filled = zeroFill.getDpsInitOperand(0)->get();
-    rewriter.eraseOp(zeroFill);
+    Value filled = initFill.getDpsInitOperand(0)->get();
+    rewriter.eraseOp(initFill);
     if (auto empty = filled.getDefiningOp<IREE::Hexagon::VTCMEmptyOp>();
         empty && empty->use_empty()) {
       rewriter.eraseOp(empty);

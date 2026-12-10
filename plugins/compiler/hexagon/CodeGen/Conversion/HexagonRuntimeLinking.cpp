@@ -50,6 +50,7 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert(kHmxPackInPlaceFn);
     set.insert(kHmxUnpackTileInPlaceF32Fn);
     set.insert(kHmxUnpackInPlaceFn);
+    set.insert(kHmxLegacyAccSetupReadFn);
     set.insert(kHmxAccSetupReadFn);
     set.insert(kHmxAccClearFn);
     set.insert(kHmxMmaFn);

@@ -26,6 +26,7 @@
 // CHECK: iree_hexagon.hmx.matmul
 // CHECK-SAME: ins(%[[LHS]], %[[RHS]]
 // CHECK-SAME: outs(%[[PACKED]]
+// CHECK-SAME: bias = 1.500000e+00
 // CHECK: iree_hexagon.hmx.unpack
 // CHECK-SAME: ins(%[[PACKED]]
 // CHECK-SAME: outs(%[[RESULT]]
@@ -54,7 +55,7 @@ func.func @bufferize_hmx_chain(
   %product = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<1x1x16x32x2xf16>,
                        tensor<1x1x16x32x2xf16>)
-      outs(%packed_result : tensor<1x1x16x32x2xf16>)
+      outs(%packed_result : tensor<1x1x16x32x2xf16>) <bias = 1.5>
 
       -> tensor<1x1x16x32x2xf16>
   %unpacked = iree_hexagon.hmx.tensor_unpack

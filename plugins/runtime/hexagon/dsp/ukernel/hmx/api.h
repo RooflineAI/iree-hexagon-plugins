@@ -21,8 +21,11 @@ extern "C" {
 // Tile (r, k) in a row-major grid stores
 //   tile[p, c, s] = matrix[32 * r + 2 * p + s, 32 * k + c].
 //
-// Initializes the 256-byte bias block for f16 accumulator read-out.
-void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config);
+// Initializes the 256-byte read configuration. The low 16 bits of bias_bits
+// hold a binary16 addend applied to every lane before conversion. Pass zero
+// for an unbiased read.
+void iree_hexagon_hmx_acc_setup_read_f16_v2(uint8_t *config,
+                                            uint32_t bias_bits);
 
 // Clears the hardware accumulator.
 void iree_hexagon_hmx_acc_clear_f16(void);

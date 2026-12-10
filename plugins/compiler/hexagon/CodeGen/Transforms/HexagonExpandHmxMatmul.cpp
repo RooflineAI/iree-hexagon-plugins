@@ -103,7 +103,8 @@ struct HexagonExpandHmxMatmulPass final
                      IREE::Hexagon::HmxAccZeroOp, IREE::Hexagon::HmxMmaOp,
                      IREE::Hexagon::HmxAccReadOp>(op)) {
         primitive = op;
-      } else if (isa<CallOpInterface, LLVM::InlineAsmOp>(op)) {
+      } else if (isa<CallOpInterface, LLVM::CallIntrinsicOp, LLVM::InlineAsmOp>(
+                     op)) {
         mayClobberReadState = true;
       }
       return WalkResult::advance();

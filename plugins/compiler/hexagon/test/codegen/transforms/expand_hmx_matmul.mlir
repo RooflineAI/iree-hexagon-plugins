@@ -238,3 +238,20 @@ func.func @call_clobbers_uniform_bias() {
       outs(%acc : memref<16x32x2xf16, 1>) <bias = -1.0>
   return
 }
+
+// -----
+
+// Target intrinsics can write the same register without a CallOpInterface.
+// CHECK-LABEL: func.func @intrinsic_clobbers_bias(
+// CHECK: llvm.call_intrinsic "llvm.hexagon.M8.mxmem2.bias"
+// CHECK: iree_hexagon.hmx.acc.setup_read {{.*}} <bias = -1.000000e+00>
+// CHECK: iree_hexagon.hmx.acc.read
+func.func @intrinsic_clobbers_bias(%cfg: !llvm.ptr,
+    %lhs: memref<1x1x16x32x2xf16, 1>, %rhs: memref<1x1x16x32x2xf16, 1>,
+    %acc: memref<16x32x2xf16, 1>) {
+  llvm.call_intrinsic "llvm.hexagon.M8.mxmem2.bias"(%cfg) : (!llvm.ptr) -> ()
+  iree_hexagon.hmx.matmul
+      ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <bias = -1.0>
+  return
+}

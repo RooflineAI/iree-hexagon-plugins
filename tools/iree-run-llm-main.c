@@ -21,6 +21,16 @@
 // those on the command line, until EOF or until the KV cache has no room for
 // another prompt. They get the flags after the last prompt on the command line.
 //
+// With --chat_template, every prompt is put into a chat template before it is
+// tokenized (the system prompt, before {turn}, goes in front
+// of the first prompt only; later prompts follow the end-of-turn token):
+// Example for Qwen3:
+//   <|im_start|>system
+//   Answer in one short sentence.<|im_end|>{turn}
+//   <|im_start|>user
+//   {prompt}<|im_end|>
+//   <|im_start|>assistant
+//
 // Example:
 //   iree-run-llm --device=hexagon --module=model.vmfb \
 //       --tokenizer=tokenizer.json \
@@ -270,15 +280,150 @@ static void iree_run_llm_print_prompt_file(iree_string_view_t flag_name,
 
 IREE_FLAG_CALLBACK(iree_run_llm_parse_prompt, iree_run_llm_print_prompt,
                    &iree_run_llm_prompts, prompt,
-                   "Prompt text, used as is: apply any chat template "
-                   "beforehand. Repeatable: each further prompt continues the "
-                   "sequence after the tokens generated so far, as a further "
-                   "turn of a conversation.");
+                   "Prompt text, used as is, or put into the --chat_template. "
+                   "Repeatable: each further prompt continues the sequence "
+                   "after the tokens generated so far, as a further turn of a "
+                   "conversation.");
 IREE_FLAG_CALLBACK(iree_run_llm_parse_prompt_file,
                    iree_run_llm_print_prompt_file, &iree_run_llm_prompts,
                    prompt_file,
                    "File to read a prompt from, instead of giving its text "
                    "with --prompt; both can be mixed, in any order.");
+
+IREE_FLAG(string, chat_template, "",
+          "File with a chat template that every prompt is put into, used "
+          "verbatim: {prompt} marks where the prompt goes, and the text "
+          "before an optional {turn} (e.g. the system prompt) goes in front "
+          "of the first prompt only. Each further prompt gets the text after "
+          "{turn}, which follows the last generated token, e.g. the "
+          "end-of-turn token. Without it, prompts are used as is.");
+
+//===----------------------------------------------------------------------===//
+// Chat template
+//===----------------------------------------------------------------------===//
+
+// The --chat_template, split at its markers. The views point into |contents|.
+typedef struct iree_run_llm_chat_template_t {
+  iree_io_file_contents_t *contents;
+  // In front of the first prompt only: the text before {turn}.
+  iree_string_view_t preamble;
+  // Around every prompt: the text between {turn} and {prompt}, and after it.
+  iree_string_view_t prefix;
+  iree_string_view_t suffix;
+} iree_run_llm_chat_template_t;
+
+// Loaded in main; no contents without --chat_template.
+static iree_run_llm_chat_template_t iree_run_llm_chat_template;
+
+// Returns the position of the first |needle| in |value|, or
+// IREE_STRING_VIEW_NPOS.
+static iree_host_size_t iree_run_llm_find(iree_string_view_t value,
+                                          iree_string_view_t needle) {
+  for (iree_host_size_t i = 0; i < value.size; ++i) {
+    if (iree_string_view_starts_with(iree_string_view_remove_prefix(value, i),
+                                     needle))
+      return i;
+  }
+  return IREE_STRING_VIEW_NPOS;
+}
+
+// Splits |text| at the first |marker| into the text before and after it.
+// Returns false if there is none.
+static bool iree_run_llm_split_at(iree_string_view_t text,
+                                  iree_string_view_t marker,
+                                  iree_string_view_t *out_before,
+                                  iree_string_view_t *out_after) {
+  const iree_host_size_t position = iree_run_llm_find(text, marker);
+  if (position == IREE_STRING_VIEW_NPOS)
+    return false;
+  *out_before = iree_string_view_substr(text, 0, position);
+  *out_after = iree_string_view_substr(text, position + marker.size,
+                                       IREE_STRING_VIEW_NPOS);
+  return true;
+}
+
+static iree_status_t
+iree_run_llm_parse_chat_template(iree_string_view_t text,
+                                 iree_run_llm_chat_template_t *chat_template) {
+  const iree_string_view_t turn_marker = IREE_SV("{turn}");
+  const iree_string_view_t prompt_marker = IREE_SV("{prompt}");
+  iree_string_view_t turn = text;
+  if (iree_run_llm_split_at(text, turn_marker, &chat_template->preamble,
+                            &turn) &&
+      iree_run_llm_find(turn, turn_marker) != IREE_STRING_VIEW_NPOS) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "the chat template has more than one {turn}");
+  }
+  if (iree_run_llm_find(chat_template->preamble, prompt_marker) !=
+          IREE_STRING_VIEW_NPOS ||
+      !iree_run_llm_split_at(turn, prompt_marker, &chat_template->prefix,
+                             &chat_template->suffix) ||
+      iree_run_llm_find(chat_template->suffix, prompt_marker) !=
+          IREE_STRING_VIEW_NPOS) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "the chat template must hold {prompt} exactly "
+                            "once, after any {turn}");
+  }
+  return iree_ok_status();
+}
+
+// Loads --chat_template, if given, into |out_chat_template|, which the caller
+// frees with iree_run_llm_chat_template_deinitialize.
+static iree_status_t iree_run_llm_load_chat_template(
+    iree_allocator_t host_allocator,
+    iree_run_llm_chat_template_t *out_chat_template) {
+  memset(out_chat_template, 0, sizeof(*out_chat_template));
+  if (FLAG_chat_template[0] == '\0')
+    return iree_ok_status();
+  IREE_RETURN_IF_ERROR(
+      iree_io_file_contents_read(iree_make_cstring_view(FLAG_chat_template),
+                                 host_allocator, &out_chat_template->contents),
+      "reading --chat_template='%s'", FLAG_chat_template);
+  const iree_string_view_t text = iree_make_string_view(
+      (const char *)out_chat_template->contents->const_buffer.data,
+      out_chat_template->contents->const_buffer.data_length);
+  return iree_status_annotate_f(
+      iree_run_llm_parse_chat_template(text, out_chat_template),
+      "in --chat_template='%s'", FLAG_chat_template);
+}
+
+static void iree_run_llm_chat_template_deinitialize(
+    iree_run_llm_chat_template_t *chat_template) {
+  iree_io_file_contents_free(chat_template->contents);
+  memset(chat_template, 0, sizeof(*chat_template));
+}
+
+// Puts |text| into the chat template, with the preamble in front if it is the
+// first prompt, into a string that the caller frees with |host_allocator|.
+static iree_status_t iree_run_llm_apply_chat_template(
+    const iree_run_llm_chat_template_t *chat_template, iree_string_view_t text,
+    bool is_first_prompt, iree_allocator_t host_allocator, char **out_data,
+    iree_host_size_t *out_size) {
+  *out_data = NULL;
+  *out_size = 0;
+  const iree_string_view_t parts[] = {
+      is_first_prompt ? chat_template->preamble : iree_string_view_empty(),
+      chat_template->prefix,
+      text,
+      chat_template->suffix,
+  };
+  iree_host_size_t size = 0;
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(parts); ++i)
+    size += parts[i].size;
+  char *data = NULL;
+  IREE_RETURN_IF_ERROR(
+      iree_allocator_malloc(host_allocator, iree_max(size, 1), (void **)&data));
+  iree_host_size_t offset = 0;
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(parts); ++i) {
+    if (parts[i].size == 0)
+      continue;
+    memcpy(data + offset, parts[i].data, parts[i].size);
+    offset += parts[i].size;
+  }
+  *out_data = data;
+  *out_size = size;
+  return iree_ok_status();
+}
 
 //===----------------------------------------------------------------------===//
 // Setup from flags
@@ -414,8 +559,9 @@ static iree_status_t iree_run_llm_check_prompts(void) {
   return iree_ok_status();
 }
 
-// Tokenizes |prompt|, number |index| from 0; only the first gets the
-// tokenizer's special tokens, with --add_special_tokens. The caller frees
+// Tokenizes |prompt|, number |index| from 0, put into the --chat_template if
+// one is given; only the first gets the tokenizer's special tokens, with
+// --add_special_tokens, and the template's preamble. The caller frees
 // |out_tokens| with |host_allocator|; it may get no tokens.
 static iree_status_t iree_run_llm_encode_prompt(
     const iree_tokenizer_t *tokenizer, const iree_run_llm_prompt_t *prompt,
@@ -433,9 +579,22 @@ static iree_status_t iree_run_llm_encode_prompt(
     text = iree_make_string_view((const char *)contents->const_buffer.data,
                                  contents->const_buffer.data_length);
   }
-  iree_status_t status = iree_llm_tokenizer_encode(
-      tokenizer, text, FLAG_add_special_tokens && index == 0, host_allocator,
-      out_tokens, out_count);
+  iree_status_t status = iree_ok_status();
+  char *templated = NULL;
+  // apply chat template if given
+  if (iree_run_llm_chat_template.contents) {
+    iree_host_size_t templated_size = 0;
+    status = iree_run_llm_apply_chat_template(
+        &iree_run_llm_chat_template, text, /*is_first_prompt=*/index == 0,
+        host_allocator, &templated, &templated_size);
+    text = iree_make_string_view(templated, templated_size);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_llm_tokenizer_encode(tokenizer, text,
+                                       FLAG_add_special_tokens && index == 0,
+                                       host_allocator, out_tokens, out_count);
+  }
+  iree_allocator_free(host_allocator, templated);
   iree_io_file_contents_free(contents);
   return status;
 }
@@ -491,6 +650,8 @@ static void iree_run_llm_print_ids(const char *label, const int64_t *tokens,
 static iree_status_t iree_run_llm_write_text(void *user_data,
                                              iree_string_view_t text) {
   fwrite(text.data, 1, text.size, stdout);
+  // Streams the text as it is generated, also when stdout is a pipe.
+  fflush(stdout);
   return iree_ok_status();
 }
 
@@ -836,7 +997,8 @@ int main(int argc, char **argv) {
       "Each further --prompt continues the sequence, as a further turn of a\n"
       "conversation. --max_new_tokens applies to the prompts after it,\n"
       "--prefill_logits_output to the next prompt. --interactive reads\n"
-      "further prompts from stdin, one per line.\n"
+      "further prompts from stdin, one per line. --chat_template puts every\n"
+      "prompt into a chat template.\n"
       "\n"
       "Usage:\n"
       "  iree-run-llm --device=hexagon --module=model.vmfb \\\n"
@@ -851,6 +1013,10 @@ int main(int argc, char **argv) {
   iree_tokenizer_t *tokenizer = NULL;
   iree_status_t status =
       iree_run_llm_load_tokenizer(host_allocator, &tokenizer);
+  if (iree_status_is_ok(status)) {
+    status = iree_run_llm_load_chat_template(host_allocator,
+                                             &iree_run_llm_chat_template);
+  }
 
   iree_vm_instance_t *instance = NULL;
   if (iree_status_is_ok(status)) {
@@ -873,6 +1039,7 @@ int main(int argc, char **argv) {
   iree_vm_instance_release(instance);
   if (tokenizer)
     iree_tokenizer_free(tokenizer);
+  iree_run_llm_chat_template_deinitialize(&iree_run_llm_chat_template);
   iree_allocator_free(iree_allocator_system(), iree_run_llm_prompts.values);
 
   int exit_code = EXIT_SUCCESS;

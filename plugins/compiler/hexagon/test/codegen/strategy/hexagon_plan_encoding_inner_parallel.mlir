@@ -5,8 +5,6 @@
 // ordering, which the current pipeline cannot consume.
 //
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling=false \
-// RUN:   --iree-hexagon-enable-hmx-matmul=false \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   %s | FileCheck %s
 
@@ -36,7 +34,7 @@ func.func @broadcast_consumer_after_root(%lhs: tensor<128x64xf32>, %rhs: tensor<
 // returns nullopt and both TileToVectorSize and the configured-vector-size
 // path are silently skipped.
 // CHECK-DAG: #[[FILL:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [8, 32]>
-// CHECK-DAG: #[[ROOT:.+]] = #iree_hexagon.lowering_config<cache_parallel = [64, 32, 0], distribution = [0, 0, 0], vector_common_parallel = [8, 32, 0], vector_reduction = [0, 0, 8]>
+// CHECK-DAG: #[[ROOT:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0], vector_common_parallel = [8, 32, 0], vector_reduction = [0, 0, 8], vtcm = [128, 32, 64]>
 // CHECK-DAG: #[[CONSUMER:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1, 0], vector_inner_parallel = [0, 0, 32]>
 // CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>, {enable_loop_peeling}>
 // CHECK: func.func @broadcast_consumer_after_root(

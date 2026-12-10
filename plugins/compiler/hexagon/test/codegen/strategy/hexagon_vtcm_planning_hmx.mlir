@@ -5,12 +5,10 @@
 // case at the default 4 MiB.
 //
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-hmx-matmul \
 // RUN:   --iree-hexagon-hmx-vtcm-tile-budget-bytes=2097152 \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s | FileCheck %s
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s | FileCheck %s --check-prefix=DEFAULT
 

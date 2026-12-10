@@ -101,9 +101,9 @@ It never mutates IR.
 The pipeline contract determines how VTCM availability is handled:
 
 - `Unsupported` pipelines skip VTCM planning.
-- `Optional` pipelines attempt VTCM planning when enabled, but retain their
-  ordinary strategy when VTCM is disabled, the root is not a tensor-semantics
-  Linalg operation, or no VTCM tile the tiling pass can realize fits.
+- `Optional` pipelines attempt VTCM planning, but retain their ordinary
+  strategy when the root is not a tensor-semantics Linalg operation or no VTCM
+  tile the tiling pass can realize fits.
 - `Required` pipelines diagnose the same conditions instead of falling back.
   HMX uses this contract because its lowering requires VTCM.
 

@@ -178,3 +178,24 @@ func.func @general_grid(%src: memref<65x97xf16, 1>) {
   iree_hexagon.hmx.pack ins(%a : memref<65x97xf16, 1>) outs(%ap : memref<3x4x16x32x2xf16, 1>) <dim = 0>
   return
 }
+
+// A parallel region may own an independent execution context. The buffer
+// proof only follows consumers inside synchronous sequential scf.for nests.
+// CHECK-LABEL: func.func @parallel_consumer(
+// CHECK: iree_hexagon.hmx.pack ins
+// CAPACITY-LABEL: func.func @parallel_consumer(
+// CAPACITY: iree_hexagon.hmx.pack ins
+func.func @parallel_consumer(%src: !rows, %rhs: !grid) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %a = memref.alloc() : !rows
+  memref.copy %src, %a : !rows to !rows
+  %ap = memref.alloc() alignment = 2048 : !grid
+  iree_hexagon.hmx.pack ins(%a : !rows) outs(%ap : !grid) <dim = 0>
+  scf.parallel (%i) = (%c0) to (%c1) step (%c1) {
+    %out = memref.alloc() alignment = 2048 : !grid
+    iree_hexagon.hmx.matmul ins(%ap, %rhs : !grid, !grid) outs(%out : !grid)
+    scf.reduce
+  }
+  return
+}

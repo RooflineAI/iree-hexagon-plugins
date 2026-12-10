@@ -175,6 +175,9 @@ LogicalResult verifyUnpackKernelContract(IREE::Hexagon::HmxUnpackOp op) {
 // which also requires the grid to cover the source's proven extents.
 LogicalResult verifyPackRuntimePreconditions(IREE::Hexagon::HmxPackOp op,
                                              DataFlowSolver &solver) {
+  if (!op.getDest())
+    return verifyRuntimeBufferPlacementAndAlignment(
+        op, op.getSource(), "tile", IREE::Hexagon::kHmxAlignment, solver);
   if (failed(verifyRuntimeBufferPlacementAndAlignment(
           op, op.getSource(), "source", /*requiredAlignment=*/2, solver)) ||
       failed(verifyRuntimeBufferPlacementAndAlignment(
@@ -281,6 +284,11 @@ LogicalResult verifyHmxRuntimeBufferPreconditions(FunctionOpInterface funcOp,
             })
             .Case<IREE::Hexagon::HmxUnpackOp>([&](auto op) {
               return verifyUnpackRuntimePreconditions(op, solver);
+            })
+            .Case<IREE::Hexagon::HmxUnpackInPlaceOp>([&](auto op) {
+              return verifyRuntimeBufferPlacementAndAlignment(
+                  op, op.getTile(), "tile", IREE::Hexagon::kHmxAlignment,
+                  solver);
             })
             .Case<IREE::Hexagon::HmxAccSetupReadOp>([&](auto op) {
               return verifyAccSetupReadRuntimePreconditions(op, solver);

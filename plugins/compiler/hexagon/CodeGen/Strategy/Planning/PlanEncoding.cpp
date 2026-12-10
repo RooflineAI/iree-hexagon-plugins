@@ -41,7 +41,8 @@ encodeOpConfig(const DispatchShape &shape, const OpShape &opShape,
                ArrayRef<TileDecision> distribution,
                ArrayRef<TileDecision> cache, ArrayRef<TileDecision> compute,
                ArrayRef<TileDecision> vtcm, bool preserveZeroDistribution,
-               ArrayRef<int64_t> packAtHmx = {}) {
+               ArrayRef<int64_t> packAtHmx = {},
+               ArrayRef<int64_t> stageAndPack = {}) {
   SmallVector<int64_t> distributionSizes = getSizes(distribution);
   SmallVector<int64_t> cacheSizes = getSizes(cache);
   SmallVector<int64_t> common(compute.size(), 0);
@@ -74,6 +75,9 @@ encodeOpConfig(const DispatchShape &shape, const OpShape &opShape,
   appendLevel(items, context, TilingLevel::VectorReductionTiles, reduction);
   appendLevel(items, context, TilingLevel::VectorInnerParallelTiles, inner);
   appendLevel(items, context, TilingLevel::VTCMTiles, getSizes(vtcm));
+  if (!stageAndPack.empty())
+    items.emplace_back(LoweringConfigAttr::kStageAndPack,
+                       DenseI64ArrayAttr::get(context, stageAndPack));
   if (!packAtHmx.empty())
     items.emplace_back(LoweringConfigAttr::kPackAtHmx,
                        DenseI64ArrayAttr::get(context, packAtHmx));
@@ -124,6 +128,8 @@ encodeDispatchPlan(const PlanningContext &context,
           dispatchShape, opShape, root.distributionTile, root.cacheTile,
           root.computeTile, vtcm, pipelineContract.requiresUniqueRootAnchor,
           root.vtcm ? ArrayRef<int64_t>(root.vtcm->packAtHmx)
+                    : ArrayRef<int64_t>{},
+          root.vtcm ? ArrayRef<int64_t>(root.vtcm->stageAndPack)
                     : ArrayRef<int64_t>{});
     } else if (auto it = nonRootPlansByOp.find(opShape.op);
                it != nonRootPlansByOp.end()) {

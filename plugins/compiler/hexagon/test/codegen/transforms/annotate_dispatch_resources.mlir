@@ -29,7 +29,17 @@ hal.executable private @executable {
       %c1 = arith.constant 1 : index
       hal.return %c1, %c1, %c1 : index, index, index
     }
+    hal.executable.export public @in_place ordinal(5) layout(#layout) count(%device: !hal.device) -> (index, index, index) {
+      %c1 = arith.constant 1 : index
+      hal.return %c1, %c1, %c1 : index, index, index
+    }
     builtin.module {
+      func.func @in_place() {
+        %slot = memref.alloc() alignment = 2048 : memref<16x32x2xf16, 1>
+        iree_hexagon.hmx.pack ins(%slot : memref<16x32x2xf16, 1>) <dim = 0, rows = 32, cols = 32>
+        memref.dealloc %slot : memref<16x32x2xf16, 1>
+        return
+      }
       func.func @scalar() {
         return
       }
@@ -87,6 +97,8 @@ hal.executable private @executable {
 // CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 1, vtcm_bytes = 0>}
 // CHECK-LABEL: hal.executable.export public @calls_helper
 // CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = false, hmx = false, threads = 1, vtcm_bytes = 1024>}
+// CHECK-LABEL: hal.executable.export public @in_place
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<hvx = true, hmx = true, threads = 1, vtcm_bytes = 2048>}
 
 // -----
 

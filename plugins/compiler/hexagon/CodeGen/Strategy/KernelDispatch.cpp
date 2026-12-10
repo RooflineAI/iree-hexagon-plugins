@@ -17,6 +17,7 @@ LogicalResult initHexagonLaunchConfig(FunctionOpInterface funcOp) {
   // Double buffering allocates a second buffer for every staged operand.
   // Halving the budget is conservative: loop-invariant operands are not
   // doubled.
+  options.enableHmxInPlace = isHexagonHmxInPlaceEnabled();
   options.doubleBuffering = isHexagonDoubleBufferingEnabled();
   if (options.doubleBuffering)
     options.vtcmTileBudgetBytes /= 2;

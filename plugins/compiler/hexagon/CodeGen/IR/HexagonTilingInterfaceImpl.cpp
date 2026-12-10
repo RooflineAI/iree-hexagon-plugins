@@ -460,6 +460,10 @@ FailureOr<TilingResult>
 TensorHmxPackOp::getTiledImplementation(OpBuilder &builder,
                                         ArrayRef<OpFoldResult> offsets,
                                         ArrayRef<OpFoldResult> sizes) {
+  // The chosen layout change owns an entire staging grid. Consumers tile
+  // slices of its result; cloning it into the inner loop would restage input.
+  if (getStageInPlace())
+    return failure();
   int64_t batchRank = getGridBatchRank(getDest());
   if (offsets.size() != static_cast<size_t>(batchRank + 2) ||
       sizes.size() != offsets.size() ||
@@ -495,9 +499,9 @@ TensorHmxPackOp::getTiledImplementation(OpBuilder &builder,
       SmallVector<OpFoldResult>(batchRank + 2, builder.getIndexAttr(1)));
   Value destSlice = extractGridSlice(builder, loc, getDest(), offsets, sizes);
 
-  auto tiledOp =
-      TensorHmxPackOp::create(builder, loc, destSlice.getType(),
-                              sourceSlice.getResult(), destSlice, getDimAttr());
+  auto tiledOp = TensorHmxPackOp::create(builder, loc, destSlice.getType(),
+                                         sourceSlice.getResult(), destSlice,
+                                         getDimAttr(), UnitAttr{});
   return TilingResult{
       {tiledOp},
       SmallVector<Value>(tiledOp->getResults()),

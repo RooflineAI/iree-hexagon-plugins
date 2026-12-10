@@ -47,7 +47,9 @@ def IREEHexagon_LoweringConfigAttr :
 
     The optional pack_at_hmx list identifies matmul inputs (0 for A, 1 for B)
     to pack inside the HMX output-tile loop. Other inputs are packed once per
-    staged VTCM tile.
+    staged VTCM tile. stage_and_pack lists the outer inputs whose private
+    staging copy shares its padded grid. Conversion consumes this decision
+    before HMX tiling. The two input lists must be disjoint.
 
     Shared Codegen tiling-level attributes store the sizes, allowing generic
     interface consumers to keep using this configuration.
@@ -58,6 +60,8 @@ def IREEHexagon_LoweringConfigAttr :
   ];
   let extraClassDeclaration = [{
     static constexpr llvm::StringLiteral kPackAtHmx = "pack_at_hmx";
+    static constexpr llvm::StringLiteral kStageAndPack = "stage_and_pack";
+    DenseI64ArrayAttr getStageAndPack() const;
     DenseI64ArrayAttr getPackAtHmx() const;
 
     static Attribute getTilingLevelAttr(MLIRContext *ctx,

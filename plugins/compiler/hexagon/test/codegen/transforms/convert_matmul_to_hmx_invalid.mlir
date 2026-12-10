@@ -1,4 +1,4 @@
-// RUN: iree-opt \
+// RUN: iree-opt --mlir-print-assume-verified \
 // RUN:   --pass-pipeline='builtin.module(func.func(iree-hexagon-convert-matmul-to-hmx))' \
 // RUN:   --split-input-file --verify-diagnostics %s
 
@@ -100,4 +100,18 @@ func.func @do_not_convert_f64_output(
       ins(%lhs_vtcm, %rhs_vtcm : tensor<32x64xf16>, tensor<64x32xf16>)
       outs(%init : tensor<32x32xf64>) -> tensor<32x32xf64>
   return %result : tensor<32x32xf64>
+}
+
+// -----
+
+func.func @live_staging(%a: tensor<32x32xf16>, %b: tensor<32x32xf16>)
+    -> (tensor<32x32xf16>, tensor<32x32xf16>) {
+  %lhs = iree_hexagon.stage_to_vtcm %a : tensor<32x32xf16>
+  %rhs = iree_hexagon.stage_to_vtcm %b : tensor<32x32xf16>
+  %init = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
+  // expected-error @+1 {{stage_and_pack requires a private stage_to_vtcm for input 0}}
+  %out = linalg.matmul {lowering_config = #iree_hexagon.lowering_config<stage_and_pack = [0]>}
+    ins(%lhs, %rhs : tensor<32x32xf16>, tensor<32x32xf16>)
+    outs(%init : tensor<32x32xf16>) -> tensor<32x32xf16>
+  return %out, %lhs : tensor<32x32xf16>, tensor<32x32xf16>
 }

@@ -1,4 +1,4 @@
-// RUN: iree-opt \
+// RUN: iree-opt --mlir-print-assume-verified \
 // RUN:   --pass-pipeline='builtin.module(func.func(iree-hexagon-convert-matmul-to-hmx))' \
 // RUN:   --split-input-file %s | FileCheck %s
 
@@ -471,4 +471,25 @@ func.func @convert_batched_dynamic_k_through_load() -> tensor<8x2x128xf32> {
       ins(%lhs_vtcm, %rhs_vtcm : tensor<8x2x?xf16>, tensor<8x?x128xf16>)
       outs(%filled : tensor<8x2x128xf32>) -> tensor<8x2x128xf32>
   return %result : tensor<8x2x128xf32>
+}
+
+// -----
+
+// The LHS is a private stage. The RHS stage also escapes the matmul and
+// remains a normal pack. The storage decision has been fully consumed.
+// CHECK-LABEL: func.func @private_stage(
+// CHECK-NOT: stage_to_vtcm %arg0
+// CHECK: %[[RHS:.+]] = iree_hexagon.stage_to_vtcm %arg1
+// CHECK: %[[A:.+]] = iree_hexagon.hmx.tensor_pack ins(%arg0 : tensor<31x32xf16>) outs({{.*}}) <dim = 0, stage_in_place>
+// CHECK: %[[B:.+]] = iree_hexagon.hmx.tensor_pack ins(%[[RHS]]
+// CHECK: iree_hexagon.hmx.tensor_matmul ins(%[[A]], %[[B]]
+func.func @private_stage(%a: tensor<31x32xf16>, %b: tensor<32x64xf16>)
+    -> (tensor<31x64xf16>, tensor<32x64xf16>) {
+  %lhs = iree_hexagon.stage_to_vtcm %a : tensor<31x32xf16>
+  %rhs = iree_hexagon.stage_to_vtcm %b : tensor<32x64xf16>
+  %init = iree_hexagon.vtcm_empty() : tensor<31x64xf16>
+  %out = linalg.matmul {lowering_config = #iree_hexagon.lowering_config<stage_and_pack = [0]>}
+    ins(%lhs, %rhs : tensor<31x32xf16>, tensor<32x64xf16>)
+    outs(%init : tensor<31x64xf16>) -> tensor<31x64xf16>
+  return %out, %rhs : tensor<31x64xf16>, tensor<32x64xf16>
 }

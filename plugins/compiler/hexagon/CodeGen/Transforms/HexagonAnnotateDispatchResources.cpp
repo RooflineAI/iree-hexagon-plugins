@@ -128,9 +128,9 @@ bool allocatesHeapMemory(Operation *op) {
 
 bool isHmxOp(Operation *op) {
   return isa<IREE::Hexagon::HmxMatmulOp, IREE::Hexagon::HmxPackOp,
-             IREE::Hexagon::HmxUnpackOp, IREE::Hexagon::HmxAccZeroOp,
-             IREE::Hexagon::HmxAccSetupReadOp, IREE::Hexagon::HmxMmaOp,
-             IREE::Hexagon::HmxAccReadOp>(op);
+             IREE::Hexagon::HmxUnpackOp, IREE::Hexagon::HmxUnpackInPlaceOp,
+             IREE::Hexagon::HmxAccZeroOp, IREE::Hexagon::HmxAccSetupReadOp,
+             IREE::Hexagon::HmxMmaOp, IREE::Hexagon::HmxAccReadOp>(op);
 }
 
 bool hasVectorValue(Operation *op) {

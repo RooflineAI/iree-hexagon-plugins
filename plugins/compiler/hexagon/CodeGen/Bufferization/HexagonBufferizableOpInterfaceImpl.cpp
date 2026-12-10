@@ -34,6 +34,30 @@ static void alignTileAllocation(RewriterBase &rewriter, Value value) {
   }
 }
 
+// A staged pack uses the destination chosen by one-shot bufferization. Its
+// compact view covers only logical elements; the kernel writes the full grid.
+static LogicalResult stageAndPack(RewriterBase &rewriter, TensorHmxPackOp pack,
+                                  Value source, Value dest) {
+  auto grid = dest.getDefiningOp<memref::AllocOp>();
+  if (!grid || !grid.getType().getLayout().isIdentity())
+    return pack.emitOpError("stage_in_place requires a full, privately "
+                            "allocated contiguous VTCM destination");
+  if (failed(verifyHmxBufferInVTCM(pack, dest, "destination")))
+    return failure();
+  auto shape = pack.getSource().getType().getShape();
+  auto logicalType = MemRefType::get(shape, grid.getType().getElementType(),
+                                     MemRefLayoutAttrInterface{},
+                                     grid.getType().getMemorySpace());
+  Location loc = pack.getLoc();
+  Value compact = createHmxCompactView(rewriter, loc, dest, logicalType);
+  memref::CopyOp::create(rewriter, loc, source, compact);
+  auto matrix = shape.take_back(2);
+  HmxPackOp::create(rewriter, loc, dest, Value{}, pack.getDimAttr(),
+                    rewriter.getI64IntegerAttr(matrix[pack.getDim()]),
+                    rewriter.getI64IntegerAttr(matrix[1 - pack.getDim()]));
+  return success();
+}
+
 // Generic bufferization for tensor-level HMX ops. These ops are pure tensor
 // destination-passing-style operations; bufferization materializes the matching
 // side-effecting buffer op and replaces the tensor result with the init buffer.
@@ -95,6 +119,20 @@ struct HmxDpsOpInterface
     // The buffer op has the same inherent properties (layout, mode) as the
     // tensor op. They are not in `getAttrs()`, so copy them explicitly: a
     // dropped mode would silently default to accumulate.
+    if constexpr (std::is_same_v<TensorOpTy, TensorHmxPackOp>) {
+      auto pack = cast<TensorHmxPackOp>(op);
+      if (pack.getStageInPlace()) {
+        if (failed(stageAndPack(rewriter, pack, bufferOperands.front(),
+                                initBuffer)))
+          return failure();
+      } else {
+        HmxPackOp::create(rewriter, op->getLoc(), bufferOperands.front(),
+                          initBuffer, pack.getDimAttr(), IntegerAttr{},
+                          IntegerAttr{});
+      }
+      replaceOpWithBufferizedValues(rewriter, op, initBuffer);
+      return success();
+    }
     OperationState newState(op->getLoc(), BufferOpTy::getOperationName());
     if constexpr (std::is_same_v<TensorOpTy, TensorHmxUnpackOp>) {
       auto unpack = cast<TensorHmxUnpackOp>(op);

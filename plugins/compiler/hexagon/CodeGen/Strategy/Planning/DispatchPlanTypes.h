@@ -111,6 +111,7 @@ struct TargetInfo {
 struct PlanningOptions {
   /// VTCM bytes the root VTCM tile search may use.
   int64_t vtcmTileBudgetBytes;
+  bool enableHmxInPlace = true;
   /// Whether VTCM tile loops are double-buffered. `vtcmTileBudgetBytes` is
   /// then already halved.
   bool doubleBuffering = false;
@@ -136,6 +137,7 @@ struct PlanningContext {
 /// root's lowering config and applied before the other stages by the VTCM
 /// tiling pass.
 struct VTCMPlan {
+  llvm::SmallVector<int64_t, 2> stageAndPack;
   llvm::SmallVector<int64_t, 2> packAtHmx;
   llvm::SmallVector<TileDecision> tileSizes;
 };

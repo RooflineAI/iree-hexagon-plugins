@@ -9,6 +9,7 @@
 #include "hexagon/dsp/ukernel/hmx/api.h"
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 static _Float16 input_value(uint32_t row, uint32_t col) {
@@ -205,14 +206,14 @@ static int run_in_place_cases(hmx_test_resource_t *resource) {
       memset(expected, 0x5a, guarded_bytes);
       memcpy(slot, logical, logical_bytes);
       hmx_test_pack_reference(reference, logical, cols, rows, cols, 1, 1);
-      iree_hexagon_hmx_pack_tile_in_place_f16(slot, rows, cols);
+      iree_hexagon_hmx_pack_grid_in_place_f16(slot, rows, cols, 0);
       if (hmx_test_compare_bytes("in-place pack", actual, expected,
                                  guarded_bytes)) {
         hmx_test_report_message("shape %ux%u\n", rows, cols);
         return 1;
       }
       memcpy(reference, logical, logical_bytes);
-      iree_hexagon_hmx_unpack_tile_in_place_f16(slot, rows, cols);
+      iree_hexagon_hmx_unpack_grid_in_place_f16(slot, rows, cols);
       if (hmx_test_compare_bytes("in-place unpack", actual, expected,
                                  guarded_bytes)) {
         hmx_test_report_message("shape %ux%u\n", rows, cols);
@@ -223,7 +224,8 @@ static int run_in_place_cases(hmx_test_resource_t *resource) {
       memcpy(slot, logical, logical_bytes);
       hmx_test_pack_transposed_reference(reference, logical, rows, rows, cols,
                                          1, 1);
-      iree_hexagon_hmx_pack_tile_transposed_in_place_f16(slot, rows, cols);
+      iree_hexagon_hmx_pack_grid_in_place_f16(
+          slot, rows, cols, IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED);
       if (hmx_test_compare_bytes("in-place transposed pack", actual, expected,
                                  guarded_bytes)) {
         hmx_test_report_message("shape %ux%u\n", rows, cols);
@@ -246,19 +248,73 @@ static int run_in_place_cases(hmx_test_resource_t *resource) {
   return 0;
 }
 
+// Use a separate scalar oracle for every packed value, including padding.
+// Check the logical prefix after unpack and keep canaries outside the slot.
+static int run_grid_case(hmx_test_resource_t *resource, uint32_t rows,
+                         uint32_t cols, uint32_t flags) {
+  hmx_test_arena_reset(resource);
+  uint32_t rt = (rows + 31) / 32, ct = (cols + 31) / 32;
+  size_t bytes = rt * ct * HMX_TEST_TILE_BYTES;
+  size_t guard = HMX_TEST_TILE_BYTES;
+  uint8_t *raw = hmx_test_alloc(resource, bytes + 2 * guard, guard);
+  _Float16 *source = malloc(rows * cols * sizeof(*source));
+  uint8_t *expected = malloc(bytes + 2 * guard);
+  int failures = 1;
+  if (!raw || !source || !expected)
+    goto done;
+  memset(raw, 0x5a, bytes + 2 * guard);
+  memset(expected, 0x5a, bytes + 2 * guard);
+  _Float16 *slot = (_Float16 *)(raw + guard);
+  uint32_t seed = 0x54324839u;
+  for (uint32_t i = 0; i < rows * cols; ++i) {
+    seed = 1664525u * seed + 1013904223u;
+    uint16_t bits = seed >> 16;
+    memcpy(source + i, &bits, sizeof(bits));
+  }
+  memcpy(slot, source, rows * cols * sizeof(*source));
+  hmx_test_pack_reference_flags((_Float16 *)(expected + guard), source,
+                                flags ? rows : cols, rows, cols, rt, ct, flags);
+  iree_hexagon_hmx_pack_grid_in_place_f16(slot, rows, cols, flags);
+  failures = hmx_test_compare_bytes("in-place grid pack", raw, expected,
+                                    bytes + 2 * guard);
+  iree_hexagon_hmx_unpack_grid_in_place_f16(slot, rows, cols);
+  for (uint32_t r = 0; r < rows; ++r)
+    for (uint32_t c = 0; c < cols; ++c)
+      memcpy(expected + guard + (r * cols + c) * sizeof(*source),
+             source + (flags ? c * rows + r : r * cols + c), sizeof(*source));
+  failures += hmx_test_compare_bytes("in-place grid unpack", raw, expected,
+                                     guard + rows * cols * sizeof(*source));
+  failures +=
+      hmx_test_compare_bytes("in-place grid end guard", raw + guard + bytes,
+                             expected + guard + bytes, guard);
+done:
+  free(expected);
+  free(source);
+  return failures;
+}
+
 int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
   hmx_test_report_begin("hmx_pack_sim_test");
 
   hmx_test_resource_t resource;
-  int rc = hmx_test_resource_acquire(&resource, HMX_TEST_VTCM_BYTES);
+  int rc = hmx_test_resource_acquire(&resource, HMX_TEST_VTCM_BYTES +
+                                                    2 * HMX_TEST_TILE_BYTES);
   if (rc != 0) {
     hmx_test_report_message("resource acquisition failed: rc=%d\n", rc);
     return hmx_test_report_end(1);
   }
 
   int failures = run_in_place_cases(&resource);
+  const uint32_t grid_shapes[][2] = {{32, 64},   {64, 32}, {64, 64}, {65, 97},
+                                     {31, 65},   {33, 31}, {3, 127}, {257, 31},
+                                     {256, 256}, {1, 2047}};
+  for (uint32_t i = 0; i < sizeof(grid_shapes) / sizeof(grid_shapes[0]); ++i)
+    for (uint32_t flags = 0; flags <= IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED;
+         ++flags)
+      failures +=
+          run_grid_case(&resource, grid_shapes[i][0], grid_shapes[i][1], flags);
   failures += run_transposed_overlap_cases(&resource);
   failures +=
       run_pack_case(&resource, "pack_full_32x32", 32u, 32u, 32u, 1u, 1u);

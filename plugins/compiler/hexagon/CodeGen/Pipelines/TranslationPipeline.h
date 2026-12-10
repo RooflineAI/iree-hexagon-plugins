@@ -19,6 +19,7 @@ void buildHexagonTranslationPassPipeline(
     const HexagonPipelineOptions &pipelineOptions = HexagonPipelineOptions{});
 
 int64_t getHexagonVTCMTileBudgetBytes();
+bool isHexagonHmxInPlaceEnabled();
 int64_t getHexagonHmxVTCMTileBudgetBytes();
 int64_t getHexagonVTCMCapacityBytes();
 bool isHexagonDoubleBufferingEnabled();

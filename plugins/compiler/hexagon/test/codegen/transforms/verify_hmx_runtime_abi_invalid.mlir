@@ -173,6 +173,6 @@ func.func @transposed_dynamic_rows(%rows: index) {
   %dest = memref.transpose %tile (d0, d1, d2) -> (d1, d0, d2)
       : memref<?x1x32xf16, strided<[512, 32, 1]>, 1> to memref<1x?x32xf16, strided<[32, 512, 1]>, 1>
   iree_hexagon.hmx.unpack ins(%grid : memref<1x1x1x16x32x2xf16, 1>)
-      outs(%dest : memref<1x?x32xf16, strided<[32, 512, 1]>, 1>) <mode = narrow>
+      outs(%dest : memref<1x?x32xf16, strided<[32, 512, 1]>, 1>) <mode = overwrite>
   return
 }

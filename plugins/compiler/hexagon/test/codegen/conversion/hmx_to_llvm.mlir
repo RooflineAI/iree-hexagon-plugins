@@ -148,7 +148,8 @@ func.func private @lower_transposed_pack(
 // tile is f16, so the lowering selects the non-widening runtime unpack
 // (de-interleave only) instead of the f16->f32 (widen + add) variant.
 // CHECK-LABEL: llvm.func internal @lower_unpack_f16_dest(
-// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f16(%{{.+}}) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
+// CHECK-DAG:     %[[C0:.+]] = llvm.mlir.constant(0 : i32) : i32
+// CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f16(%{{.+}}, %[[C0]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
 func.func private @lower_unpack_f16_dest(
     %acc: memref<1x1x16x32x2xf16, 1>,
     %dst: memref<32x32xf16, strided<[512, 1], offset: ?>, 1>) {
@@ -233,18 +234,18 @@ func.func private @lower_batched_overwrite_unpack(
 
 // -----
 
-// Narrow is overwrite (1) into an f16 destination.
-// CHECK-LABEL: llvm.func internal @lower_narrow_unpack(
+// Overwrite (1) stores the read-out directly into an f16 destination.
+// CHECK-LABEL: llvm.func internal @lower_overwrite_f16_unpack(
 // CHECK-DAG:     %[[C1:.+]] = llvm.mlir.constant(1 : i32) : i32
 // CHECK:         llvm.call @iree_hexagon_hmx_unpack_f16_to_f16(%{{.+}}, %{{.+}}, %[[C1]], %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %{{.+}}, %[[C1]], %[[C1]], %[[C1]]) : (!llvm.ptr, !llvm.ptr, i32, i32, i32, i32, i32, i32, i32, i32, i32) -> ()
-func.func private @lower_narrow_unpack(
+func.func private @lower_overwrite_f16_unpack(
     %acc: memref<16x32x2xf16, 1>,
     %dst: memref<32x32xf16, strided<[40, 1], offset: ?>, 1>) {
   %acc_aligned = memref.assume_alignment %acc, 2048 : memref<16x32x2xf16, 1>
   %dst_aligned = memref.assume_alignment %dst, 2 : memref<32x32xf16, strided<[40, 1], offset: ?>, 1>
   iree_hexagon.hmx.unpack ins(%acc_aligned : memref<16x32x2xf16, 1>)
       outs(%dst_aligned : memref<32x32xf16, strided<[40, 1], offset: ?>, 1>)
-      <mode = narrow>
+      <mode = overwrite>
   return
 }
 

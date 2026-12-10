@@ -1,16 +1,16 @@
 diff --git a/MODULE.bazel b/MODULE.bazel
-index fd84fe3973..210ed4fbec 100644
+index 9129c49ce1..4b424976ec 100644
 --- a/MODULE.bazel
 +++ b/MODULE.bazel
-@@ -92,6 +92,7 @@ use_repo(
-     "iree_amdgpu_device_toolchain",
+@@ -94,6 +94,7 @@ use_repo(
+     "iree_android_ndk",
      "iree_cuda",
      "iree_external_hal_drivers",
 +    "llvm-project",
      "llvm-raw",
      "nccl",
      "rccl",
-@@ -99,6 +100,7 @@ use_repo(
+@@ -101,6 +102,7 @@ use_repo(
      "spirv_headers",
      "spirv_tools",
      "stablehlo",
@@ -18,11 +18,10 @@ index fd84fe3973..210ed4fbec 100644
      "torch-mlir-raw",
      "tracy_client",
      "vulkan_headers",
-@@ -111,29 +113,3 @@ use_repo(
- # module here, so inject IREE's @llvm-raw (created by iree_extension) into the
+@@ -122,32 +124,6 @@ iree_ext.external_hal_driver(
  # overlay extension to satisfy its use_repo("llvm-raw").
  inject_repo(llvm_repos_ext, "llvm-raw")
--
+ 
 -# Configure LLVM using the llvm-raw repo (creates llvm-project)
 -llvm_configure = use_repo_rule("@llvm-raw//utils/bazel:configure.bzl", "llvm_configure")
 -
@@ -48,3 +47,7 @@ index fd84fe3973..210ed4fbec 100644
 -    name = "torch-mlir",
 -    src_workspace = "@torch-mlir-raw//:CMakeLists.txt",
 -)
+-
+ # Android aarch64 cross-compilation toolchain using the Android NDK. Only
+ # selected when building for the android_arm64 platform (--config=android_arm64).
+ register_toolchains("//build_tools/bazel/android:aarch64_android_toolchain")

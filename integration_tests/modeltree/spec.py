@@ -22,12 +22,7 @@ import dacite
 import yaml
 
 from integration_tests.modeltree.outcomes import ExpectedOutcome, Status
-from integration_tests.stages.compiling import (
-    COMPILE_CASE_NAMES,
-    DEFAULT_COMPILE_CASE_NAMES,
-    DEFAULT_WEIGHTS_MODES,
-    WEIGHTS_MODES,
-)
+from integration_tests.stages.compiling import DEFAULT_WEIGHTS_MODES, WEIGHTS_MODES
 from integration_tests.stages.profile_checks import (
     PROFILE_CHECKS,
     validate_check_args,
@@ -144,21 +139,16 @@ class GenerationTurnSpec:
 @dataclasses.dataclass(frozen=True, eq=False)
 class ProfileCheckSpec:
     """One `profile_checks` entry: a check from `stages/profile_checks.py`,
-    the profile run cases and compile cases it applies to, and its arguments.
+    the profile run cases it applies to, and its arguments.
     """
 
     check: str
-    # "*" means every profile run case, or every compile case, of the model.
+    # "*" means every profile run case of the model.
     run_case: str = "*"
-    compile_case: str = "*"
     args: dict[str, typing.Any] = dataclasses.field(default_factory=dict)
 
-    def applies_to(self, compile_case: str, run_case: str) -> bool:
-        return (
-            RUN_CASES_BY_NAME[run_case].profile
-            and self.compile_case in ("*", compile_case)
-            and self.run_case in ("*", run_case)
-        )
+    def applies_to(self, run_case: str) -> bool:
+        return RUN_CASES_BY_NAME[run_case].profile and self.run_case in ("*", run_case)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -172,12 +162,9 @@ class ModelSpec:
     inputs: tuple[InputSpec, ...]
     dtype: str = "float32"
     tolerances: Tolerances = dataclasses.field(default_factory=Tolerances)
-    expected_outcomes: tuple[ExpectedOutcome, ...] = ()
-    # Which compile cases to run. Most models exercise both custom Hexagon
-    # configurations; other configurations are requested explicitly.
-    compile_cases: tuple[str, ...] = DEFAULT_COMPILE_CASE_NAMES
-    # Which runtime configurations to run each compile case with. Each one is
-    # a separate test of the same compiled module.
+    expected_outcome: ExpectedOutcome | None = None
+    # Which runtime configurations to run the compiled module with. Each one
+    # is a separate test of the same compiled module.
     run_cases: tuple[str, ...] = DEFAULT_RUN_CASE_NAMES
     # Where the weights go, from WEIGHTS_MODES: `embedded` in the vmfb, or
     # `external` in a parameter archive kept on the device across runs, which
@@ -207,13 +194,6 @@ class ModelSpec:
             raise SpecError(f"{self.name}: unknown dtype {self.dtype!r}")
         if not self.inputs:
             raise SpecError(f"{self.name}: at least one input is required")
-        unknown = [c for c in self.compile_cases if c not in COMPILE_CASE_NAMES]
-        if unknown:
-            raise SpecError(
-                f"{self.name}: unknown compile cases {unknown}; known: {COMPILE_CASE_NAMES}"
-            )
-        if not self.compile_cases:
-            raise SpecError(f"{self.name}: at least one compile case is required")
         unknown = [c for c in self.run_cases if c not in RUN_CASE_NAMES]
         if unknown:
             raise SpecError(
@@ -259,34 +239,13 @@ class ModelSpec:
                 f"{where}: run case {check.run_case!r} is not one of the model's "
                 f"profile run cases {profile_run_cases}"
             )
-        if check.compile_case != "*" and check.compile_case not in self.compile_cases:
-            raise SpecError(
-                f"{where}: compile case {check.compile_case!r} is not one of the "
-                f"model's compile cases {list(self.compile_cases)}"
-            )
 
-    def profile_checks_for(
-        self, compile_case: str, run_case: str
-    ) -> list[ProfileCheckSpec]:
-        return [c for c in self.profile_checks if c.applies_to(compile_case, run_case)]
+    def profile_checks_for(self, run_case: str) -> list[ProfileCheckSpec]:
+        return [c for c in self.profile_checks if c.applies_to(run_case)]
 
     @property
     def model_source(self) -> Path:
         return self.directory / "model.py"
-
-    def expected_outcome_for(self, case_name: str) -> ExpectedOutcome | None:
-        """The recorded outcome for `case_name`, if the model declares one.
-
-        An entry naming the case explicitly wins over a `case: "*"` entry, so a
-        model that fails everywhere except in one configuration can say so.
-        """
-        wildcard = None
-        for outcome in self.expected_outcomes:
-            if outcome.case == case_name:
-                return outcome
-            if outcome.case == "*":
-                wildcard = outcome
-        return wildcard
 
 
 _DACITE_CONFIG = dacite.Config(

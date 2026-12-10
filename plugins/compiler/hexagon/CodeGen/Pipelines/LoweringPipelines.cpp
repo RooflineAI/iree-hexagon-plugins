@@ -110,7 +110,7 @@ static llvm::cl::opt<unsigned> clHexagonVTCMTileNumThreads(
     llvm::cl::init(4)); // the default value Hexagon MLIR chooses
 
 static bool isVTCMTileThreadingEnabled() {
-  return clHexagonVTCMTileNumThreads != 1 && isHexagonVTCMTilingEnabled();
+  return clHexagonVTCMTileNumThreads != 1;
 }
 
 /// The preferred number of threads for FormVirtualThreads. The pass takes it
@@ -246,8 +246,7 @@ void addHexagonMultiTilingExpertPassPipeline(
   // This dispatch-wide tiling runs before the LLVMCPU-derived tiling
   // passes so VTCM staging is the outer tensor tiling level.
   // It currently does not combine with workgroup level tiling properly.
-  if (isHexagonVTCMTilingEnabled())
-    funcPassManager.addPass(createHexagonVTCMTilingPass());
+  funcPassManager.addPass(createHexagonVTCMTilingPass());
 
   // Parallelize inside the VTCM tile: the forall of the dispatch tile becomes
   // a sequential loop, so the only foralls left are the thread loops formed
@@ -337,8 +336,7 @@ void addHexagonMultiTilingExpertPassPipeline(
   // Lower the iree_hexagon staging ops that HexagonVTCMTilingPass
   // emitted as fusion barriers into real bufferization.alloc_tensor ops.
   // This must happen after all tiling passes have run.
-  if (isHexagonVTCMTilingEnabled())
-    funcPassManager.addPass(createHexagonLowerVTCMStagingPass());
+  funcPassManager.addPass(createHexagonLowerVTCMStagingPass());
 
   addHexagonBufferizePasses(funcPassManager,
                             /*enableDoubleBuffering=*/
@@ -348,32 +346,30 @@ void addHexagonMultiTilingExpertPassPipeline(
   funcPassManager.addPass(createPropagateDispatchSizeBoundsPass());
   funcPassManager.addPass(createRemoveSingleIterationLoopPass());
 
-  if (isHexagonVTCMTilingEnabled()) {
-    // We remove the HAL descriptor in order to call hexagon-mlir passes
-    funcPassManager.addPass(createEraseHALDescriptorTypeFromMemRefPass());
-    funcPassManager.addPass(::mlir::hexagon::createConvertToHexagonmemPass());
-    if (clHexagonEnableProfilerMarkers)
-      funcPassManager.addPass(createInsertProfilerMarkersPass());
-    funcPassManager.addPass(::mlir::hexagon::createHexmemCpyToDMAPass());
-    // HexmemCpyToDMA materializes short-lived DMA tag buffers as
-    // `memref.alloc : memref<1xi32>` + `memref.dealloc`. These tags only carry
-    // the dma token between `dma_start` and `dma_wait`, so keeping them on heap
-    // introduces unnecessary malloc/free imports in the LLVM stage. Promote
-    // just those DMA tag allocations to stack and drop their deallocs.
-    funcPassManager.addPass(createPromoteDMATagAllocToStackPass());
-    // Hoisting moves allocations to the function entry, also out of the
-    // thread foralls. Give each thread its own slice first, so the hoisted
-    // allocation is not shared between the threads.
-    if (isVTCMTileThreadingEnabled())
-      funcPassManager.addPass(createHexagonPrivatizeThreadAllocationsPass());
-    // Hoist the newly introduced allocas out of loops
-    funcPassManager.addPass(createHoistStaticallyBoundAllocationsPass());
-    funcPassManager.addPass(createCSEPass());
-    funcPassManager.addPass(createCanonicalizerPass());
-    // The thread foralls become async threads -- after the hoisting.
-    if (isVTCMTileThreadingEnabled())
-      funcPassManager.addPass(createHexagonFormAsyncThreadsPass());
-  }
+  // We remove the HAL descriptor in order to call hexagon-mlir passes
+  funcPassManager.addPass(createEraseHALDescriptorTypeFromMemRefPass());
+  funcPassManager.addPass(::mlir::hexagon::createConvertToHexagonmemPass());
+  if (clHexagonEnableProfilerMarkers)
+    funcPassManager.addPass(createInsertProfilerMarkersPass());
+  funcPassManager.addPass(::mlir::hexagon::createHexmemCpyToDMAPass());
+  // HexmemCpyToDMA materializes short-lived DMA tag buffers as
+  // `memref.alloc : memref<1xi32>` + `memref.dealloc`. These tags only carry
+  // the dma token between `dma_start` and `dma_wait`, so keeping them on heap
+  // introduces unnecessary malloc/free imports in the LLVM stage. Promote
+  // just those DMA tag allocations to stack and drop their deallocs.
+  funcPassManager.addPass(createPromoteDMATagAllocToStackPass());
+  // Hoisting moves allocations to the function entry, also out of the
+  // thread foralls. Give each thread its own slice first, so the hoisted
+  // allocation is not shared between the threads.
+  if (isVTCMTileThreadingEnabled())
+    funcPassManager.addPass(createHexagonPrivatizeThreadAllocationsPass());
+  // Hoist the newly introduced allocas out of loops
+  funcPassManager.addPass(createHoistStaticallyBoundAllocationsPass());
+  funcPassManager.addPass(createCSEPass());
+  funcPassManager.addPass(createCanonicalizerPass());
+  // The thread foralls become async threads -- after the hoisting.
+  if (isVTCMTileThreadingEnabled())
+    funcPassManager.addPass(createHexagonFormAsyncThreadsPass());
 
   {
     HexagonVectorLoweringPassOptions options;

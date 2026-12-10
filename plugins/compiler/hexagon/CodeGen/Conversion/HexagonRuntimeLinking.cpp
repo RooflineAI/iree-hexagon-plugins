@@ -7,7 +7,6 @@
 #include "hexagon/CodeGen/Conversion/HexagonRuntimeLinking.h"
 
 #include "hexagon/Conversion/DMAToLLVM/DMAExternalFnNames.h"
-#include "hexagon/Conversion/HexKLToLLVM/HexKLExternalFnNames.h"
 #include "hexagon/Conversion/HexagonMemToLLVM/HexagonMemExternalFnNames.h"
 #include "iree/compiler/Dialect/HAL/IR/HALOps.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -55,27 +54,6 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert(kHmxAccClearFn);
     set.insert(kHmxMmaFn);
     set.insert(kHmxAccReadFn);
-    return set;
-  }();
-  return names;
-}
-
-const llvm::StringSet<> &getHexKLSymbolNames() {
-  static const llvm::StringSet<> names = [] {
-    llvm::StringSet<> set;
-    set.insert(mlir::hexkl::getMatmulMicroFnName());
-    set.insert(kHexKLMatmulScratchBytesFnName);
-    set.insert(kHexKLMatmulWithScratchFnName);
-    set.insert(mlir::hexkl::getHmxConfigSizeFnName());
-    set.insert(mlir::hexkl::getHmxSetupAccReadF16FnName());
-    set.insert(mlir::hexkl::getHmxAccClearF16FnName());
-    set.insert(mlir::hexkl::getHmxAccReadF16FnName());
-    set.insert(mlir::hexkl::getHmxCopySubmatrixToF16FnName());
-    set.insert(mlir::hexkl::getHmxRmToAhF16FnName());
-    set.insert(mlir::hexkl::getHmxRmToWhF16FnName());
-    set.insert(mlir::hexkl::getHmxMmF16FnName());
-    set.insert(mlir::hexkl::getHmxAhToRmF16FnName());
-    set.insert(mlir::hexkl::getHmxCopyF16ToF32SubmatrixFnName());
     return set;
   }();
   return names;

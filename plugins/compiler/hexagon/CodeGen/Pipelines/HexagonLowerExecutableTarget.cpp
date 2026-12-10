@@ -14,7 +14,6 @@
 #include "hexagon/CodeGen/Passes.h"
 #include "hexagon/CodeGen/Pipelines/LoweringPipelines.h"
 
-#include "hexagon/Dialect/HexKL/IR/HexKLDialect.h"
 #include "hexagon/Dialect/HexagonMem/IR/HexagonMemDialect.h"
 #include "iree/compiler/Codegen/Dialect/Codegen/IR/IREECodegenAttrs.h"
 #include "iree/compiler/Codegen/Utils/CPUUtils.h"
@@ -54,7 +53,6 @@ public:
                     IREE::LinalgExt::IREELinalgExtDialect,
                     bufferization::BufferizationDialect,
                     mlir::hexagonmem::HexagonMemDialect,
-                    mlir::hexkl::HexKLDialect,
                     linalg::LinalgDialect,
                     LLVM::LLVMDialect,
                     pdl::PDLDialect,

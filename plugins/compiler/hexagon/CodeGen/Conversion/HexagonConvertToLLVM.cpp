@@ -15,11 +15,8 @@
 
 #include "hexagon/Common/Common.h"
 #include "hexagon/Conversion/DMAToLLVM/DMAToLLVM.h"
-#include "hexagon/Conversion/HexKLToLLVM/HexKLExternalFnNames.h"
-#include "hexagon/Conversion/HexKLToLLVM/HexKLToLLVM.h"
 #include "hexagon/Conversion/HexagonMemToLLVM/HexagonMemExternalFnNames.h"
 #include "hexagon/Conversion/HexagonMemToLLVM/HexagonMemToLLVM.h"
-#include "hexagon/Dialect/HexKL/IR/HexKLDialect.h"
 #include "hexagon/Dialect/HexagonMem/IR/HexagonMemDialect.h"
 #include "iree/compiler/Codegen/Common/PassUtils.h"
 #include "iree/compiler/Codegen/Common/Transforms.h"
@@ -68,7 +65,6 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Location.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "mlir/Pass/Pass.h"
@@ -94,7 +90,7 @@ public:
                     memref::MemRefDialect, linalg::LinalgDialect,
                     tosa::TosaDialect, scf::SCFDialect, vector::VectorDialect,
                     LLVM::LLVMDialect, IREE::Hexagon::IREEHexagonDialect,
-                    hexagonmem::HexagonMemDialect, hexkl::HexKLDialect>();
+                    hexagonmem::HexagonMemDialect>();
   }
   void runOnOperation() override;
 };
@@ -314,9 +310,6 @@ populateHexagonRuntimeToLLVMConversionPatterns(HexagonDispatchABI &abi,
 // VTCM partition allocations.
 //===----------------------------------------------------------------------===//
 
-// HexKL's matmul places its VTCM tiles at HEXKL_HMX_ACTIVATION_ALIGNMENT.
-constexpr uint64_t kHexKLScratchAlignment = 2048;
-
 /// Whether |funcOp| has the signature of a dispatch entry point as produced by
 /// the HAL ABI lowering: i32 (environment*, dispatch_state*, workgroup_state*).
 /// Only entry points receive the dispatch state
@@ -376,46 +369,6 @@ struct DropAssertLowering
     return success();
   }
 };
-
-/// Returns the constant |value| holds, looking through memref descriptor
-/// insertvalue/extractvalue chains, which are not folded yet after conversion.
-static std::optional<int64_t> getConstantIntValue(Value value) {
-  while (auto extractOp = value.getDefiningOp<LLVM::ExtractValueOp>()) {
-    LLVM::ExtractValueOp::FoldAdaptor adaptor({Attribute()}, extractOp);
-    auto folded = dyn_cast_if_present<Value>(extractOp.fold(adaptor));
-    if (!folded || folded == value)
-      break;
-    value = folded;
-  }
-  APInt constant;
-  if (!matchPattern(value, m_ConstantInt(&constant)))
-    return std::nullopt;
-  return constant.getSExtValue();
-}
-
-/// Declares size_t hexkl_matmul_f16f16_f32_scratch_bytes(uint64_t n_row,
-/// uint64_t n_col, uint64_t n_inner). size_t is 32 bits on Hexagon.
-static FailureOr<LLVM::LLVMFuncOp>
-getHexKLMatmulScratchBytesFn(OpBuilder &builder, ModuleOp moduleOp) {
-  Type i32Type = builder.getI32Type();
-  Type i64Type = builder.getI64Type();
-  return LLVM::lookupOrCreateFn(builder, moduleOp,
-                                kHexKLMatmulScratchBytesFnName,
-                                {i64Type, i64Type, i64Type}, i32Type);
-}
-
-/// Declares int hexkl_matmul_f16f16_f32_with_scratch(uint64_t n_row,
-/// uint64_t n_col, uint64_t n_inner, float *outM, const _Float16 *inAct,
-/// const _Float16 *inW, void *vtcm_scratch).
-static FailureOr<LLVM::LLVMFuncOp>
-getHexKLMatmulWithScratchFn(OpBuilder &builder, ModuleOp moduleOp) {
-  Type i32Type = builder.getI32Type();
-  Type i64Type = builder.getI64Type();
-  Type ptrType = LLVM::LLVMPointerType::get(builder.getContext());
-  return LLVM::lookupOrCreateFn(
-      builder, moduleOp, kHexKLMatmulWithScratchFnName,
-      {i64Type, i64Type, i64Type, ptrType, ptrType, ptrType, ptrType}, i32Type);
-}
 
 /// Declares void *hexagon_runtime_vtcm_alloc(
 /// const hexagon_executable_workgroup_state_t *, size_t nbytes,
@@ -695,101 +648,6 @@ static void populateVtcmPartitionToLLVMConversionPatterns(
       {"vtcm-partition-to-llvm"}, abi, typeConverter, hadError);
 }
 
-/// Gives HexKL's matmul its VTCM scratch from the dispatch's partition: the
-/// call to the matmul that allocates its own scratch is replaced by one to the
-/// variant taking the scratch as an argument.
-static LogicalResult
-useHexKLMatmulWithScratch(ModuleOp moduleOp, HexagonDispatchABI &abi,
-                          LLVMTypeConverter &typeConverter) {
-  const std::string matmulFnName = hexkl::getMatmulMicroFnName();
-  SmallVector<LLVM::CallOp> calls;
-  moduleOp.walk([&](LLVM::CallOp callOp) {
-    if (callOp.getCallee() == matmulFnName)
-      calls.push_back(callOp);
-  });
-  if (calls.empty())
-    return success();
-
-  MLIRContext *ctx = moduleOp.getContext();
-  auto i64Type = IntegerType::get(ctx, 64);
-  OpBuilder builder(ctx);
-  FailureOr<LLVM::LLVMFuncOp> vtcmAllocFn =
-      getVtcmAllocFn(builder, moduleOp, typeConverter.getIndexType());
-  FailureOr<LLVM::LLVMFuncOp> scratchBytesFn =
-      getHexKLMatmulScratchBytesFn(builder, moduleOp);
-  FailureOr<LLVM::LLVMFuncOp> matmulWithScratchFn =
-      getHexKLMatmulWithScratchFn(builder, moduleOp);
-  if (failed(vtcmAllocFn) || failed(scratchBytesFn) ||
-      failed(matmulWithScratchFn))
-    return failure();
-
-  for (LLVM::CallOp callOp : calls) {
-    auto funcOp = callOp->getParentOfType<LLVM::LLVMFuncOp>();
-    if (!funcOp || !hasDispatchEntryPointSignature(funcOp)) {
-      return callOp.emitOpError()
-             << "calls '" << matmulFnName
-             << "' outside a dispatch function; VTCM is allocated from the "
-                "dispatch's partition, which requires the workgroup state";
-    }
-    // hexkl matmul(n_row, n_col, n_inner, out, lhs, rhs)
-    ValueRange operands = callOp.getArgOperands();
-    if (operands.size() != 6) {
-      return callOp.emitOpError() << "expected 6 operands for '" << matmulFnName
-                                  << "', got " << operands.size();
-    }
-    // The scratch is allocated at the dispatch entry, where only constant dims
-    // are known.
-    SmallVector<int64_t> dims;
-    for (Value dim : operands.take_front(3)) {
-      std::optional<int64_t> value = getConstantIntValue(dim);
-      if (!value) {
-        return callOp.emitOpError()
-               << "with dynamic dims is not supported; its VTCM scratch is "
-                  "allocated at the dispatch entry";
-      }
-      dims.push_back(*value);
-    }
-    Location loc = callOp.getLoc();
-    Value scratch;
-    {
-      OpBuilder::InsertionGuard guard(builder);
-      Value state = abi.getWorkgroupStateAtEntry(callOp);
-      builder.setInsertionPointAfterValue(state);
-      SmallVector<Value> dimValues;
-      for (int64_t dim : dims) {
-        dimValues.push_back(LLVM::ConstantOp::create(
-            builder, loc, i64Type, builder.getI64IntegerAttr(dim)));
-      }
-      Value scratchBytes =
-          LLVM::CallOp::create(builder, loc, *scratchBytesFn, dimValues)
-              .getResult();
-      scratch = createVtcmAlloc(builder, loc, *vtcmAllocFn, state, scratchBytes,
-                                kHexKLScratchAlignment);
-    }
-    // The runtime takes the dims as uint64_t, independently of the index
-    // bitwidth the HexKL lowering used.
-    builder.setInsertionPoint(callOp);
-    SmallVector<Value> args;
-    for (Value dim : operands.take_front(3))
-      args.push_back(castToIntType(builder, loc, dim, i64Type));
-    llvm::append_range(args, operands.drop_front(3));
-    args.push_back(scratch);
-    auto newCall =
-        LLVM::CallOp::create(builder, loc, *matmulWithScratchFn, args);
-    if (callOp.getNumResults())
-      callOp.getResult().replaceAllUsesWith(newCall.getResult());
-    callOp.erase();
-  }
-
-  // Drop the now unused declaration.
-  auto matmulFn = moduleOp.lookupSymbol<LLVM::LLVMFuncOp>(matmulFnName);
-  if (matmulFn && matmulFn.isExternal() &&
-      SymbolTable::symbolKnownUseEmpty(matmulFn, moduleOp)) {
-    matmulFn.erase();
-  }
-  return success();
-}
-
 } // namespace
 
 void HexagonConvertToLLVMPass::runOnOperation() {
@@ -935,15 +793,13 @@ void HexagonConvertToLLVMPass::runOnOperation() {
   hexagonmem::populateHexagonMemToLLVMConversionPatterns(typeConverter,
                                                          patterns);
   ::mlir::hexagon::populateDMAToLLVMConversionPatterns(typeConverter, patterns);
-  hexkl::populateHexKLToLLVMConversionPatterns(typeConverter, patterns);
 
   target.addLegalOp<ModuleOp, IREE::Codegen::DispatchConfigOp>();
   target.markOpRecursivelyLegal<IREE::Codegen::DispatchConfigOp>();
-  target.addIllegalDialect<func::FuncDialect, mlir::arith::ArithDialect,
-                           IREE::Util::UtilDialect, IREE::HAL::HALDialect,
-                           math::MathDialect, tosa::TosaDialect,
-                           hexagonmem::HexagonMemDialect, hexkl::HexKLDialect,
-                           IREE::Hexagon::IREEHexagonDialect>();
+  target.addIllegalDialect<
+      func::FuncDialect, mlir::arith::ArithDialect, IREE::Util::UtilDialect,
+      IREE::HAL::HALDialect, math::MathDialect, tosa::TosaDialect,
+      hexagonmem::HexagonMemDialect, IREE::Hexagon::IREEHexagonDialect>();
   target.addIllegalOp<memref::DmaStartOp, memref::DmaWaitOp, cf::AssertOp>();
   target.addDynamicallyLegalOp<UnrealizedConversionCastOp>(
       [](UnrealizedConversionCastOp castOp) {
@@ -1002,10 +858,6 @@ void HexagonConvertToLLVMPass::runOnOperation() {
   if (!remainingCasts.empty()) {
     remainingCasts.front().emitError(
         "unreconciled materialization after Hexagon LLVM conversion");
-    return signalPassFailure();
-  }
-
-  if (failed(useHexKLMatmulWithScratch(moduleOp, abi, typeConverter))) {
     return signalPassFailure();
   }
 

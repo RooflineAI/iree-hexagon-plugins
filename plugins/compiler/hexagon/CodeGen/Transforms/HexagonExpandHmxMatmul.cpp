@@ -49,11 +49,10 @@ namespace mlir::iree_compiler::hexagon::codegen {
 
 namespace {
 
-// hexKL programs the FP16 accumulator-read bias table from a 256-byte block at
-// config+12288. A full tile-sized scratch keeps the allocation and future
-// config layouts naturally aligned to `IREE::Hexagon::kHmxAlignment`, which is
-// what `HexagonVerifyHmxRuntimeABIPass` requires of every buffer reaching the
-// runtime kernels.
+// The native f16 accumulator-read kernel programs a 256-byte bias table at
+// the start of its config buffer. A full tile-sized allocation keeps the
+// config aligned to `IREE::Hexagon::kHmxAlignment`, as required by the
+// HMX runtime ABI verifier.
 constexpr int64_t kHmxAccReadConfigBytes = 2048;
 
 /// Creates the physical accumulator-read tile for a singleton grid with

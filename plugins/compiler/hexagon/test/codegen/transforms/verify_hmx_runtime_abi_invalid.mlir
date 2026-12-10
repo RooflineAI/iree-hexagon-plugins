@@ -181,7 +181,7 @@ func.func @transposed_dynamic_rows(%rows: index) {
 
 func.func @in_place_requires_tile_alignment(%grid: memref<1x1x16x32x2xf16, 1>) {
   // expected-error @+1 {{tile must be known to be 2048-byte aligned}}
-  iree_hexagon.hmx.pack_in_place %grid <cols = 31, rows = 31> : memref<1x1x16x32x2xf16, 1>
+  iree_hexagon.hmx.pack ins(%grid : memref<1x1x16x32x2xf16, 1>) <dim = 0, rows = 31, cols = 31>
   return
 }
 

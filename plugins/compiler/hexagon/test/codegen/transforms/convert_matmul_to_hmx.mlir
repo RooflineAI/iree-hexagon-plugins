@@ -480,7 +480,7 @@ func.func @convert_batched_dynamic_k_through_load() -> tensor<8x2x128xf32> {
 // CHECK-LABEL: func.func @private_stage(
 // CHECK-NOT: stage_to_vtcm %arg0
 // CHECK: %[[RHS:.+]] = iree_hexagon.stage_to_vtcm %arg1
-// CHECK: %[[A:.+]] = iree_hexagon.hmx.tensor_stage_pack %arg0 <dim = 0>
+// CHECK: %[[A:.+]] = iree_hexagon.hmx.tensor_pack ins(%arg0 : tensor<31x32xf16>) outs({{.*}}) <dim = 0, stage_in_place>
 // CHECK: %[[B:.+]] = iree_hexagon.hmx.tensor_pack ins(%[[RHS]]
 // CHECK: iree_hexagon.hmx.tensor_matmul ins(%[[A]], %[[B]]
 func.func @private_stage(%a: tensor<31x32xf16>, %b: tensor<32x64xf16>)

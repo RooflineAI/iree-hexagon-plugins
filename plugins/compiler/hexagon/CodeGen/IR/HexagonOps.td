@@ -222,23 +222,27 @@ def IREEHexagon_HmxPackOp :
                    [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Buffer form of hmx.tensor_pack";
   let description = [{
-    Same semantics as `hmx.tensor_pack`, on buffers: writes the packed grid
-    into `dest`, which it does not read. Lowered to a call of the HMX pack
-    kernel, whose argument contract (`checkHmxPackKernelCall`) the verifier
-    checks whenever the call is static.
+    With `outs`, reads a logical source matrix and writes a separate packed
+    grid, deriving the logical extents from the source shape. Without `outs`,
+    the sole operand is an aligned VTCM grid containing the compact matrix in
+    its prefix. The kernel rearranges it in place and zero-pads boundary tiles.
+    This form requires the exact padded grid and explicit logical rows and
+    columns. In both forms, dim 1 selects transposed packing.
   }];
 
   let arguments = (ins
     AnyMemRef:$source,
-    AnyMemRef:$dest,
-    I64Attr:$dim
+    Optional<AnyMemRef>:$dest,
+    I64Attr:$dim,
+    OptionalAttr<I64Attr>:$rows,
+    OptionalAttr<I64Attr>:$cols
   );
 
   let results = (outs);
 
   let assemblyFormat = [{
-    `ins` `(` $source `:` type($source) `)` `outs` `(` $dest `:` type($dest) `)`
-    prop-dict attr-dict
+    `ins` `(` $source `:` type($source) `)`
+    (`outs` `(` $dest^ `:` type($dest) `)`)? prop-dict attr-dict
   }];
 
   let hasVerifier = 1;
@@ -271,22 +275,13 @@ def IREEHexagon_HmxUnpackOp :
   let hasVerifier = 1;
 }
 
-// Destructive buffer-level layouts share one physical tile grid. Logical
-// matrix extents can be smaller than its padded capacity.
-class IREEHexagon_HmxInPlaceTileOp<string mnemonic, dag extra = (ins)> : IREEHexagon_Op<mnemonic> {
-  let arguments = !con((ins Arg<AnyMemRef, "aligned tile storage", [MemRead, MemWrite]>:$tile,
+def IREEHexagon_HmxUnpackInPlaceOp : IREEHexagon_Op<"hmx.unpack_in_place"> {
+  let summary = "Unpack a readout grid into its compact row-major f16 prefix";
+  let arguments = (ins Arg<AnyMemRef, "aligned tile storage", [MemRead, MemWrite]>:$tile,
       ConfinedAttr<I64Attr, [IntPositive]>:$rows,
-      ConfinedAttr<I64Attr, [IntPositive]>:$cols), extra);
+      ConfinedAttr<I64Attr, [IntPositive]>:$cols);
   let assemblyFormat = "$tile prop-dict attr-dict `:` type($tile)";
   let hasVerifier = 1;
-}
-
-def IREEHexagon_HmxPackInPlaceOp : IREEHexagon_HmxInPlaceTileOp<"hmx.pack_in_place", (ins UnitAttr:$transposed)> {
-  let summary = "Pack the compact f16 matrix at the start of the tile grid, padding with zero";
-}
-
-def IREEHexagon_HmxUnpackInPlaceOp : IREEHexagon_HmxInPlaceTileOp<"hmx.unpack_in_place"> {
-  let summary = "Unpack a readout grid into its compact row-major f16 prefix";
 }
 
 def IREEHexagon_TensorHmxMatmulOp :
@@ -350,23 +345,6 @@ def IREEHexagon_TensorHmxMatmulOp :
   let hasCanonicalizer = 1;
 }
 
-def IREEHexagon_TensorHmxStagePackOp :
-    IREEHexagon_Op<"hmx.tensor_stage_pack", [Pure]> {
-  let summary = "Stage and pack an input into one private padded VTCM grid";
-  let description = [{
-    The result has the values and layout of tensor_pack. Bufferization
-    allocates one aligned grid, copies the static logical matrix into its
-    compact prefix, and changes the layout there. The source remains readable.
-    Like stage_to_vtcm this operation forms a fusion boundary: the entire
-    input tile is staged once before the packed grid is sliced by consumers.
-  }];
-  let arguments = (ins AnyRankedTensor:$source, I64Attr:$dim);
-  let results = (outs AnyRankedTensor:$result);
-  let assemblyFormat = "$source prop-dict attr-dict `:` type($source) `->` type($result)";
-  let extraClassDeclaration = [{ MemRefType getStorageType(); }];
-  let hasVerifier = 1;
-}
-
 def IREEHexagon_TensorHmxPackOp :
     IREEHexagon_Op<"hmx.tensor_pack",
                    [AllTypesMatch<["dest", "result"]>,
@@ -389,6 +367,11 @@ def IREEHexagon_TensorHmxPackOp :
     destination is not read, so a slice of an empty VTCM value as destination
     canonicalizes to an empty VTCM value of the slice's type.
 
+    With `stage_in_place`, `dest` provides the entire private padded VTCM
+    grid. Bufferization copies `source` into the compact prefix of that
+    grid and packs there. The source tensor stays readable. This form is
+    staged outside the HMX loop and consumers slice its packed result.
+
     The iteration domain is the outer grid, in tiles: [B?, grid dim 0,
     grid dim 1], all parallel. A tile of it reads the matching rows and
     columns of the source, clipped to the source. Tile sizes must divide the two
@@ -399,7 +382,7 @@ def IREEHexagon_TensorHmxPackOp :
   let arguments = (ins
     AnyRankedTensor:$source,
     AnyRankedTensor:$dest,
-    I64Attr:$dim
+    I64Attr:$dim, UnitAttr:$stage_in_place
   );
 
   let results = (outs AnyRankedTensor:$result);

@@ -206,14 +206,14 @@ static int run_in_place_cases(hmx_test_resource_t *resource) {
       memset(expected, 0x5a, guarded_bytes);
       memcpy(slot, logical, logical_bytes);
       hmx_test_pack_reference(reference, logical, cols, rows, cols, 1, 1);
-      iree_hexagon_hmx_pack_tile_in_place_f16(slot, rows, cols);
+      iree_hexagon_hmx_pack_grid_in_place_f16(slot, rows, cols, 0);
       if (hmx_test_compare_bytes("in-place pack", actual, expected,
                                  guarded_bytes)) {
         hmx_test_report_message("shape %ux%u\n", rows, cols);
         return 1;
       }
       memcpy(reference, logical, logical_bytes);
-      iree_hexagon_hmx_unpack_tile_in_place_f16(slot, rows, cols);
+      iree_hexagon_hmx_unpack_grid_in_place_f16(slot, rows, cols);
       if (hmx_test_compare_bytes("in-place unpack", actual, expected,
                                  guarded_bytes)) {
         hmx_test_report_message("shape %ux%u\n", rows, cols);
@@ -224,7 +224,8 @@ static int run_in_place_cases(hmx_test_resource_t *resource) {
       memcpy(slot, logical, logical_bytes);
       hmx_test_pack_transposed_reference(reference, logical, rows, rows, cols,
                                          1, 1);
-      iree_hexagon_hmx_pack_tile_transposed_in_place_f16(slot, rows, cols);
+      iree_hexagon_hmx_pack_grid_in_place_f16(
+          slot, rows, cols, IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED);
       if (hmx_test_compare_bytes("in-place transposed pack", actual, expected,
                                  guarded_bytes)) {
         hmx_test_report_message("shape %ux%u\n", rows, cols);

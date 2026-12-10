@@ -21,6 +21,26 @@ namespace mlir::iree_compiler::hexagon::codegen {
 inline constexpr llvm::StringLiteral kNativeRuntimeLinkVariantAttrName =
     "hexagon.native_runtime_linking";
 
+inline constexpr llvm::StringLiteral kHmxAccClearFn =
+    "iree_hexagon_hmx_acc_clear_f16";
+inline constexpr llvm::StringLiteral kHmxAccSetupReadFn =
+    "iree_hexagon_hmx_acc_setup_read_f16";
+inline constexpr llvm::StringLiteral kHmxPackFn = "iree_hexagon_hmx_pack_f16";
+inline constexpr llvm::StringLiteral kHmxUnpackF32Fn =
+    "iree_hexagon_hmx_unpack_f16_to_f32";
+inline constexpr llvm::StringLiteral kHmxUnpackF16Fn =
+    "iree_hexagon_hmx_unpack_f16_to_f16";
+inline constexpr llvm::StringLiteral kHmxMmaFn = "iree_hexagon_hmx_mma_f16";
+inline constexpr llvm::StringLiteral kHmxAccReadFn =
+    "iree_hexagon_hmx_acc_read_f16";
+
+inline constexpr llvm::StringLiteral kHmxPackInPlaceFn =
+    "iree_hexagon_hmx_pack_grid_in_place_f16";
+inline constexpr llvm::StringLiteral kHmxUnpackInPlaceFn =
+    "iree_hexagon_hmx_unpack_grid_in_place_f16";
+inline constexpr llvm::StringLiteral kHmxUnpackTileInPlaceF32Fn =
+    "iree_hexagon_hmx_unpack_tile_in_place_f32";
+
 // Allocates VTCM from the dispatch's partition:
 //   void *(const hexagon_executable_dispatch_state_t *, size_t nbytes,
 //          uint64_t alignment)

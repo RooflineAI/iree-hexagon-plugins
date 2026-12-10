@@ -369,8 +369,9 @@ func.func private @non_dma_staging(
 // CHECK-LABEL: llvm.func internal @lower_in_place_tile(
 // CHECK-DAG: %[[M:[a-z0-9_]+]] = llvm.mlir.constant(17 : i32)
 // CHECK-DAG: %[[N:[a-z0-9_]+]] = llvm.mlir.constant(31 : i32)
-// CHECK: llvm.call @iree_hexagon_hmx_pack_tile_in_place_f16(%[[BASE:[a-z0-9_]+]], %[[M]], %[[N]]) : (!llvm.ptr, i32, i32) -> ()
-// CHECK: llvm.call @iree_hexagon_hmx_unpack_tile_in_place_f16(%[[BASE]], %[[M]], %[[N]]) : (!llvm.ptr, i32, i32) -> ()
+// CHECK-DAG: %[[NORMAL:[a-z0-9_]+]] = llvm.mlir.constant(0 : i32)
+// CHECK: llvm.call @iree_hexagon_hmx_pack_grid_in_place_f16(%[[BASE:[a-z0-9_]+]], %[[M]], %[[N]], %[[NORMAL]]) : (!llvm.ptr, i32, i32, i32) -> ()
+// CHECK: llvm.call @iree_hexagon_hmx_unpack_grid_in_place_f16(%[[BASE]], %[[M]], %[[N]]) : (!llvm.ptr, i32, i32) -> ()
 func.func private @lower_in_place_tile(%storage: memref<1x1x16x32x2xf16, 1>) {
   %tile = memref.assume_alignment %storage, 2048 : memref<1x1x16x32x2xf16, 1>
   iree_hexagon.hmx.pack ins(%tile : memref<1x1x16x32x2xf16, 1>) <dim = 0, rows = 17, cols = 31>
@@ -381,9 +382,10 @@ func.func private @lower_in_place_tile(%storage: memref<1x1x16x32x2xf16, 1>) {
 // -----
 
 // CHECK-LABEL: llvm.func internal @lower_in_place_grid(
-// CHECK: llvm.call @iree_hexagon_hmx_pack_grid_in_place_f16
+// CHECK: %[[TRANSPOSE:[a-z0-9_]+]] = llvm.mlir.constant(1 : i32)
+// CHECK: llvm.call @iree_hexagon_hmx_pack_grid_in_place_f16({{.*}}, %[[TRANSPOSE]])
 // CHECK: llvm.call @iree_hexagon_hmx_unpack_grid_in_place_f16
-// CHECK: llvm.call @iree_hexagon_hmx_pack_tile_transposed_in_place_f16
+// CHECK: llvm.call @iree_hexagon_hmx_pack_grid_in_place_f16({{.*}}, %[[TRANSPOSE]])
 func.func private @lower_in_place_grid(%arg0: memref<2x3x16x32x2xf16, 1>, %arg1: memref<16x32x2xf16, 1>) {
   %grid = memref.assume_alignment %arg0, 2048 : memref<2x3x16x32x2xf16, 1>
   %tile = memref.assume_alignment %arg1, 2048 : memref<16x32x2xf16, 1>

@@ -27,9 +27,34 @@ void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config);
 // Clears the hardware accumulator.
 void iree_hexagon_hmx_acc_clear_f16(void);
 
+// Destructively transform one compact row-major f16 matrix to its packed
+// HMX layout, zero-filling padding. Rows and cols must both be in [1, 32].
+// The buffer owns one 2048-byte aligned, 2048-byte VTCM slot.
+void iree_hexagon_hmx_pack_tile_in_place_f16(_Float16 *buffer, uint32_t rows,
+                                             uint32_t cols);
+
+// Inverse operation. Overwrites the rows*cols leading f16 elements of the
+// same slot with the compact matrix. The rest of the slot is preserved.
+void iree_hexagon_hmx_unpack_tile_in_place_f16(_Float16 *buffer, uint32_t rows,
+                                               uint32_t cols);
+
+// Widen the packed f16 tile to a compact f32 matrix in the same slot.
+// The allocation holds at least max(2048, rows * cols * sizeof(float)) bytes
+// and is 2048-byte aligned. Bytes beyond the f32 matrix are preserved.
+void iree_hexagon_hmx_unpack_tile_in_place_f32(void *slot, uint32_t rows,
+                                               uint32_t cols);
+
+// Pack from compact physical [cols][rows] into logical [rows][cols]
+// tile order, with the same shape and storage limits as normal in-place pack.
+void iree_hexagon_hmx_pack_tile_transposed_in_place_f16(_Float16 *slot,
+                                                        uint32_t rows,
+                                                        uint32_t cols);
+
 // Aligned pack loads can fetch 64 extra bytes from the following row.
 // Packs a batch of f16 matrices, zero-filling padding. SOURCE_TRANSPOSED
-// selects a source stored as [cols][rows].
+// selects a source stored as [cols][rows]. A single transposed tile can
+// overlap its input. Multi-tile or multi-batch calls require disjoint grids:
+// writing one output tile may overwrite input for another tile.
 void iree_hexagon_hmx_pack_f16(_Float16 *dest, const _Float16 *source,
                                uint32_t batch_count, uint32_t dest_batch_stride,
                                uint32_t source_batch_stride,

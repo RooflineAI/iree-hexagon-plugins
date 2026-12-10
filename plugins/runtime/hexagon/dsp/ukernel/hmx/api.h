@@ -30,34 +30,17 @@ void iree_hexagon_hmx_acc_setup_read_f16_v2(uint8_t *config,
 // Clears the hardware accumulator.
 void iree_hexagon_hmx_acc_clear_f16(void);
 
-// Destructively transform one compact row-major f16 matrix to its packed
-// HMX layout, zero-filling padding. Rows and cols must both be in [1, 32].
-// The buffer owns one 2048-byte aligned, 2048-byte VTCM slot.
-void iree_hexagon_hmx_pack_tile_in_place_f16(_Float16 *buffer, uint32_t rows,
-                                             uint32_t cols);
-
-// Inverse operation. Overwrites the rows*cols leading f16 elements of the
-// same slot with the compact matrix. The rest of the slot is preserved.
-void iree_hexagon_hmx_unpack_tile_in_place_f16(_Float16 *buffer, uint32_t rows,
-                                               uint32_t cols);
-
 // Widen the packed f16 tile to a compact f32 matrix in the same slot.
 // The allocation holds at least max(2048, rows * cols * sizeof(float)) bytes
 // and is 2048-byte aligned. Bytes beyond the f32 matrix are preserved.
 void iree_hexagon_hmx_unpack_tile_in_place_f32(void *slot, uint32_t rows,
                                                uint32_t cols);
 
-// Pack from compact physical [cols][rows] into logical [rows][cols]
-// tile order, with the same shape and storage limits as normal in-place pack.
-void iree_hexagon_hmx_pack_tile_transposed_in_place_f16(_Float16 *slot,
-                                                        uint32_t rows,
-                                                        uint32_t cols);
-
 // Destructively transform a compact f16 matrix and its minimal padded tile
 // grid in one 2048-byte aligned VTCM allocation. Rows and cols must both
-// be positive. The grid holds at most
-// IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES tiles. Pack accepts the same orientation
-// flags as disjoint pack. Unpack overwrites the compact row-major prefix;
+// be positive. The grid holds one to IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES
+// tiles. Pack zero-fills tile padding. SOURCE_TRANSPOSED selects a compact
+// [cols][rows] input. Unpack overwrites the compact row-major prefix;
 // the remaining padding in the owned allocation is unspecified.
 void iree_hexagon_hmx_pack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
                                              uint32_t cols, uint32_t flags);

@@ -6,6 +6,7 @@
 
 #include "hexagon/CodeGen/Conversion/HexagonHmxToLLVM.h"
 
+#include "hexagon/CodeGen/Conversion/HexagonRuntimeLinking.h"
 #include "hexagon/CodeGen/IR/HexagonOps.h"
 #include "hexagon/CodeGen/IR/HmxContracts.h"
 #include "hexagon/dsp/ukernel/hmx/abi.h"
@@ -19,17 +20,6 @@
 namespace mlir::iree_compiler::hexagon::codegen {
 
 namespace {
-
-constexpr llvm::StringLiteral kHmxAccClearFn = "iree_hexagon_hmx_acc_clear_f16";
-constexpr llvm::StringLiteral kHmxAccSetupReadFn =
-    "iree_hexagon_hmx_acc_setup_read_f16_v2";
-constexpr llvm::StringLiteral kHmxPackFn = "iree_hexagon_hmx_pack_f16";
-constexpr llvm::StringLiteral kHmxUnpackF32Fn =
-    "iree_hexagon_hmx_unpack_f16_to_f32";
-constexpr llvm::StringLiteral kHmxUnpackF16Fn =
-    "iree_hexagon_hmx_unpack_f16_to_f16";
-constexpr llvm::StringLiteral kHmxMmaFn = "iree_hexagon_hmx_mma_f16";
-constexpr llvm::StringLiteral kHmxAccReadFn = "iree_hexagon_hmx_acc_read_f16";
 
 // Replaces `op` with a call to the void runtime kernel `name`, declaring the
 // kernel on first use. The only results HMX operations have are accumulator
@@ -127,20 +117,12 @@ struct ConvertPackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxPackOp> {
     if (!op.getDest()) {
       int64_t rows = *op.getRows(), cols = *op.getCols();
       bool transpose = op.getDim() == 1;
-      SmallVector<Value> args{
-          source.pointer(rewriter, loc, *getTypeConverter()),
-          createI32(rewriter, loc, rows), createI32(rewriter, loc, cols)};
-      if (rows <= IREE_HEXAGON_HMX_TILE && cols <= IREE_HEXAGON_HMX_TILE)
-        return replaceWithKernelCall(
-            rewriter, op,
-            transpose ? "iree_hexagon_hmx_pack_tile_transposed_in_place_f16"
-                      : "iree_hexagon_hmx_pack_tile_in_place_f16",
-            args);
-      args.push_back(
-          createI32(rewriter, loc,
-                    transpose ? IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED : 0));
       return replaceWithKernelCall(
-          rewriter, op, "iree_hexagon_hmx_pack_grid_in_place_f16", args);
+          rewriter, op, kHmxPackInPlaceFn,
+          {source.pointer(rewriter, loc, *getTypeConverter()),
+           createI32(rewriter, loc, rows), createI32(rewriter, loc, cols),
+           createI32(rewriter, loc,
+                     transpose ? IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED : 0)});
     }
     Buffer dest(op.getDest(), adaptor.getDest());
     int64_t batchRank = source.type.getRank() - 2;
@@ -212,12 +194,8 @@ struct ConvertUnpackInPlaceOp
   matchAndRewrite(IREE::Hexagon::HmxUnpackInPlaceOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Buffer tile(op.getTile(), adaptor.getTile());
-    bool single = op.getRows() <= IREE_HEXAGON_HMX_TILE &&
-                  op.getCols() <= IREE_HEXAGON_HMX_TILE;
     return replaceWithKernelCall(
-        rewriter, op,
-        single ? "iree_hexagon_hmx_unpack_tile_in_place_f16"
-               : "iree_hexagon_hmx_unpack_grid_in_place_f16",
+        rewriter, op, kHmxUnpackInPlaceFn,
         {tile.pointer(rewriter, op.getLoc(), *getTypeConverter()),
          createI32(rewriter, op.getLoc(), op.getRows()),
          createI32(rewriter, op.getLoc(), op.getCols())});

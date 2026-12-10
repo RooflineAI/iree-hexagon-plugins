@@ -43,7 +43,8 @@ def IREEHexagon_LoweringConfigAttr :
 
     The hmx stage tiles operations in the HMX pipeline into HMX-sized work. It
     is set on tensor_unpack for per-tile unpack, or on tensor_matmul when the
-    whole read-out grid is unpacked after the loop. It selects the batches and HMX output tiles per iteration of the tile grid.
+    whole read-out grid is unpacked after the loop. It selects the batches and
+    HMX output tiles per iteration of the tile grid.
 
     The optional pack_at_hmx list identifies matmul inputs (0 for A, 1 for B)
     to pack inside the HMX output-tile loop. Other inputs are packed once per

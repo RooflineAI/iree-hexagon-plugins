@@ -46,22 +46,19 @@ static inline bool iree_hexagon_hmx_rows_aligned(const void *origin,
 }
 
 // Bias set 0 stores a binary16 scale and a post-scale addend per column.
-static inline void setup_read(uint8_t *config, uint16_t bias_bits) {
+void iree_hexagon_hmx_acc_setup_read_f16_v2(uint8_t *config,
+                                            uint32_t bias_bits) {
   // The aligned 256-byte table has 32 four-byte channel records per vector.
   HVX_Vector *table = (HVX_Vector *)config;
-  uint32_t scale_bias = 0x3c00u | ((uint32_t)bias_bits << 16);
+  uint32_t scale_bias = 0x3c00u | (bias_bits << 16);
   table[0] = Q6_V_vsplat_R(scale_bias);
   table[1] = Q6_V_vzero();
   Q6_bias_mxmem2_A(config);
 }
 
+// Older VMFBs import this one-argument symbol from the DSP skeleton.
 void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config) {
-  setup_read(config, 0);
-}
-
-void iree_hexagon_hmx_acc_setup_read_bias_f16(uint8_t *config,
-                                              uint32_t bias_bits) {
-  setup_read(config, (uint16_t)bias_bits);
+  iree_hexagon_hmx_acc_setup_read_f16_v2(config, 0);
 }
 
 void iree_hexagon_hmx_acc_clear_f16(void) { Q6_mxclracc_hf(); }
@@ -485,17 +482,16 @@ iree_hexagon_hmx_expand_compact_rows(_Float16 *buffer, uint32_t rows,
   }
 }
 
-void iree_hexagon_hmx_pack_tile_in_place_f16(_Float16 *buffer, uint32_t rows,
-                                             uint32_t cols) {
-  iree_hexagon_hmx_expand_compact_rows(buffer, rows, cols, true);
-}
-
-void iree_hexagon_hmx_pack_tile_transposed_in_place_f16(_Float16 *buffer,
-                                                        uint32_t rows,
-                                                        uint32_t cols) {
-  iree_hexagon_hmx_expand_compact_rows(buffer, cols, rows, false);
-  iree_hexagon_hmx_pack_transposed_tile((HVX_Vector *)buffer, buffer, HMX_TILE,
-                                        HMX_TILE, HMX_TILE, true);
+static void iree_hexagon_hmx_pack_tile_in_place(_Float16 *buffer, uint32_t rows,
+                                                uint32_t cols,
+                                                bool transposed) {
+  if (transposed) {
+    iree_hexagon_hmx_expand_compact_rows(buffer, cols, rows, false);
+    iree_hexagon_hmx_pack_transposed_tile((HVX_Vector *)buffer, buffer,
+                                          HMX_TILE, HMX_TILE, HMX_TILE, true);
+  } else {
+    iree_hexagon_hmx_expand_compact_rows(buffer, rows, cols, true);
+  }
 }
 
 void iree_hexagon_hmx_pack_f16(_Float16 *dest, const _Float16 *source,
@@ -752,8 +748,9 @@ void iree_hexagon_hmx_unpack_f16_to_f32(
   }
 }
 
-void iree_hexagon_hmx_unpack_tile_in_place_f16(_Float16 *buffer, uint32_t rows,
-                                               uint32_t cols) {
+static void iree_hexagon_hmx_unpack_tile_in_place(_Float16 *buffer,
+                                                  uint32_t rows,
+                                                  uint32_t cols) {
   HVX_Vector *tile = (HVX_Vector *)buffer;
   if (rows == HMX_TILE && cols == HMX_TILE) {
     for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p)
@@ -902,10 +899,14 @@ void iree_hexagon_hmx_pack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
          rows <= HMX_TILE * IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES &&
          cols <= HMX_TILE * IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES);
   assert(!(flags & ~IREE_HEXAGON_HMX_PACK_VALID_FLAGS));
+  bool transposed = flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED;
+  if (rows <= HMX_TILE && cols <= HMX_TILE) {
+    iree_hexagon_hmx_pack_tile_in_place(buffer, rows, cols, transposed);
+    return;
+  }
   uint32_t row_tiles = (rows + HMX_TILE - 1) / HMX_TILE;
   uint32_t col_tiles = (cols + HMX_TILE - 1) / HMX_TILE;
   assert(row_tiles * col_tiles <= IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES);
-  bool transposed = flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED;
   uint32_t physical_rows = transposed ? cols : rows;
   uint32_t physical_cols = transposed ? rows : cols;
   uint32_t stride = (transposed ? row_tiles : col_tiles) * HMX_TILE;
@@ -933,11 +934,7 @@ void iree_hexagon_hmx_pack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
                                   false);
   for (uint32_t i = 0; i < row_tiles * col_tiles; ++i) {
     _Float16 *tile = buffer + i * IREE_HEXAGON_HMX_TILE_ELEMENTS;
-    if (transposed)
-      iree_hexagon_hmx_pack_tile_transposed_in_place_f16(tile, HMX_TILE,
-                                                         HMX_TILE);
-    else
-      iree_hexagon_hmx_pack_tile_in_place_f16(tile, HMX_TILE, HMX_TILE);
+    iree_hexagon_hmx_pack_tile_in_place(tile, HMX_TILE, HMX_TILE, transposed);
   }
 }
 
@@ -946,6 +943,10 @@ void iree_hexagon_hmx_unpack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
   assert(rows && cols &&
          rows <= HMX_TILE * IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES &&
          cols <= HMX_TILE * IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES);
+  if (rows <= HMX_TILE && cols <= HMX_TILE) {
+    iree_hexagon_hmx_unpack_tile_in_place(buffer, rows, cols);
+    return;
+  }
   uint32_t row_tiles = (rows + HMX_TILE - 1) / HMX_TILE;
   uint32_t col_tiles = (cols + HMX_TILE - 1) / HMX_TILE;
   assert(row_tiles * col_tiles <= IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES);
@@ -954,7 +955,7 @@ void iree_hexagon_hmx_unpack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
       iree_hexagon_hmx_unpack_two_columns((HVX_Vector *)buffer + 32 * r);
   } else {
     for (uint32_t i = 0; i < row_tiles * col_tiles; ++i)
-      iree_hexagon_hmx_unpack_tile_in_place_f16(
+      iree_hexagon_hmx_unpack_tile_in_place(
           buffer + i * IREE_HEXAGON_HMX_TILE_ELEMENTS, HMX_TILE, HMX_TILE);
     if (col_tiles > 1)
       iree_hexagon_hmx_permute_grid(buffer, row_tiles, col_tiles, false, true);

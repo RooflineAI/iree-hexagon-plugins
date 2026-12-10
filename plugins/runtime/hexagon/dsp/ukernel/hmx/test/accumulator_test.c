@@ -128,7 +128,7 @@ int main(int argc, char **argv) {
 
     // Bias setup is tested independently from MMA state. Checking all 2048
     // bytes verifies both its contents and the untouched config canary.
-    iree_hexagon_hmx_acc_setup_read_f16(config);
+    iree_hexagon_hmx_acc_setup_read_f16_v2(config, 0);
     failures += hmx_test_compare_bytes("acc_setup_read_f16_config", config,
                                        expected_config, 2048u);
 
@@ -170,10 +170,17 @@ int main(int argc, char **argv) {
     for (uint32_t i = 0; i < HMX_TEST_TILE * HMX_TEST_TILE; ++i) {
       expected[i] = 0x1p-11f;
     }
-    iree_hexagon_hmx_acc_setup_read_bias_f16(config, 0xbc00u);
+    iree_hexagon_hmx_acc_setup_read_f16_v2(config, 0xbc00u);
     failures +=
         run_single_mma(packed_activation, packed_weight, output, expected);
-    iree_hexagon_hmx_acc_setup_read_f16(config);
+    // The same dot product plus -10 rounds to -9 in every channel.
+    for (uint32_t i = 0; i < HMX_TEST_TILE * HMX_TEST_TILE; ++i) {
+      expected[i] = -9.0f;
+    }
+    iree_hexagon_hmx_acc_setup_read_f16_v2(config, 0xc900u);
+    failures +=
+        run_single_mma(packed_activation, packed_weight, output, expected);
+    iree_hexagon_hmx_acc_setup_read_f16_v2(config, 0);
     for (uint32_t i = 0; i < HMX_TEST_TILE * HMX_TEST_TILE; ++i) {
       expected[i] = 1;
     }

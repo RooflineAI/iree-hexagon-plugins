@@ -14,7 +14,7 @@ PMU_TABLE="$REPO/plugins/runtime/hexagon/arm_dsp/pmu/hexagon_pmu_events_table.in
 
 usage() {
   cat <<EOF
-usage: $0 [--serial] [--pmu-events=<list>] [--compile-case=<name>] <path/to/model/dir>
+usage: $0 [--serial] [--pmu-events=<list>] <path/to/model/dir>
        $0 --list-pmu-events
 
   <path/to/model/dir>   model directory (the one holding model.yaml and model.py),
@@ -25,7 +25,6 @@ usage: $0 [--serial] [--pmu-events=<list>] [--compile-case=<name>] <path/to/mode
                         (HVXST_VTCM or HEX_PMU_EVENT_HVXST_VTCM) or a numeric ID
                         (0x0126); counters not given keep the runtime defaults
   --list-pmu-events     print the PMU event names, IDs and descriptions
-  --compile-case=<name> use a specific compile case, default: hexagon-vtcm-hmx
 EOF
 }
 
@@ -69,15 +68,12 @@ pmu_event_id() {
 MODEL_ARG=""
 SERIAL=false
 PMU_EVENTS=""
-COMPILE_CASE="hexagon-vtcm-hmx"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --serial) SERIAL=true ;;
     --pmu-events=*) PMU_EVENTS="${1#--pmu-events=}" ;;
     --pmu-events) [[ $# -ge 2 ]] || { usage >&2; exit 1; }; PMU_EVENTS="$2"; shift ;;
     --list-pmu-events) list_pmu_events; exit 0 ;;
-    --compile-case=*) COMPILE_CASE="${1#--compile-case=}" ;;
-    --compile-case) [[ $# -ge 2 ]] || { usage >&2; exit 1; }; COMPILE_CASE="$2"; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "error: unknown option '$1'" >&2; usage >&2; exit 1 ;;
     *)
@@ -156,7 +152,7 @@ RUNTIME_ZIP_TRACY="$REPO/$(bazel cquery --output=files \
 mkdir -p "$WORK_DIR"
 .venv/bin/python -c "
 from pathlib import Path
-from integration_tests.stages.compiling import COMPILE_CASES_BY_NAME
+from integration_tests.stages.compiling import compile_flags
 from integration_tests.modeltree.discover import MODELS_DIR
 from integration_tests.modeltree.spec import load_model_spec
 from integration_tests.stages.importing import import_model
@@ -174,7 +170,7 @@ if len(imported.calls) != 1:
     raise SystemExit(f'error: {spec.name}: expected one module call, got '
                      f'{len(imported.calls)} (KvCacheLM models are not supported)')
 call = imported.calls[0]
-flags = COMPILE_CASES_BY_NAME['$COMPILE_CASE'].flags(tuple(spec.extra_compile_flags))
+flags = compile_flags(tuple(spec.extra_compile_flags))
 lines = [f'mlir {imported.model_mlir.name}']
 if imported.weights_archive is not None:
     lines += [f'weights {imported.weights_archive.name}']

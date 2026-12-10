@@ -4,11 +4,11 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""One test for every (model, compile case) pair in the model tree.
+"""One test for every (model, run case, weights mode) in the model tree.
 
 There is no per-model test code. A model is `models/<org>/<name>/model.yaml`
 plus a `model.py` with `get_model()`; `conftest.pytest_generate_tests`
-parametrizes this file over the model/case pairs selected by the manifests and
+parametrizes this file over the combinations selected by the manifests and
 CLI filters.
 
 The four stages live in `stages/`, in pipeline order: import -> compile -> run
@@ -34,10 +34,7 @@ from integration_tests.stages.checking import (
     check_output_files,
     check_predicted_label,
 )
-from integration_tests.stages.compiling import (
-    CompilationError,
-    CompileCase,
-)
+from integration_tests.stages.compiling import CompilationError
 from integration_tests.stages.profile_checks import Profile, ProfileError, run_check
 from integration_tests.stages.running import (
     RunCase,
@@ -80,7 +77,6 @@ def release_compile(
 
 def _run_pipeline(
     model_spec: ModelSpec,
-    compile_case: CompileCase,
     run_case: RunCase,
     weights: str,
     prefetcher: Prefetcher,
@@ -92,7 +88,7 @@ def _run_pipeline(
     evidence."""
     try:
         # waits for compilation to finish
-        compiled = prefetcher.compiled(model_spec, compile_case, weights)
+        compiled = prefetcher.compiled(model_spec, weights)
     except CompilationError as err:
         return Outcome(Status.COMPILE_FAILURE, f"{err}\n{err.log}")
     # A ModelImportError (the import failed) is not caught: it fails the test,
@@ -104,7 +100,7 @@ def _run_pipeline(
         f"({imported_model.model_mlir.stat().st_size} bytes of MLIR)"
     )
     print(
-        f"compiled {compile_case.name} in {compiled.seconds:.2f}s -> {vmfb} ({vmfb.stat().st_size} bytes)"
+        f"compiled in {compiled.seconds:.2f}s -> {vmfb} ({vmfb.stat().st_size} bytes)"
     )
     parameters = compiled.parameters
     if parameters is not None:
@@ -116,9 +112,9 @@ def _run_pipeline(
     elif weights == "external":
         print("external weights requested, but the model has no weights")
 
-    case_dir = (
-        f"{model_spec.name.replace('/', '_')}_{compile_case.name}_{run_case.name}"
-    ) + ("_external" if weights == "external" else "")
+    case_dir = f"{model_spec.name.replace('/', '_')}_{run_case.name}" + (
+        "_external" if weights == "external" else ""
+    )
     local_output_dir = work_dir / "device_outputs"
     if imported_model.generation is not None:
         return _run_generation(
@@ -178,7 +174,7 @@ def _run_pipeline(
         print(f"profile csv: {result.profile_csv}")
         profile = Profile.from_csv(result.profile_csv)
         failures = []
-        for check in model_spec.profile_checks_for(compile_case.name, run_case.name):
+        for check in model_spec.profile_checks_for(run_case.name):
             try:
                 run_check(check.check, profile, check.args)
             except ProfileError as err:
@@ -247,7 +243,6 @@ def _run_generation(
 
 def test_model_on_device(
     model_spec: ModelSpec,
-    compile_case: CompileCase,
     run_case: RunCase,
     weights: str,
     prefetcher: Prefetcher,
@@ -258,7 +253,6 @@ def test_model_on_device(
 ) -> None:
     outcome = _run_pipeline(
         model_spec=model_spec,
-        compile_case=compile_case,
         run_case=run_case,
         weights=weights,
         prefetcher=prefetcher,
@@ -267,11 +261,11 @@ def test_model_on_device(
         tracy_port=tracy_port if run_case.profile else None,
     )
 
-    expected = model_spec.expected_outcome_for(compile_case.name)
+    expected = model_spec.expected_outcome
     if expected is None:
         if not outcome.passed:
             pytest.fail(
-                f"{model_spec.name} [{compile_case.name}/{run_case.name}/{weights} weights] failed as "
+                f"{model_spec.name} [{run_case.name}/{weights} weights] failed as "
                 f"{outcome.status}:\n{outcome.log}",
                 pytrace=False,
             )
@@ -280,7 +274,7 @@ def test_model_on_device(
     mismatch = check_outcome(expected, outcome)
     if mismatch is not None:
         pytest.fail(
-            f"{model_spec.name} [{compile_case.name}/{run_case.name}/{weights} weights]: {mismatch.kind.title()}\n"
+            f"{model_spec.name} [{run_case.name}/{weights} weights]: {mismatch.kind.title()}\n"
             f"{mismatch.message}",
             pytrace=False,
         )

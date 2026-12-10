@@ -2,7 +2,6 @@
 // not inherit root tiles, cache tiles, or distribution tiles.
 //
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s | FileCheck %s
 

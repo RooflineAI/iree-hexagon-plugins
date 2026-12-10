@@ -18,13 +18,11 @@ void buildHexagonTranslationPassPipeline(
     mlir::OpPassManager &passManager,
     const HexagonPipelineOptions &pipelineOptions = HexagonPipelineOptions{});
 
-bool isHexagonVTCMTilingEnabled();
 int64_t getHexagonVTCMTileBudgetBytes();
 int64_t getHexagonHmxVTCMTileBudgetBytes();
 int64_t getHexagonVTCMCapacityBytes();
 bool isHexagonDoubleBufferingEnabled();
 bool isHexagonDoubleBufferingOfOuterTileLoopsEnabled();
-bool isHexagonHmxMatmulEnabled();
 
 } // namespace mlir::iree_compiler::hexagon::codegen
 

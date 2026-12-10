@@ -13,7 +13,6 @@ namespace mlir::iree_compiler::hexagon::codegen {
 
 LogicalResult initHexagonLaunchConfig(FunctionOpInterface funcOp) {
   planning::PlanningOptions options;
-  options.enableVTCM = isHexagonVTCMTilingEnabled();
   options.vtcmTileBudgetBytes = getHexagonVTCMTileBudgetBytes();
   // Double buffering allocates a second buffer for every staged operand.
   // Halving the budget is conservative: loop-invariant operands are not
@@ -21,7 +20,6 @@ LogicalResult initHexagonLaunchConfig(FunctionOpInterface funcOp) {
   options.doubleBuffering = isHexagonDoubleBufferingEnabled();
   if (options.doubleBuffering)
     options.vtcmTileBudgetBytes /= 2;
-  options.enableHmxMatmul = isHexagonHmxMatmulEnabled();
   options.hmxVTCMTileBudgetBytes = getHexagonHmxVTCMTileBudgetBytes();
   options.vtcmCapacityBytes = getHexagonVTCMCapacityBytes();
   return planning::configureDispatch(funcOp, options);

@@ -28,7 +28,7 @@ Layout on the device, under one root (default `/data/local/tmp/hexagon_it`):
 
     runs/<id>/bin,lib/       the plain runtime and the helpers
     runs/<id>-tracy/         the same for the Tracy runtime
-    runs/<id>*/cases/        one directory per (model, compile case)
+    runs/<id>*/cases/        one directory per test
     parameters/<sha256>.irpa  the weights of a model compiled with external
                              weights, named after their sha256 and shared by
                              every module that uses them, kept across runs

@@ -12,6 +12,30 @@
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s | FileCheck %s --check-prefix=DEFAULT
 
+// RUN: iree-opt --iree-hexagon-defer-hmx-unpack \
+// RUN:   --iree-hexagon-hmx-vtcm-tile-budget-bytes=2097152 \
+// RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
+// RUN:   --split-input-file %s | FileCheck %s --check-prefix=DEFERRED
+//
+// RUN: iree-opt --iree-hexagon-defer-hmx-unpack \
+// RUN:   --iree-hexagon-vtcm-capacity-bytes=2800000 \
+// RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
+// RUN:   --split-input-file %s | FileCheck %s --check-prefix=CAPACITY
+
+// RUN: iree-opt --iree-hexagon-defer-hmx-unpack \
+// RUN:   --iree-hexagon-vtcm-capacity-bytes=64000 \
+// RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
+// RUN:   --split-input-file %s | FileCheck %s --check-prefix=FALLBACK
+//
+// The experimental schedule applies to unbatched output grids only. The
+// planner can keep its original 2 KiB slot when a VTCM tile has one readout.
+// DEFERRED-NOT: unpack_after_hmx
+// DEFERRED: func.func @hmx_batch_matmul_shares_vtcm_tile
+// DEFERRED: #iree_hexagon.lowering_config<{{.*}}unpack_after_hmx{{.*}}vtcm = [52, 32, 7680]>
+// DEFERRED: func.func @hmx_deep_k_keeps_reduction_whole
+// DEFERRED-NOT: unpack_after_hmx
+// DEFERRED: func.func @hmx_deep_k_overruns_budget
+
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
 
@@ -215,3 +239,41 @@ func.func @hmx_dynamic_batch(%lhs: tensor<?x64x64xf16>, %rhs: tensor<?x64x64xf16
 // CHECK: func.func @hmx_dynamic_batch(
 // CHECK: linalg.batch_matmul
 // CHECK-SAME: lowering_config = #[[DYNAMIC_BATCH_ROOT]]
+
+// -----
+
+// A fused truncation and add can retain a full f16 destination until the
+// epilogue. The 128-column tile exceeds capacity when that buffer is live.
+// CAPACITY: #iree_hexagon.lowering_config<{{.*}}unpack_after_hmx{{.*}}vtcm = [128, 64, 2048]>
+// CAPACITY: func.func @deferred_unpack_with_epilogue
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
+func.func @deferred_unpack_with_epilogue(%9: tensor<128x2048xf16>, %10: tensor<1024x2048xf16>, %11: tensor<128x1024xf16>) -> tensor<128x1024xf16> attributes {hal.executable.target = #target} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %12 = tensor.empty() : tensor<128x1024xf16>
+  %13 = tensor.empty() : tensor<128x1024xf32>
+  %14 = linalg.fill ins(%cst : f32) outs(%13 : tensor<128x1024xf32>) -> tensor<128x1024xf32>
+  %15 = linalg.matmul indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>] ins(%9, %10 : tensor<128x2048xf16>, tensor<1024x2048xf16>) outs(%14 : tensor<128x1024xf32>) -> tensor<128x1024xf32>
+  %16 = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%11, %15 : tensor<128x1024xf16>, tensor<128x1024xf32>) outs(%12 : tensor<128x1024xf16>) {
+  ^bb0(%in: f16, %in_0: f32, %out: f16):
+  %17 = arith.truncf %in_0 : f32 to f16
+  %18 = arith.addf %in, %17 : f16
+  linalg.yield %18 : f16
+  } -> tensor<128x1024xf16>
+  return %16 : tensor<128x1024xf16>
+}
+
+// -----
+
+// The only M/N candidate is a ragged grid. Both packs must move into
+// the output loop to fit this capacity with a single readout slot.
+// FALLBACK: #[[SINGLE:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0], pack_at_hmx = [0, 1], vector_common_parallel = [32, 32, 0], vtcm = [65, 97, 63]>
+// FALLBACK: func.func @ragged_schedule_fallback
+// FALLBACK: linalg.matmul {{.*}}lowering_config = #[[SINGLE]]
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
+func.func @ragged_schedule_fallback(%a: tensor<65x63xf16>, %b: tensor<63x97xf16>) -> tensor<65x97xf32> attributes {hal.executable.target = #target} {
+  %zero = arith.constant 0.0 : f32
+  %empty = tensor.empty() : tensor<65x97xf32>
+  %init = linalg.fill ins(%zero : f32) outs(%empty : tensor<65x97xf32>) -> tensor<65x97xf32>
+  %mm = linalg.matmul ins(%a, %b : tensor<65x63xf16>, tensor<63x97xf16>) outs(%init : tensor<65x97xf32>) -> tensor<65x97xf32>
+  return %mm : tensor<65x97xf32>
+}

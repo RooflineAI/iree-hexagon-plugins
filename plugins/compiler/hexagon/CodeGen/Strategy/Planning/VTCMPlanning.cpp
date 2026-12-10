@@ -397,7 +397,8 @@ selectInputStorage(int64_t disjointBytes, int64_t budget, int64_t limit,
 /// fewer others at the same time.
 std::optional<SmallVector<int64_t>>
 selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
-                   ArrayRef<int64_t> loopUpperBounds, VTCMPlan &plan) {
+                   ArrayRef<int64_t> loopUpperBounds, bool requestDeferred,
+                   VTCMPlan &plan) {
   // collect m and n dims
   FailureOr<linalg::ContractionDimensions> dimensions =
       linalg::inferContractionDims(op);
@@ -419,6 +420,18 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
   if (!dimensions->batch.empty())
     batch = dimensions->batch.front();
   SmallVector<int64_t> tiles(ranges);
+  // A batched unpack may target an interleaved destination (e.g. [M,B,N]).
+  // The grid kernel requires disjoint destination batch spans.
+  bool deferUnpack = requestDeferred && !batch;
+  // Folding f32-to-f16 consumers may introduce a compact f16 unpack
+  // destination before the epilogue. Its lifetime spans the deferred grid.
+  // Reserve its upper bound here, even if forwarding later removes it.
+  bool mayNeedUnpackDestination =
+      deferUnpack &&
+      cast<ShapedType>(op->getResult(0).getType()).getElementType().isF32() &&
+      llvm::any_of(op->getResult(0).getUsers(), [](Operation *user) {
+        return isa<linalg::GenericOp>(user);
+      });
 
   // This search counts the second buffers per operand itself, so the HMX
   // budget is the total, not halved for double buffering.
@@ -519,13 +532,17 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
         const int64_t nTiles = llvm::divideCeil(nTile, context.target.hmxN);
         const int64_t kTiles = llvm::divideCeil(k, context.target.hmxK);
         const int64_t stripBytes = kTiles * context.target.hmxTileBytes;
+        int64_t readoutTiles = deferUnpack ? mTiles * nTiles : 1;
+        int64_t readoutBytes = readoutTiles * context.target.hmxTileBytes;
+        if (mayNeedUnpackDestination && readoutTiles > 1)
+          readoutBytes += llvm::alignTo(mTile * nTile * 2,
+                                        HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES);
         for (bool innerA : {false, true}) {
           for (bool innerB : {false, true}) {
             int64_t aGrid = innerA ? 1 : batchTile * mTiles;
             int64_t bGrid = innerB ? 1 : batchTile * nTiles;
             int64_t bytes = vtcmBytes + (aGrid + bGrid) * stripBytes +
-                            context.target.hmxTileBytes +
-                            context.target.hmxConfigBytes;
+                            readoutBytes + context.target.hmxConfigBytes;
             auto storage = selectInputStorage(
                 bytes, budgetBytes, maxBytes, packCosts,
                 {innerA ? 0 : sharedBytes[0], innerB ? 0 : sharedBytes[1]});
@@ -560,6 +577,7 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
               plan.stageAndPack.push_back(0);
             if (storage->share[1])
               plan.stageAndPack.push_back(1);
+            plan.unpackAfterHmx = deferUnpack && readoutTiles > 1;
             plan.packAtHmx.clear();
             if (innerA)
               plan.packAtHmx.push_back(0);
@@ -569,6 +587,12 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
         }
       }
     }
+  }
+  if (!best && deferUnpack) {
+    // The full output grid may not fit even when a single readout tile
+    // and fused operand packs fit. Try that schedule before generic tiling.
+    return selectHmxTileSizes(context, op, loopUpperBounds,
+                              /*requestDeferred=*/false, plan);
   }
   if (best && !bestNonDMA.empty()) {
     auto diag = op.emitWarning() << "no all-DMA HMX staging tile; selected [";
@@ -627,7 +651,8 @@ LogicalResult planVTCMTiling(const PlanningContext &context,
   std::optional<SmallVector<int64_t>> tileSizes;
   VTCMPlan vtcm;
   if (contract.hmx != LoopTilingScope::Unused)
-    tileSizes = selectHmxTileSizes(context, linalgOp, loopUpperBounds, vtcm);
+    tileSizes = selectHmxTileSizes(context, linalgOp, loopUpperBounds,
+                                   context.options.deferHmxUnpack, vtcm);
   if (!tileSizes)
     tileSizes = determineStagedTileSizes(context, linalgOp, loopUpperBounds);
   if (!tileSizes) {

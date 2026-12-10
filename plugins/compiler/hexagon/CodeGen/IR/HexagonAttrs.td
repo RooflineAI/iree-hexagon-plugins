@@ -42,14 +42,18 @@ def IREEHexagon_LoweringConfigAttr :
     operations.
 
     The hmx stage tiles operations in the HMX pipeline into HMX-sized work. It
-    is set only on the hmx.tensor_unpack created by the HMX conversion, where it
-    selects the batches and HMX output tiles per iteration of the tile grid.
+    is set on tensor_unpack for per-tile unpack, or on tensor_matmul when the
+    whole read-out grid is unpacked after the loop. It selects the batches and
+    HMX output tiles per iteration of the tile grid.
 
     The optional pack_at_hmx list identifies matmul inputs (0 for A, 1 for B)
     to pack inside the HMX output-tile loop. Other inputs are packed once per
     staged VTCM tile. stage_and_pack lists the outer inputs whose private
     staging copy shares its padded grid. Conversion consumes this decision
     before HMX tiling. The two input lists must be disjoint.
+
+    On a contraction, unpack_after_hmx records that the planner budgeted the
+    whole read-out grid. Conversion then anchors HMX tiling on tensor_matmul.
 
     Shared Codegen tiling-level attributes store the sizes, allowing generic
     interface consumers to keep using this configuration.
@@ -63,6 +67,7 @@ def IREEHexagon_LoweringConfigAttr :
     static constexpr llvm::StringLiteral kStageAndPack = "stage_and_pack";
     DenseI64ArrayAttr getStageAndPack() const;
     DenseI64ArrayAttr getPackAtHmx() const;
+    static constexpr llvm::StringLiteral kUnpackAfterHmx = "unpack_after_hmx";
 
     static Attribute getTilingLevelAttr(MLIRContext *ctx,
                                        ArrayRef<int64_t> tileSizes);

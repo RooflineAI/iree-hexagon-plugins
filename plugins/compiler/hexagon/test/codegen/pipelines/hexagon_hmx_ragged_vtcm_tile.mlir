@@ -7,8 +7,21 @@
 
 // RUN: iree-opt \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-expand-hmx-matmul \
+// RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-expand-hmx-matmul \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
+
+// RUN: iree-opt --iree-hexagon-defer-hmx-unpack \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
+// RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-expand-hmx-matmul \
+// RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=DEFERRED
+//
+// The HMX grid candidates do not fit for these prime dimensions. The generic
+// staging fallback retains the single-tile schedule it budgeted.
+// DEFERRED-LABEL: IR Dump After HexagonExpandHmxMatmulPass
+// DEFERRED: hexagonmem.alloc() <alignment = 2048> : memref<1x1x16x32x2xf16, 1>
+// DEFERRED: iree_hexagon.hmx.acc.read
+// DEFERRED: iree_hexagon.hmx.unpack ins(%{{.*}} : memref<16x32x2xf16,
+// DEFERRED-NOT: iree_hexagon.hmx.unpack
 
 // CHECK-LABEL: IR Dump After HexagonExpandHmxMatmulPass
 // CHECK:       scf.for %[[M:[a-z0-9_]+]] = %{{.+}} to %{{.+}} step %c768

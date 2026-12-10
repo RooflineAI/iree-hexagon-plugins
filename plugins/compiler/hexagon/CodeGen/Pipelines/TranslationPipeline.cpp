@@ -74,6 +74,14 @@ static llvm::cl::opt<bool> clHexagonDoubleBufferOuterTileLoops(
                    "N)."),
     llvm::cl::init(true));
 
+static llvm::cl::opt<bool> clHexagonDeferHmxUnpack(
+    "iree-hexagon-defer-hmx-unpack",
+    llvm::cl::desc("Experimentally unpack an unbatched HMX output grid after "
+                   "the HMX tile loop when the packed grid fits in VTCM"),
+    llvm::cl::init(false));
+
+bool isHexagonDeferredHmxUnpackEnabled() { return clHexagonDeferHmxUnpack; }
+
 int64_t getHexagonVTCMTileBudgetBytes() { return clHexagonVTCMTileBudgetBytes; }
 
 bool isHexagonHmxInPlaceEnabled() { return clEnableHmxInPlace; }

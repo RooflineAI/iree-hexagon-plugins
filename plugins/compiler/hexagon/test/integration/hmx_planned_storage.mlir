@@ -3,6 +3,12 @@
 
 // RUN: iree-compile %s --iree-hal-target-device=hexagon --iree-hexagon-v=79 --iree-opt-data-tiling=false --iree-hexagon-vtcm-capacity-bytes=32768 --iree-hexagon-enable-hmx-in-place --compile-to=executable-configurations --mlir-print-assume-verified -o - | FileCheck %s --check-prefix=REUSED
 
+// RUN: iree-compile %s --iree-hal-target-device=hexagon --iree-hexagon-v=79 --iree-opt-data-tiling=false --iree-hexagon-vtcm-capacity-bytes=4194304 --iree-hexagon-enable-hmx-in-place --mlir-print-assume-verified --mlir-disable-threading --iree-hexagon-defer-hmx-unpack=true --mlir-print-ir-after=iree-hexagon-convert-matmul-to-hmx --mlir-print-ir-before=iree-hexagon-vtcm-tiling --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources -o %t.vmfb 2>&1 | FileCheck %s --check-prefix=DEFER
+
+// DEFER: linalg.matmul {{.*}}stage_and_pack = [0, 1]{{.*}}unpack_after_hmx
+// DEFER-COUNT-2: iree_hexagon.hmx.tensor_pack {{.*}}stage_in_place
+// DEFER: vtcm_bytes = 26624
+
 // CHECK: linalg.matmul {{.*}}stage_and_pack = [0, 1]{{.*}}vtcm = [64, 64, 64]
 // CHECK: vtcm_bytes = 28672
 // OFF: linalg.matmul {{.*}}vtcm = [32, 32, 64]

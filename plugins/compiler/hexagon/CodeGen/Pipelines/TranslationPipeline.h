@@ -18,6 +18,7 @@ void buildHexagonTranslationPassPipeline(
     mlir::OpPassManager &passManager,
     const HexagonPipelineOptions &pipelineOptions = HexagonPipelineOptions{});
 
+bool isHexagonDeferredHmxUnpackEnabled();
 int64_t getHexagonVTCMTileBudgetBytes();
 bool isHexagonHmxInPlaceEnabled();
 int64_t getHexagonHmxVTCMTileBudgetBytes();

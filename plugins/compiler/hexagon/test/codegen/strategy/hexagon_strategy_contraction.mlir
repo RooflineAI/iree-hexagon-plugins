@@ -1,9 +1,8 @@
 // Test written to reflect current Hexagon selector policy.
 //
-// This file exercises the non-VTCM, non-HMX strategy policies.
+// This file exercises the non-HMX strategy policies.
 //
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling=false \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s | FileCheck %s
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
@@ -18,7 +17,7 @@ func.func @matmul_dispatch(%lhs: tensor<128x128xf32>, %rhs: tensor<128x128xf32>)
 // TileToVectorSize, so it takes the root's fusion tile exactly.
 
 // CHECK-DAG: #[[FILL:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [8, 32]>
-// CHECK-DAG: #[[MATMUL:.+]] = #iree_hexagon.lowering_config<cache_parallel = [64, 64, 0], distribution = [0, 0, 0], vector_common_parallel = [8, 32, 0], vector_reduction = [0, 0, 8]>
+// CHECK-DAG: #[[MATMUL:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0], vector_common_parallel = [8, 32, 0], vector_reduction = [0, 0, 8], vtcm = [128, 128, 128]>
 // CHECK-NOT: #iree_hexagon.lowering_config
 // CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>, {enable_loop_peeling}>
 // CHECK: func.func @matmul_dispatch(
@@ -38,7 +37,7 @@ func.func @matmul_512x49x4608_dispatch(%lhs: tensor<512x4608xf32>, %rhs: tensor<
   return %result : tensor<512x49xf32>
 }
 // CHECK-DAG: #[[FILL:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [8, 32]>
-// CHECK-DAG: #[[MATMUL:.+]] = #iree_hexagon.lowering_config<cache_parallel = [64, 49, 0], distribution = [0, 0, 0], vector_common_parallel = [8, 32, 0], vector_reduction = [0, 0, 8]>
+// CHECK-DAG: #[[MATMUL:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0], vector_common_parallel = [8, 32, 0], vector_reduction = [0, 0, 8], vtcm = [32, 24, 4608]>
 // CHECK-NOT: #iree_hexagon.lowering_config
 // CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>, {enable_loop_peeling}>
 // CHECK: func.func @matmul_512x49x4608_dispatch(
@@ -57,7 +56,7 @@ func.func @batch_matmul_dispatch(%lhs: tensor<4x128x128xf32>, %rhs: tensor<4x128
   return %result : tensor<4x128x128xf32>
 }
 // CHECK-DAG: #[[FILL:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 8, 32]>
-// CHECK-DAG: #[[MATMUL:.+]] = #iree_hexagon.lowering_config<cache_parallel = [1, 64, 64, 0], distribution = [0, 0, 0, 0], vector_common_parallel = [1, 8, 32, 0], vector_reduction = [0, 0, 0, 8]>
+// CHECK-DAG: #[[MATMUL:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0, 0], vector_common_parallel = [1, 8, 32, 0], vector_reduction = [0, 0, 0, 8], vtcm = [4, 128, 128, 128]>
 // CHECK-NOT: #iree_hexagon.lowering_config
 // CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>, {enable_loop_peeling}>
 // CHECK: func.func @batch_matmul_dispatch(
@@ -104,7 +103,7 @@ func.func @batch_matmul_transposed_rhs_dispatch(%lhs: tensor<4x64x128xf32>, %rhs
   return %result : tensor<4x64x64xf32>
 }
 // CHECK-DAG: #[[FILL:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1, 1]>
-// CHECK-DAG: #[[MATMUL:.+]] = #iree_hexagon.lowering_config<cache_parallel = [1, 64, 64, 0], distribution = [0, 0, 0, 0], vector_common_parallel = [1, 1, 1, 0], vector_reduction = [0, 0, 0, 32]>
+// CHECK-DAG: #[[MATMUL:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0, 0], vector_common_parallel = [1, 1, 1, 0], vector_reduction = [0, 0, 0, 32], vtcm = [4, 64, 64, 128]>
 // CHECK-NOT: #iree_hexagon.lowering_config
 // CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>, {enable_loop_peeling}>
 // CHECK: func.func @batch_matmul_transposed_rhs_dispatch(
@@ -138,7 +137,7 @@ func.func @multi_m_contraction_dispatch(%lhs: tensor<192x256x128xf32>, %rhs: ten
   %inserted = tensor.insert_slice %result into %padded[1, 1, 0] [192, 256, 64] [1, 1, 1] : tensor<192x256x64xf32> into tensor<194x258x64xf32>
   return %inserted : tensor<194x258x64xf32>
 }
-// CHECK-DAG: #[[MATMUL:.+]] = #iree_hexagon.lowering_config<cache_parallel = [1, 64, 64, 0], distribution = [0, 0, 0, 0], vector_common_parallel = [1, 8, 32, 0], vector_reduction = [0, 0, 0, 8]>
+// CHECK-DAG: #[[MATMUL:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0, 0], vector_common_parallel = [1, 8, 32, 0], vector_reduction = [0, 0, 0, 8], vtcm = [4, 256, 64, 128]>
 // CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>, {enable_loop_peeling}>
 // CHECK: func.func @multi_m_contraction_dispatch(
 // CHECK-SAME: translation_info = #[[TRANSLATION]]

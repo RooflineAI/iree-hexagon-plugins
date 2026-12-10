@@ -3,7 +3,6 @@
 // producer before the root is tiled at its inner-parallel level.
 //
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling=false \
 // RUN:   --mlir-disable-threading \
 // RUN:   --mlir-print-ir-after=iree-hexagon-tile-and-fuse-producer-consumer \
 // RUN:   --mlir-print-ir-module-scope \

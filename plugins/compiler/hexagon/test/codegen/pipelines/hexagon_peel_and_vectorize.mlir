@@ -8,7 +8,7 @@
 // at IREE revision a45adeaa6115e446c898e6eb21fb6edc0e65ddc4.
 // Uses the Hexagon pipeline/target and checks the peeling and vectorization stages.
 // The AArch64 scalable case is omitted; a local peeling-off control is added.
-// RUN: iree-opt --pass-pipeline='builtin.module(func.func(iree-hexagon-lower-executable-target))' --iree-hexagon-enable-vtcm-tiling=false --iree-hexagon-enable-hmx-matmul=false --mlir-print-ir-before=iree-hexagon-lower-executable-target --mlir-print-ir-after=iree-hexagon-peel,iree-codegen-generic-vectorization --split-input-file %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: iree-opt --pass-pipeline='builtin.module(func.func(iree-hexagon-lower-executable-target))' --mlir-print-ir-before=iree-hexagon-lower-executable-target --mlir-print-ir-after=iree-hexagon-peel,iree-codegen-generic-vectorization --split-input-file %s -o /dev/null 2>&1 | FileCheck %s
 
 // CHECK-LABEL: IR Dump After HexagonPeelPass
 // CHECK: func.func @no_peel_static_matmul(

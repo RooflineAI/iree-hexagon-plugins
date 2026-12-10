@@ -4,11 +4,10 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""The Hexagon compilation configurations exercised by these tests."""
+"""The Hexagon compilation exercised by these tests."""
 
 from __future__ import annotations
 
-import dataclasses
 import subprocess
 from pathlib import Path
 
@@ -24,31 +23,9 @@ BASE_FLAGS: tuple[str, ...] = (
 )
 
 
-@dataclasses.dataclass(frozen=True)
-class CompileCase:
-    name: str
-    extra_flags: tuple[str, ...] = ()
-
-    def flags(self, model_flags: tuple[str, ...] = ()) -> list[str]:
-        return [*BASE_FLAGS, *self.extra_flags, *model_flags]
-
-
-COMPILE_CASES: tuple[CompileCase, ...] = (
-    CompileCase(
-        name="hexagon-vtcm-hmx",
-        extra_flags=(
-            "--iree-hexagon-enable-vtcm-tiling=true",
-            "--iree-hexagon-enable-hmx-matmul=true",
-        ),
-    ),
-)
-
-COMPILE_CASES_BY_NAME = {case.name: case for case in COMPILE_CASES}
-COMPILE_CASE_NAMES = tuple(COMPILE_CASES_BY_NAME)
-
-# Every model exercises these Hexagon configurations unless its manifest
-# deliberately narrows the matrix.
-DEFAULT_COMPILE_CASE_NAMES = ("hexagon-vtcm-hmx",)
+def compile_flags(model_flags: tuple[str, ...] = ()) -> list[str]:
+    """The iree-compile flags for a model: the shared ones, then its own."""
+    return [*BASE_FLAGS, *model_flags]
 
 
 # Where a model's weights go. `embedded` keeps them in the vmfb. `external`
@@ -80,7 +57,6 @@ def compile_model(
     iree_compile: Path,
     model_mlir: Path,
     output_vmfb: Path,
-    compile_case: CompileCase,
     log_file: Path | None = None,
     linker: Path | None = None,
     model_flags: tuple[str, ...] = (),
@@ -96,7 +72,7 @@ def compile_model(
         str(model_mlir),
         "-o",
         str(output_vmfb),
-        *compile_case.flags(model_flags),
+        *compile_flags(model_flags),
         *(linker_flags(linker) if linker is not None else []),
         *extra_flags,
     ]
@@ -109,7 +85,7 @@ def compile_model(
         detail = f"see {log_file}" if log_file is not None else log[-4000:]
         raise CompilationError(
             f"iree-compile failed with exit code {result.returncode} for "
-            f"{model_mlir} (case '{compile_case.name}'): {detail}",
+            f"{model_mlir}: {detail}",
             log=log,
         )
     if not output_vmfb.exists():

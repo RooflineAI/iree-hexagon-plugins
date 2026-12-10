@@ -79,9 +79,9 @@ def HexagonConvertMatmulToHmxPass :
       into VTCM. Static, ragged, and bounded dynamic dimensions are padded to
       complete HMX tiles by the pack kernels. Results may be f16 or f32.
       Consumes stage_and_pack on the original matmul. Each listed input must
-      have a private staging copy. Its source feeds one tensor_stage_pack
-      outside the HMX loop; the result owns a padded VTCM grid. Bufferization
-      copies into the grid's compact prefix and packs there in place.
+      have a private staging copy. Its source feeds a tensor_pack marked
+      stage_in_place outside the HMX loop. Bufferization copies into the
+      compact prefix of its padded VTCM destination and packs there in place.
       Decides each read-out's mode: with a +0.0 fill init and K whole, an f32
       result is overwritten and a result only rounded to f16 is narrowed (its
       truncf absorbed), the fill erased; otherwise it accumulates.
@@ -133,23 +133,6 @@ def HexagonExpandHmxMatmulPass :
   }];
 }
 
-def HexagonShareHmxTileStoragePass :
-    InterfacePass<"iree-hexagon-share-hmx-tile-storage",
-                  "mlir::FunctionOpInterface"> {
-  let summary = "Reuse the accumulator readout grid for compact f16 overwrite-unpack";
-  let description = [{
-    After bufferization, match a private compact output and an owned padded
-    grid. All matmul writes to the grid must precede unpack, including writes
-    through subviews in sequential loops. Only subsequent output copies may
-    observe the compact alias. Accumulating destinations retain both buffers.
-  }];
-  let options = [
-    Option<"includeGeneralGrids", "include-general-grids", "bool", "false",
-           "Also select grid permutations and padded panels when prioritizing VTCM capacity">
-  ];
-  let dependentDialects = ["memref::MemRefDialect"];
-}
-
 def HexagonLinkExecutablesPass :
     Pass<"iree-hexagon-link-executables", "mlir::ModuleOp"> {
   let summary = "Links Hexagon HAL executables within the top-level program module";
@@ -182,7 +165,9 @@ def HexagonLowerVTCMStagingPass :
                   "mlir::FunctionOpInterface"> {
   let summary = [{
       Lower iree_hexagon VTCM staging ops to bufferization.alloc_tensor,
-      preserving copies and materializing VTCM allocations.
+      preserving copies and materializing VTCM allocations. For an eligible
+      terminal overwrite-unpack, expose the private readout grid as a writable
+      buffer and copy the compact result from the same VTCM allocation.
   }];
 }
 

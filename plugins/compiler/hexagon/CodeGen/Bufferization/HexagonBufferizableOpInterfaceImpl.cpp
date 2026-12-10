@@ -34,59 +34,29 @@ static void alignTileAllocation(RewriterBase &rewriter, Value value) {
   }
 }
 
-// The single result owns its storage. The source is read during staging and
-// never aliases the result, including when both reside in VTCM.
-struct StagePackInterface
-    : BufferizableOpInterface::ExternalModel<StagePackInterface,
-                                             TensorHmxStagePackOp> {
-  bool bufferizesToAllocation(Operation *, Value) const { return true; }
-  bool bufferizesToMemoryRead(Operation *, OpOperand &,
-                              const bufferization::AnalysisState &) const {
-    return true;
-  }
-  bool bufferizesToMemoryWrite(Operation *, OpOperand &,
-                               const bufferization::AnalysisState &) const {
-    return false;
-  }
-  AliasingValueList
-  getAliasingValues(Operation *, OpOperand &,
-                    const bufferization::AnalysisState &) const {
-    return {};
-  }
-
-  FailureOr<BufferLikeType> getBufferType(Operation *op, Value,
-                                          const BufferizationOptions &,
-                                          const BufferizationState &,
-                                          SmallVector<Value> &) const {
-    return cast<BufferLikeType>(
-        cast<TensorHmxStagePackOp>(op).getStorageType());
-  }
-
-  LogicalResult bufferize(Operation *op, RewriterBase &rewriter,
-                          const BufferizationOptions &options,
-                          BufferizationState &state) const {
-    auto pack = cast<TensorHmxStagePackOp>(op);
-    auto src = getBuffer(rewriter, pack.getSource(), options, state);
-    if (failed(src))
-      return failure();
-    Location loc = op->getLoc();
-    auto type = pack.getStorageType();
-    auto grid = memref::AllocOp::create(rewriter, loc, type);
-    grid.setAlignment(kHmxAlignment);
-    auto shape = pack.getSource().getType().getShape();
-    auto logicalType =
-        MemRefType::get(shape, type.getElementType(),
-                        MemRefLayoutAttrInterface{}, type.getMemorySpace());
-    Value compact = createHmxCompactView(rewriter, loc, grid, logicalType);
-    memref::CopyOp::create(rewriter, loc, *src, compact);
-    auto matrix = shape.take_back(2);
-    bool transpose = pack.getDim() == 1;
-    HmxPackInPlaceOp::create(rewriter, loc, grid, matrix[transpose],
-                             matrix[!transpose], transpose);
-    replaceOpWithBufferizedValues(rewriter, op, grid.getResult());
-    return success();
-  }
-};
+// A staged pack uses the destination chosen by one-shot bufferization. Its
+// compact view covers only logical elements; the kernel writes the full grid.
+static LogicalResult stageAndPack(RewriterBase &rewriter, TensorHmxPackOp pack,
+                                  Value source, Value dest) {
+  auto grid = dest.getDefiningOp<memref::AllocOp>();
+  if (!grid || !grid.getType().getLayout().isIdentity())
+    return pack.emitOpError("stage_in_place requires a full, privately "
+                            "allocated contiguous VTCM destination");
+  if (failed(verifyHmxBufferInVTCM(pack, dest, "destination")))
+    return failure();
+  auto shape = pack.getSource().getType().getShape();
+  auto logicalType = MemRefType::get(shape, grid.getType().getElementType(),
+                                     MemRefLayoutAttrInterface{},
+                                     grid.getType().getMemorySpace());
+  Location loc = pack.getLoc();
+  Value compact = createHmxCompactView(rewriter, loc, dest, logicalType);
+  memref::CopyOp::create(rewriter, loc, source, compact);
+  auto matrix = shape.take_back(2);
+  HmxPackOp::create(rewriter, loc, dest, Value{}, pack.getDimAttr(),
+                    rewriter.getI64IntegerAttr(matrix[pack.getDim()]),
+                    rewriter.getI64IntegerAttr(matrix[1 - pack.getDim()]));
+  return success();
+}
 
 // Generic bufferization for tensor-level HMX ops. These ops are pure tensor
 // destination-passing-style operations; bufferization materializes the matching
@@ -149,6 +119,20 @@ struct HmxDpsOpInterface
     // The buffer op has the same inherent properties (layout, mode) as the
     // tensor op. They are not in `getAttrs()`, so copy them explicitly: a
     // dropped mode would silently default to accumulate.
+    if constexpr (std::is_same_v<TensorOpTy, TensorHmxPackOp>) {
+      auto pack = cast<TensorHmxPackOp>(op);
+      if (pack.getStageInPlace()) {
+        if (failed(stageAndPack(rewriter, pack, bufferOperands.front(),
+                                initBuffer)))
+          return failure();
+      } else {
+        HmxPackOp::create(rewriter, op->getLoc(), bufferOperands.front(),
+                          initBuffer, pack.getDimAttr(), IntegerAttr{},
+                          IntegerAttr{});
+      }
+      replaceOpWithBufferizedValues(rewriter, op, initBuffer);
+      return success();
+    }
     OperationState newState(op->getLoc(), BufferOpTy::getOperationName());
     if constexpr (std::is_same_v<TensorOpTy, TensorHmxUnpackOp>) {
       auto unpack = cast<TensorHmxUnpackOp>(op);
@@ -179,7 +163,6 @@ void registerBufferizableOpInterfaceExternalModels(DialectRegistry &registry) {
   registry.addExtension(+[](MLIRContext *ctx, IREEHexagonDialect *dialect) {
     TensorHmxMatmulOp::attachInterface<
         HmxDpsOpInterface<TensorHmxMatmulOp, HmxMatmulOp>>(*ctx);
-    TensorHmxStagePackOp::attachInterface<StagePackInterface>(*ctx);
     TensorHmxPackOp::attachInterface<
         HmxDpsOpInterface<TensorHmxPackOp, HmxPackOp>>(*ctx);
     TensorHmxUnpackOp::attachInterface<

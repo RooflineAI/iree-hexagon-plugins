@@ -14,11 +14,13 @@
 #include "hexagon/Common/Common.h"
 #include "hexagon/Conversion/LinalgToLLVM/Common.h"
 #include "hexagon/Conversion/LinalgToLLVM/VTCMTilingOptions.h"
+#include "hexagon/dsp/rt/vtcm_allocation.h"
 #include "iree/compiler/Dialect/TensorExt/IR/TensorExtOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <tuple>
 
@@ -307,25 +309,68 @@ static StagingTransfer getStagingTransfer(OpOperand &operand, AffineMap map,
           isOutput};
 }
 
-// A whole, statically shaped dispatch input can be copied directly into an
-// owned packed grid. A second tensor use can survive VTCM tiling as another
-// observer of the same compact stage.
-static bool canStageAndPack(Value input, AffineMap map, unsigned rowLoop,
-                            HmxTileStorage policy) {
-  if (policy == HmxTileStorage::Off || !input.hasOneUse() ||
+enum class InputPackCost { Disjoint, Specialized, General };
+
+// A whole, statically shaped dispatch input can be copied into an owned grid.
+// A second use can survive VTCM tiling as another observer of the compact copy.
+static InputPackCost classifyInputPack(Value input, AffineMap map,
+                                       unsigned rowLoop, bool enabled) {
+  if (!enabled || !input.hasOneUse() ||
       !input.getDefiningOp<IREE::TensorExt::DispatchTensorLoadOp>())
-    return false;
+    return InputPackCost::Disjoint;
   auto type = cast<RankedTensorType>(input.getType());
   if (!type.hasStaticShape() ||
       !(type.getRank() == 2 ||
         (type.getRank() == 3 && type.getDimSize(0) == 1)))
-    return false;
+    return InputPackCost::Disjoint;
   auto shape = type.getShape().take_back(2);
   bool transpose = map.getResult(map.getNumResults() - 2) !=
                    getAffineDimExpr(rowLoop, input.getContext());
-  return IREE::Hexagon::supportsHmxInPlaceShape(
-      shape[transpose], shape[!transpose], transpose,
-      policy == HmxTileStorage::Capacity);
+  int64_t rows = shape[transpose], cols = shape[!transpose];
+  if (IREE::Hexagon::supportsHmxInPlaceShape(rows, cols, transpose, false))
+    return InputPackCost::Specialized;
+  if (IREE::Hexagon::supportsHmxInPlaceShape(rows, cols, transpose, true))
+    return InputPackCost::General;
+  return InputPackCost::Disjoint;
+}
+
+struct InputStoragePlan {
+  int64_t bytes;
+  unsigned generalPacks;
+  std::array<bool, 2> share;
+};
+
+// Specialized panels can always reuse eligible staging. A general permutation
+// costs extra kernel work: use the fewest such permutations that fit the
+// budget, or the hard limit if this tile must exceed the soft budget.
+static std::optional<InputStoragePlan>
+selectInputStorage(int64_t disjointBytes, int64_t budget, int64_t limit,
+                   const std::array<InputPackCost, 2> &costs,
+                   const std::array<int64_t, 2> &savings) {
+  InputStoragePlan plan{disjointBytes, 0, {}};
+  std::array<int64_t, 2> generalSavings{};
+  for (unsigned i = 0; i < costs.size(); ++i) {
+    if (costs[i] == InputPackCost::Specialized && savings[i]) {
+      plan.bytes -= savings[i];
+      plan.share[i] = true;
+    } else if (costs[i] == InputPackCost::General) {
+      generalSavings[i] = savings[i];
+    }
+  }
+  const int64_t minimum = plan.bytes - generalSavings[0] - generalSavings[1];
+  if (minimum > limit)
+    return std::nullopt;
+  const int64_t target = minimum <= budget ? std::min(budget, limit) : limit;
+  // Taking the larger saving first minimizes the number of general kernels.
+  unsigned first = generalSavings[1] > generalSavings[0] ? 1 : 0;
+  for (unsigned i : {first, 1u - first}) {
+    if (plan.bytes <= target)
+      break;
+    plan.share[i] = true;
+    plan.bytes -= generalSavings[i];
+    ++plan.generalPacks;
+  }
+  return plan;
 }
 
 /// Returns VTCM tile sizes for an HMX matmul root, or std::nullopt if `op` is
@@ -387,14 +432,14 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
                                     context.options.vtcmCapacityBytes);
 
   std::optional<SmallVector<int64_t>> best;
-  std::tuple<bool, bool, bool, int64_t, int64_t, int64_t> bestRank;
+  std::tuple<bool, bool, bool, int64_t, int64_t, int64_t, unsigned> bestRank;
   SmallVector<std::pair<unsigned, MemRefType>> bestNonDMA;
   auto maps = op.getIndexingMapsArray();
-  const std::array<bool, 2> shareable = {
-      canStageAndPack(op->getOperand(0), maps[0], m,
-                      context.options.hmxTileStorage),
-      canStageAndPack(op->getOperand(1), maps[1], dimensions->k.front(),
-                      context.options.hmxTileStorage)};
+  const std::array<InputPackCost, 2> packCosts = {
+      classifyInputPack(op->getOperand(0), maps[0], m,
+                        context.options.enableHmxInPlace),
+      classifyInputPack(op->getOperand(1), maps[1], dimensions->k.front(),
+                        context.options.enableHmxInPlace)};
 
   auto staticRanges = op.getStaticLoopRanges();
   auto strides = llvm::map_to_vector(
@@ -458,10 +503,16 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
           // Only invariant inputs are guaranteed one staging slot. Keep
           // charging every DMA slot for varying operands and separate storage
           // for inner packs.
-          if (idx < shareable.size() && invariant && shareable[idx])
-            sharedBytes[idx] = bytes;
+          // The DSP rounds each compact allocation separately. Copy traffic
+          // uses the logical byte count; sharing eliminates a whole allocation
+          // slot.
+          int64_t slotBytes =
+              llvm::alignTo(bytes, HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES);
+          if (idx < packCosts.size() && invariant)
+            sharedBytes[idx] = slotBytes;
           // count invariant tiles only once
-          vtcmBytes += (doubleBuffering && !invariant) ? 2 * bytes : bytes;
+          vtcmBytes +=
+              (doubleBuffering && !invariant) ? 2 * slotBytes : slotBytes;
           trafficBytes += invariant ? bytes : bytes * numTiles;
         }
         const int64_t mTiles = llvm::divideCeil(mTile, context.target.hmxM);
@@ -475,9 +526,10 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
             int64_t bytes = vtcmBytes + (aGrid + bGrid) * stripBytes +
                             context.target.hmxTileBytes +
                             context.target.hmxConfigBytes;
-            bytes -=
-                (innerA ? 0 : sharedBytes[0]) + (innerB ? 0 : sharedBytes[1]);
-            if (bytes > maxBytes)
+            auto storage = selectInputStorage(
+                bytes, budgetBytes, maxBytes, packCosts,
+                {innerA ? 0 : sharedBytes[0], innerB ? 0 : sharedBytes[1]});
+            if (!storage)
               continue;
             // Each inner pack produces one strip per output tile. An outer
             // pack shares all its strips across the other output dimension;
@@ -493,19 +545,20 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
                     ? numTiles * batchTile * mTiles * nTiles
                     : bGrid *
                           ((wholeBatch && nTile == ranges[n]) ? 1 : numTiles);
-            auto rank = std::make_tuple(
-                !nonDMA.empty(), bytes > budgetBytes, multipleDescriptors,
-                trafficBytes + (aPacks + bPacks) * stripBytes, numTiles,
-                -nTile);
+            auto rank =
+                std::make_tuple(!nonDMA.empty(), storage->bytes > budgetBytes,
+                                multipleDescriptors,
+                                trafficBytes + (aPacks + bPacks) * stripBytes,
+                                numTiles, -nTile, storage->generalPacks);
             if (best && rank >= bestRank)
               continue;
             best = tiles;
             bestRank = rank;
             bestNonDMA = nonDMA;
             plan.stageAndPack.clear();
-            if (!innerA && sharedBytes[0])
+            if (storage->share[0])
               plan.stageAndPack.push_back(0);
-            if (!innerB && sharedBytes[1])
+            if (storage->share[1])
               plan.stageAndPack.push_back(1);
             plan.packAtHmx.clear();
             if (innerA)

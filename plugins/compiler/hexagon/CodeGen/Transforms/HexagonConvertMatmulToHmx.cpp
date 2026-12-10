@@ -309,15 +309,15 @@ static LogicalResult rewriteMatmulToHmx(IRRewriter &rewriter,
     auto sourceType = cast<RankedTensorType>(source.getType());
     auto gridType =
         getHmxTileGridType(batchShape, rows, cols, sourceType.getElementType());
-    if (shared && llvm::is_contained(shared.asArrayRef(), index)) {
-      auto staged = source.getDefiningOp<IREE::Hexagon::StageToVTCMOp>();
-      return IREE::Hexagon::TensorHmxStagePackOp::create(
-          rewriter, loc, gridType, staged.getSource(), interleaveDim);
-    }
+    bool stageInPlace =
+        shared && llvm::is_contained(shared.asArrayRef(), index);
+    if (stageInPlace)
+      source = source.getDefiningOp<IREE::Hexagon::StageToVTCMOp>().getSource();
     Value destination = createVtcmEmpty(gridType);
     return IREE::Hexagon::TensorHmxPackOp::create(
-               rewriter, loc, TypeRange{destination.getType()}, source,
-               destination, rewriter.getI64IntegerAttr(interleaveDim))
+               rewriter, loc, gridType, source, destination,
+               rewriter.getI64IntegerAttr(interleaveDim),
+               stageInPlace ? rewriter.getUnitAttr() : UnitAttr{})
         .getResult();
   };
 

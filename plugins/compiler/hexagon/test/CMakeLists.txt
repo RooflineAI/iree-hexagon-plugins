@@ -115,6 +115,7 @@ iree_lit_test_suite(
     "target/merged_dispatches_in_place.mlir"
     "target/merged_dispatches_in_place_chain.mlir"
     "target/merged_dispatches_resident.mlir"
+    "target/merged_dispatches_resident_escape.mlir"
     "target/merged_dispatches_resident_partitions.mlir"
     "target/merged_dispatches_resident_partitions_workers.mlir"
     "target/merged_dispatches_tail.mlir"

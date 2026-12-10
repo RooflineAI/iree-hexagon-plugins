@@ -34,6 +34,60 @@ static void alignTileAllocation(RewriterBase &rewriter, Value value) {
   }
 }
 
+// The single result owns its storage. The source is read during staging and
+// never aliases the result, including when both reside in VTCM.
+struct StagePackInterface
+    : BufferizableOpInterface::ExternalModel<StagePackInterface,
+                                             TensorHmxStagePackOp> {
+  bool bufferizesToAllocation(Operation *, Value) const { return true; }
+  bool bufferizesToMemoryRead(Operation *, OpOperand &,
+                              const bufferization::AnalysisState &) const {
+    return true;
+  }
+  bool bufferizesToMemoryWrite(Operation *, OpOperand &,
+                               const bufferization::AnalysisState &) const {
+    return false;
+  }
+  AliasingValueList
+  getAliasingValues(Operation *, OpOperand &,
+                    const bufferization::AnalysisState &) const {
+    return {};
+  }
+
+  FailureOr<BufferLikeType> getBufferType(Operation *op, Value,
+                                          const BufferizationOptions &,
+                                          const BufferizationState &,
+                                          SmallVector<Value> &) const {
+    return cast<BufferLikeType>(
+        cast<TensorHmxStagePackOp>(op).getStorageType());
+  }
+
+  LogicalResult bufferize(Operation *op, RewriterBase &rewriter,
+                          const BufferizationOptions &options,
+                          BufferizationState &state) const {
+    auto pack = cast<TensorHmxStagePackOp>(op);
+    auto src = getBuffer(rewriter, pack.getSource(), options, state);
+    if (failed(src))
+      return failure();
+    Location loc = op->getLoc();
+    auto type = pack.getStorageType();
+    auto grid = memref::AllocOp::create(rewriter, loc, type);
+    grid.setAlignment(kHmxAlignment);
+    auto shape = pack.getSource().getType().getShape();
+    auto logicalType =
+        MemRefType::get(shape, type.getElementType(),
+                        MemRefLayoutAttrInterface{}, type.getMemorySpace());
+    Value compact = createHmxCompactView(rewriter, loc, grid, logicalType);
+    memref::CopyOp::create(rewriter, loc, *src, compact);
+    auto matrix = shape.take_back(2);
+    bool transpose = pack.getDim() == 1;
+    HmxPackInPlaceOp::create(rewriter, loc, grid, matrix[transpose],
+                             matrix[!transpose], transpose);
+    replaceOpWithBufferizedValues(rewriter, op, grid.getResult());
+    return success();
+  }
+};
+
 // Generic bufferization for tensor-level HMX ops. These ops are pure tensor
 // destination-passing-style operations; bufferization materializes the matching
 // side-effecting buffer op and replaces the tensor result with the init buffer.
@@ -125,6 +179,7 @@ void registerBufferizableOpInterfaceExternalModels(DialectRegistry &registry) {
   registry.addExtension(+[](MLIRContext *ctx, IREEHexagonDialect *dialect) {
     TensorHmxMatmulOp::attachInterface<
         HmxDpsOpInterface<TensorHmxMatmulOp, HmxMatmulOp>>(*ctx);
+    TensorHmxStagePackOp::attachInterface<StagePackInterface>(*ctx);
     TensorHmxPackOp::attachInterface<
         HmxDpsOpInterface<TensorHmxPackOp, HmxPackOp>>(*ctx);
     TensorHmxUnpackOp::attachInterface<

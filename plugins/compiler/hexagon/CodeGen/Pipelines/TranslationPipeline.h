@@ -11,6 +11,7 @@
 #define IREE_HEXAGON_CODEGEN_TRANSLATIONPIPELINE_H_
 
 #include "hexagon/CodeGen/Passes.h"
+#include "hexagon/CodeGen/TargetConfig.h"
 
 namespace mlir::iree_compiler::hexagon::codegen {
 
@@ -20,6 +21,7 @@ void buildHexagonTranslationPassPipeline(
 
 bool isHexagonDeferredHmxUnpackEnabled();
 int64_t getHexagonVTCMTileBudgetBytes();
+HmxTileStorage getHmxTileStorage();
 int64_t getHexagonHmxVTCMTileBudgetBytes();
 int64_t getHexagonVTCMCapacityBytes();
 bool isHexagonDoubleBufferingEnabled();

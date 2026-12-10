@@ -35,28 +35,71 @@ static bool iree_llm_chat_split_at(iree_string_view_t text,
   return true;
 }
 
+// Returns how often |needle| occurs in |value|.
+static iree_host_size_t iree_llm_chat_count(iree_string_view_t value,
+                                            iree_string_view_t needle) {
+  iree_host_size_t count = 0;
+  iree_host_size_t position = 0;
+  while ((position = iree_llm_chat_find(value, needle)) !=
+         IREE_STRING_VIEW_NPOS) {
+    ++count;
+    value = iree_string_view_remove_prefix(value, position + needle.size);
+  }
+  return count;
+}
+
+// Whether |value| holds |needle|.
+static bool iree_llm_chat_contains(iree_string_view_t value,
+                                   iree_string_view_t needle) {
+  return iree_llm_chat_find(value, needle) != IREE_STRING_VIEW_NPOS;
+}
+
+#define IREE_LLM_CHAT_MEDIA_MARKER IREE_SV("{media}")
+
 iree_status_t
 iree_llm_chat_template_parse(iree_string_view_t text,
                              iree_llm_chat_template_t *out_chat_template) {
   out_chat_template->preamble = iree_string_view_empty();
+  out_chat_template->separator = iree_string_view_empty();
   const iree_string_view_t turn_marker = IREE_SV("{turn}");
+  const iree_string_view_t begin_marker = IREE_SV("{begin}");
   const iree_string_view_t prompt_marker = IREE_SV("{prompt}");
-  iree_string_view_t turn = text;
-  if (iree_llm_chat_split_at(text, turn_marker, &out_chat_template->preamble,
-                             &turn) &&
-      iree_llm_chat_find(turn, turn_marker) != IREE_STRING_VIEW_NPOS) {
+  if (iree_llm_chat_count(text, turn_marker) > 1 ||
+      iree_llm_chat_count(text, begin_marker) > 1) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "the chat template has more than one {turn}");
+                            "the chat template has more than one {turn} or "
+                            "{begin}");
   }
-  if (iree_llm_chat_find(out_chat_template->preamble, prompt_marker) !=
-          IREE_STRING_VIEW_NPOS ||
-      !iree_llm_chat_split_at(turn, prompt_marker, &out_chat_template->prefix,
-                              &out_chat_template->suffix) ||
-      iree_llm_chat_find(out_chat_template->suffix, prompt_marker) !=
-          IREE_STRING_VIEW_NPOS) {
+  iree_string_view_t turn = text;
+  iree_llm_chat_split_at(text, turn_marker, &out_chat_template->preamble,
+                         &turn);
+  if (iree_llm_chat_contains(out_chat_template->preamble, begin_marker)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "the chat template has {begin} before {turn}");
+  }
+  iree_string_view_t body = turn;
+  iree_llm_chat_split_at(turn, begin_marker, &out_chat_template->separator,
+                         &body);
+  if (iree_llm_chat_count(text, prompt_marker) != 1 ||
+      !iree_llm_chat_split_at(body, prompt_marker, &out_chat_template->prefix,
+                              &out_chat_template->suffix)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "the chat template must hold {prompt} exactly "
-                            "once, after any {turn}");
+                            "once, after any {turn} and {begin}");
+  }
+  const iree_host_size_t media =
+      iree_llm_chat_count(text, IREE_LLM_CHAT_MEDIA_MARKER);
+  if (media > 1) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "the chat template has more than one {media}");
+  }
+  if (media != iree_llm_chat_count(out_chat_template->prefix,
+                                   IREE_LLM_CHAT_MEDIA_MARKER) +
+                   iree_llm_chat_count(out_chat_template->suffix,
+                                       IREE_LLM_CHAT_MEDIA_MARKER)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "the chat template's {media} must be after {turn} "
+                            "and {begin}");
   }
   return iree_ok_status();
 }
@@ -83,33 +126,63 @@ void iree_llm_chat_template_deinitialize(
   memset(chat_template, 0, sizeof(*chat_template));
 }
 
+// Appends |text| with its {media} marker, if any, replaced by |media_text|
+// if |use_marker|, else dropped.
+static iree_status_t iree_llm_chat_append(iree_string_builder_t *builder,
+                                          iree_string_view_t text,
+                                          bool use_marker,
+                                          iree_string_view_t media_text) {
+  iree_string_view_t before = text, after = iree_string_view_empty();
+  const bool has_marker =
+      iree_llm_chat_split_at(text, IREE_LLM_CHAT_MEDIA_MARKER, &before, &after);
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_string(builder, before));
+  if (has_marker && use_marker) {
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_string(builder, media_text));
+  }
+  return iree_string_builder_append_string(builder, after);
+}
+
 iree_status_t
 iree_llm_chat_template_apply(const iree_llm_chat_template_t *chat_template,
                              iree_string_view_t text, bool is_first_prompt,
+                             iree_string_view_t media_text,
                              iree_allocator_t host_allocator, char **out_data,
                              iree_host_size_t *out_size) {
   *out_data = NULL;
   *out_size = 0;
-  const iree_string_view_t parts[] = {
-      is_first_prompt ? chat_template->preamble : iree_string_view_empty(),
-      chat_template->prefix,
-      text,
-      chat_template->suffix,
-  };
-  iree_host_size_t size = 0;
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(parts); ++i)
-    size += parts[i].size;
-  char *data = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_allocator_malloc(host_allocator, iree_max(size, 1), (void **)&data));
-  iree_host_size_t offset = 0;
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(parts); ++i) {
-    if (parts[i].size == 0)
-      continue;
-    memcpy(data + offset, parts[i].data, parts[i].size);
-    offset += parts[i].size;
+  const bool has_media = !iree_string_view_is_empty(media_text);
+  const bool in_template =
+      iree_llm_chat_contains(chat_template->prefix,
+                             IREE_LLM_CHAT_MEDIA_MARKER) ||
+      iree_llm_chat_contains(chat_template->suffix, IREE_LLM_CHAT_MEDIA_MARKER);
+  if (has_media && !in_template) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "the prompt has media, but the chat template has "
+                            "no {media} to put it");
   }
-  *out_data = data;
-  *out_size = size;
-  return iree_ok_status();
+  iree_string_builder_t builder;
+  iree_string_builder_initialize(host_allocator, &builder);
+  iree_status_t status = iree_string_builder_append_string(
+      &builder,
+      is_first_prompt ? chat_template->preamble : chat_template->separator);
+  if (iree_status_is_ok(status)) {
+    status = iree_llm_chat_append(&builder, chat_template->prefix, has_media,
+                                  media_text);
+  }
+  if (iree_status_is_ok(status))
+    status = iree_string_builder_append_string(&builder, text);
+  if (iree_status_is_ok(status)) {
+    status = iree_llm_chat_append(&builder, chat_template->suffix, has_media,
+                                  media_text);
+  }
+  if (iree_status_is_ok(status)) {
+    *out_size = iree_string_builder_size(&builder);
+    // At least one byte, so that an empty result is not NULL.
+    status = iree_string_builder_reserve(&builder, *out_size + 1);
+  }
+  if (iree_status_is_ok(status))
+    *out_data = iree_string_builder_take_storage(&builder);
+  iree_string_builder_deinitialize(&builder);
+  return status;
 }

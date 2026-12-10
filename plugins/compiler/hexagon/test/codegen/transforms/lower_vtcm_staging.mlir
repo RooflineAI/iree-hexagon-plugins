@@ -1,4 +1,4 @@
-// RUN: iree-opt --mlir-print-assume-verified \
+// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-enable-hmx-in-place=false \
 // RUN:   --pass-pipeline='builtin.module(func.func(iree-hexagon-lower-vtcm-staging))' \
 // RUN:   --split-input-file %s | FileCheck %s
 

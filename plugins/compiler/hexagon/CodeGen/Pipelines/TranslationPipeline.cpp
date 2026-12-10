@@ -32,7 +32,7 @@ static llvm::cl::opt<bool> clEnableHmxInPlace(
     "iree-hexagon-enable-hmx-in-place",
     llvm::cl::desc("Allow the HMX planner and lowering to share VTCM storage "
                    "for packing and readout"),
-    llvm::cl::init(false));
+    llvm::cl::init(true));
 
 static llvm::cl::opt<int64_t> clHexagonHmxVTCMTileBudgetBytes(
     "iree-hexagon-hmx-vtcm-tile-budget-bytes",

@@ -10,7 +10,6 @@
 #include "hexagon/CodeGen/Pipelines/ConfigurationPipeline.h"
 #include "hexagon/CodeGen/Pipelines/LinkingPipeline.h"
 #include "hexagon/CodeGen/Pipelines/TranslationPipeline.h"
-#include "hexagon/Dialect/HexKL/IR/HexKLDialect.h"
 #include "hexagon/Dialect/HexagonMem/IR/HexagonMemDialect.h"
 #include "hexagon/Target/HexagonExecutableSerialization.h"
 #include "hexagon/Target/HexagonLLVMTarget.h"
@@ -70,7 +69,7 @@ public:
 
   void getDependentDialects(mlir::DialectRegistry &registry) const override {
     registry.insert<LLVM::LLVMDialect, IREE::Hexagon::IREEHexagonDialect,
-                    mlir::async::AsyncDialect, mlir::hexkl::HexKLDialect,
+                    mlir::async::AsyncDialect,
                     mlir::hexagonmem::HexagonMemDialect>();
     registerBuiltinDialectTranslation(registry);
     registerLLVMDialectTranslation(registry);

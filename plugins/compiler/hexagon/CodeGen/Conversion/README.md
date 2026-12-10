@@ -9,7 +9,7 @@ conversion target, and one legality decision.
 
 `HexagonConvertToLLVM.cpp` owns the conversion driver. It configures the target
 triple, data layout, and address-space conversions; populates standard MLIR,
-local-executable ABI, Hexagon runtime, HMX, HexagonMem, DMA, and HexKL
+local-executable ABI, Hexagon runtime, HMX, HexagonMem, and DMA
 patterns; and invokes `applyPartialConversion` once. It also reconciles temporary
 materializations, classifies native runtime declarations, and invokes the
 external-call policy validation.
@@ -52,7 +52,7 @@ The driver maintains these invariants:
 1. All dialect-conversion patterns use the same `LLVMTypeConverter`.
 2. Hexagon memory-space conversions are installed before any patterns are
    populated.
-3. Standard MLIR, HAL ABI, Hexagon runtime, HMX, HexagonMem, DMA, and HexKL
+3. Standard MLIR, HAL ABI, Hexagon runtime, HMX, HexagonMem, and DMA
    operations are legalized by one `applyPartialConversion` invocation. The
    whole `iree_hexagon` dialect is illegal afterwards.
 4. Temporary `unrealized_conversion_cast` operations are reconciled inside the
@@ -149,7 +149,6 @@ debug labels:
 - `hexagon-hmx-to-llvm`
 - `hexagon-mem-to-llvm`
 - `hexagon-dma-to-llvm`
-- `hexkl-to-llvm`
 
 In a debug build, `--debug-only=dialect-conversion` reports individual pattern
 applications and match failures. The labels provide component-level
@@ -180,4 +179,4 @@ The focused tests are organized by runtime-visible contract:
 - `hexagon_runtime_to_llvm_invalid.mlir`: malformed runtime-state access,
   incompatible profiler helper diagnostics, and unexpanded HMX operations; and
 - `single_driver_custom_lowerings.mlir`: composition of standard, HexagonMem,
-  DMA, and HexKL lowering in the single conversion transaction.
+  and DMA lowering in the single conversion transaction.

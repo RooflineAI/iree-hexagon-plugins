@@ -15,8 +15,6 @@ iree_cc_library(
     HexagonDialectLibs
   DEPS
     hexagon_mlir::lib::Common::HexagonCommon
-    hexagon_mlir::lib::Dialect::HexKL::IR::HexKL
-    hexagon_mlir::lib::Dialect::HexKL::Transforms::HexKLTransforms
     hexagon_mlir::lib::Dialect::HexagonMem::IR::HexagonMem
   PUBLIC
 )
@@ -27,7 +25,6 @@ iree_cc_library(
   DEPS
     ::HexagonDialectLibs
     hexagon_mlir::lib::Conversion::DMAToLLVM::DMAToLLVM
-    hexagon_mlir::lib::Conversion::HexKLToLLVM::HexKLToLLVM
     hexagon_mlir::lib::Conversion::HexagonMemToLLVM::HexagonMemToLLVM
     hexagon_mlir::lib::Conversion::LinalgToLLVM::LinalgToLLVM
     hexagon_mlir::lib::Transforms::Transforms

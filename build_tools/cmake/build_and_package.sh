@@ -11,8 +11,7 @@
 # Usage: build_tools/cmake/build_and_package.sh [output-dir]
 #
 # Requires: a Ninja + a clang-19 toolchain on PATH, ANDROID_NDK_HOME set to
-# the NDK described in README.md, and network access (the Hexagon SDK and
-# HexKL are downloaded below).
+# the NDK described in README.md, and network access to download the Hexagon SDK.
 
 set -xeuo pipefail
 
@@ -50,36 +49,6 @@ if [[ ! -d "${HEXAGON_SDK_ROOT}" ]]; then
   tar -xf "${_hexagon_sdk_tmp}/sdk.tar.xz" -C "${_hexagon_sdk_tmp}/extracted" --strip-components=1
   mv "${_hexagon_sdk_tmp}/extracted" "${HEXAGON_SDK_ROOT}"
   rm -rf "${_hexagon_sdk_tmp}"
-fi
-
-# --- HexKL: fetch and extract -----------------------------------------------
-export HEXKL_ROOT="${BUILD_ROOT}/hexkl"
-if [[ ! -d "${HEXKL_ROOT}" ]]; then
-  _hexkl_outer_zip="Hexagon_KL.Core.1.0.0.Linux-Any.zip"
-  _hexkl_inner_zip="hexkl-1.0.0-beta1-6.4.0.0.zip"
-  _hexkl_inner_zip_sha256="409add79ec895e8eb8062e3fc2bb9d74d548e5288fde729cc5d3376f0437dfd9"
-  _hexkl_tmp="${STAGING_ROOT}/hexkl-download"
-  rm -rf "${_hexkl_tmp}"
-  mkdir -p "${_hexkl_tmp}"
-  curl -sL "https://softwarecenter.qualcomm.com/api/download/software/tools/Hexagon_KL/Linux/1.0.0/${_hexkl_outer_zip}" \
-    -o "${_hexkl_tmp}/outer.zip"
-  mkdir -p "${_hexkl_tmp}/extracted"
-  unzip -q "${_hexkl_tmp}/outer.zip" -d "${_hexkl_tmp}/extracted"
-  if [[ -f "${_hexkl_tmp}/extracted/${_hexkl_inner_zip}" ]]; then
-    _hexkl_inner_zip_path="${_hexkl_tmp}/extracted/${_hexkl_inner_zip}"
-  else
-    _hexkl_inner_zip_path="${_hexkl_tmp}/extracted/Hexagon_KL.Core.1.0.0.Linux-Any/${_hexkl_inner_zip}"
-  fi
-  echo "${_hexkl_inner_zip_sha256}  ${_hexkl_inner_zip_path}" | sha256sum -c -
-  unzip -q "${_hexkl_inner_zip_path}" -d "${_hexkl_tmp}/extracted"
-  if [[ ! -d "${_hexkl_tmp}/extracted/hexkl_addon" \
-        && -d "${_hexkl_tmp}/extracted/hexkl-1.0.0-beta1-6.4.0.0/hexkl_addon" ]]; then
-    # Relative target, so the link stays valid when the directory is moved.
-    ln -s "hexkl-1.0.0-beta1-6.4.0.0/hexkl_addon" \
-      "${_hexkl_tmp}/extracted/hexkl_addon"
-  fi
-  mv "${_hexkl_tmp}/extracted" "${HEXKL_ROOT}"
-  rm -rf "${_hexkl_tmp}"
 fi
 
 # --- Compiler settings ------------------------------------------------------
@@ -270,7 +239,6 @@ package_zip "${TEST_OUT_DIR}/device_tools_aarch64_android.zip" \
 
 # --- Licenses and git revision ----------------------------------------------
 cp "${IREE_SRC}/LICENSE" "${OUT_DIR}/LICENSE.txt"
-cp "${HEXKL_ROOT}/hexkl_addon/LICENSE.txt" "${OUT_DIR}/HEXKL_LICENSE.txt"
 git -C "${REPO_ROOT}" rev-list -1 HEAD >"${OUT_DIR}/git-hash.txt"
 
 # --- Unit Tests - not including integration tests, which need a device

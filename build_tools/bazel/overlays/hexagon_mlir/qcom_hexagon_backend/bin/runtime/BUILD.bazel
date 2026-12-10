@@ -19,7 +19,6 @@ hexagon_mlir_overlay_library(
         "multithreading/HexagonThreadPool.cpp",
         "multithreading/MemAlloc.cpp",
         "multithreading/StringMap.cpp",
-        "src/HexKLAPI.cpp",
         "src/HexagonAPI.cpp",
         "src/HexagonBuffer.cpp",
         "src/HexagonBufferAlias.cpp",
@@ -34,7 +33,6 @@ hexagon_mlir_overlay_library(
         "UserDMA/UserDMARegisters.h",
         "include/Attributes.h",
         "include/BufferManager.h",
-        "include/HexKLAPI.h",
         "include/HexagonAPI.h",
         "include/HexagonBuffer.h",
         "include/HexagonBufferAlias.h",
@@ -67,6 +65,5 @@ hexagon_mlir_overlay_library(
         "@hexagon_sdk//:hexagon_toolchain_bit_headers",
         "@hexagon_sdk//:qhl_hvx_headers",
         "@hexagon_sdk//:qurt_headers",
-        "@hexkl//:hexkl_micro_v79",
     ],
 )

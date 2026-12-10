@@ -251,7 +251,7 @@ hexagon_mlir_configure = use_repo_rule(
 hexagon_mlir_configure(name = "hexagon-mlir")
 
 ###############################################################################
-# Android NDK detection, Hexagon SDK, and HexKL - root-owned (direct
+# Android NDK detection and Hexagon SDK - root-owned (direct
 # use_repo_rule() calls, not module extensions, since these .bzl files are
 # already ours - no cross-module sharing needed).
 ###############################################################################
@@ -275,13 +275,6 @@ hexagon_sdk_repository = use_repo_rule(
 )
 
 hexagon_sdk_repository(name = "hexagon_sdk")
-
-hexkl_repository = use_repo_rule(
-    "//build_tools/bazel:hexkl_repository.bzl",
-    "hexkl_repository",
-)
-
-hexkl_repository(name = "hexkl")
 
 ###############################################################################
 # Tracy host tools (tracy-capture, tracy-csvexport), built from IREE's

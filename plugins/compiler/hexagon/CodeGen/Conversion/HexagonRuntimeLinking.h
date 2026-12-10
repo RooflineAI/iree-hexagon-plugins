@@ -32,23 +32,13 @@ inline constexpr llvm::StringLiteral kCoroAllocFnName =
     "hexagon_runtime_coro_alloc";
 inline constexpr llvm::StringLiteral kCoroFreeFnName =
     "hexagon_runtime_coro_free";
-// HexKL matmul variants that take their VTCM scratch from the caller.
-inline constexpr llvm::StringLiteral kHexKLMatmulScratchBytesFnName =
-    "hexkl_matmul_f16f16_f32_scratch_bytes";
-inline constexpr llvm::StringLiteral kHexKLMatmulWithScratchFnName =
-    "hexkl_matmul_f16f16_f32_with_scratch";
 
 const llvm::StringSet<> &getHexagonRuntimeSymbolNames();
-const llvm::StringSet<> &getHexKLSymbolNames();
 const llvm::StringSet<> &getNativeRuntimeHelperAliasNames();
 const llvm::StringSet<> &getCanonicalNativeRuntimeHelperNames();
 
 inline bool isHexagonRuntimeSymbol(llvm::StringRef symbolName) {
   return getHexagonRuntimeSymbolNames().contains(symbolName);
-}
-
-inline bool isHexKLSymbol(llvm::StringRef symbolName) {
-  return getHexKLSymbolNames().contains(symbolName);
 }
 
 inline bool isNativeRuntimeHelperAlias(llvm::StringRef symbolName) {
@@ -62,7 +52,7 @@ inline bool isCanonicalNativeRuntimeHelper(llvm::StringRef symbolName) {
 llvm::StringRef getNativeRuntimeLinkedSymbolName(llvm::StringRef symbolName);
 
 inline bool isNativeRuntimeLinkCandidate(llvm::StringRef symbolName) {
-  return isHexagonRuntimeSymbol(symbolName) || isHexKLSymbol(symbolName) ||
+  return isHexagonRuntimeSymbol(symbolName) ||
          isNativeRuntimeHelperAlias(symbolName) ||
          isCanonicalNativeRuntimeHelper(symbolName);
 }

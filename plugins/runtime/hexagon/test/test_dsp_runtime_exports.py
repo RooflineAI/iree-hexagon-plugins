@@ -36,11 +36,6 @@ SYMBOLS = [
     "mlirAsyncRuntimeAwaitToken",
     "mlirAsyncRuntimeAddTokenToGroup",
     "mlirAsyncRuntimeIsGroupError",
-    "hexkl_matmul_f16f16_f32",
-    "hexkl_matmul_f16f16_f32_scratch_bytes",
-    "hexkl_matmul_f16f16_f32_with_scratch",
-    "hexkl_micro_hmx_config_size",
-    "hexkl_micro_hmx_mm_f16",
     "iree_hexagon_hmx_pack_tile_transposed_in_place_f16",
     "iree_hexagon_hmx_pack_grid_in_place_f16",
     "iree_hexagon_hmx_pack_tile_in_place_f16",
@@ -83,6 +78,15 @@ def test_dsp_runtime_exports(runtime_so: Path) -> None:
     # ignore additional symbols
     exported &= set(SYMBOLS)
     assert sorted(exported) == sorted(SYMBOLS), "missing exported DSP runtime symbols"
+
+
+def test_dsp_runtime_has_no_hexkl_dependency(runtime_so: Path) -> None:
+    with runtime_so.open("rb") as file:
+        symbols = ELFFile(file).get_section_by_name(".dynsym")
+        assert isinstance(symbols, SymbolTableSection)
+        # An undefined reference also prevents loading on a DSP without HexKL.
+        legacy = {s.name for s in symbols.iter_symbols() if s.name.startswith("hexkl_")}
+        assert not legacy
 
 
 if __name__ == "__main__":

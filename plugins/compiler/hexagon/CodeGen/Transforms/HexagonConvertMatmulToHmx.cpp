@@ -322,7 +322,7 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   Value packedRhs =
       packTiles(rhs, info.kUpperBound, info.nUpperBound, info.rhsInterleaveDim);
 
-  // The v79 target intrinsics and HexKL currently expose only an f16
+  // The v79 target intrinsics currently expose only an f16
   // accumulator conversion/read sequence.
   // TODO: Preserve full accumulator precision for f32 outputs.
   Value accumulatorRead = createVtcmEmpty(getHmxTileGridType(

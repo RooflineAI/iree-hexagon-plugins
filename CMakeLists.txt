@@ -33,12 +33,6 @@ endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/HexagonSDK.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/build_tools/cmake/iree_hexagon_sim_test.cmake")
-# Only the DSP cross-build tree (cmake/HexagonToolchain.cmake, which sets
-# this cache var) needs HexKL (hexagon-mlir overlay's bin/runtime).
-if(IREE_HEXAGON_MLIR_DSP_BUILD)
-  include("${CMAKE_CURRENT_LIST_DIR}/cmake/HexKL.cmake")
-endif()
-
 # The hexagon_mlir overlay's dialect/codegen targets need mlir-tblgen.
 # It is only built for IREE_BUILD_COMPILER=ON.
 if(IREE_BUILD_COMPILER OR IREE_HEXAGON_MLIR_DSP_BUILD)

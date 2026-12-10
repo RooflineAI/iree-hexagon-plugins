@@ -30,10 +30,8 @@ static iree_status_t iree_run_llm_build_turn(void *user_data,
                                              iree_llm_cli_t *cli,
                                              iree_string_view_t text,
                                              iree_host_size_t index,
-                                             iree_string_view_t attachment,
                                              iree_llm_cli_turn_t *out_turn) {
   (void)user_data;
-  (void)attachment; // iree-run-llm attaches nothing.
   return iree_llm_cli_build_text_turn(cli, text, index, out_turn);
 }
 

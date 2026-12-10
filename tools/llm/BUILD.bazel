@@ -54,7 +54,7 @@ cc_library(
     deps = [
         ":chat",
         ":engine",
-        ":hf_config",
+        ":text_flags",
         ":tokenizer",
         "@iree//runtime/src/iree/base",
         "@iree//runtime/src/iree/base/tooling:flags",
@@ -68,6 +68,41 @@ cc_library(
         "@iree//runtime/src/iree/tooling:function_util",
         "@iree//runtime/src/iree/tooling:numpy_io",
         "@iree//runtime/src/iree/vm",
+    ],
+)
+
+# The text flags: the tokenizer, the chat template and the stop tokens, in one
+# struct that the cli loads.
+cc_library(
+    name = "text_flags",
+    srcs = ["text_flags.c"],
+    hdrs = ["text_flags.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        ":chat",
+        ":hf_config",
+        ":tokenizer",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/tooling:flags",
+        "@iree//runtime/src/iree/tokenizer",
+    ],
+)
+
+# The image flags: which prompts take an image, its preprocessing and how the
+# model takes it, in one struct, for the tools that take images.
+cc_library(
+    name = "image_flags",
+    srcs = ["image_flags.c"],
+    hdrs = ["image_flags.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        ":cli",
+        ":hf_config",
+        ":image",
+        ":tokenizer",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/tooling:flags",
+        "@iree//runtime/src/iree/tokenizer",
     ],
 )
 

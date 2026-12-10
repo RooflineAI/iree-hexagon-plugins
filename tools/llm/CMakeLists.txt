@@ -55,7 +55,7 @@ iree_cc_library(
   DEPS
     ::chat
     ::engine
-    ::hf_config
+    ::text_flags
     ::tokenizer
     iree::base
     iree::base::tooling::flags
@@ -69,6 +69,47 @@ iree_cc_library(
     iree::tooling::function_util
     iree::tooling::numpy_io
     iree::vm
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    text_flags
+  HDRS
+    "text_flags.h"
+  SRCS
+    "text_flags.c"
+  DEPS
+    ::chat
+    ::hf_config
+    ::tokenizer
+    iree::base
+    iree::base::tooling::flags
+    iree::tokenizer
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    image_flags
+  HDRS
+    "image_flags.h"
+  SRCS
+    "image_flags.c"
+  DEPS
+    ::cli
+    ::hf_config
+    ::image
+    ::tokenizer
+    iree::base
+    iree::base::tooling::flags
+    iree::tokenizer
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"

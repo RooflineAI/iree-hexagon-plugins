@@ -163,7 +163,10 @@ def _query_blocks(
     attention, and for shapes that are not static or do not divide evenly.
 
     gemma-3-4b-it's SigLIP encoder has scores [16, 4096, 4096], 1 GiB, which
-    the device cannot always map next to the rest of the VLM.
+    the device cannot always map next to the rest of the VLM (the mapping
+    failed in 3 of 4 runs). The split changes the memory, not the result:
+    softmax is per query row, so each block is an attention of its own over
+    the same keys and values.
     """
     if attn_mask is not None or is_causal:
         return 1

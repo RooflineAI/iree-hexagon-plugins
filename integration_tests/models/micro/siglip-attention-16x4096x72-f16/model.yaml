@@ -5,10 +5,11 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 # The self-attention of gemma-3-4b-it's SigLIP vision encoder at its real
-# shape: one 896x896 image is 4096 patches, 16 heads of 72. The import
-# decomposes it (model_dtype_attention), so the f32 scores [16, 4096, 4096]
-# exist as a 1 GiB buffer: the tensor that does not fit the DSP mappings of
-# the full VLM, and whose softmax dispatch stages through scalar copies.
+# shape: one 896x896 image is 4096 patches, 16 heads of 72. Whole, its f32
+# scores [16, 4096, 4096] would be a 1 GiB buffer, which the device cannot
+# always map next to the rest of the VLM; the import splits the queries into
+# 4 blocks of 256 MiB scores (model_dtype_attention). The softmax over these
+# long, unmasked rows dominates the time on the device.
 dtype: float16
 inputs:
   - {shape: [1, 16, 4096, 72], dtype: float16, generator: normal, seed: 0}

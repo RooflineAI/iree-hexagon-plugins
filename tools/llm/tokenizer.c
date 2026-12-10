@@ -84,6 +84,21 @@ int64_t iree_llm_tokenizer_pad_token(const iree_tokenizer_t *tokenizer) {
   return pad >= 0 ? pad : 0;
 }
 
+int64_t iree_llm_tokenizer_token_id(const iree_tokenizer_t *tokenizer,
+                                    iree_string_view_t text) {
+  int32_t id =
+      iree_tokenizer_vocab_lookup(iree_tokenizer_vocab(tokenizer), text);
+  return id >= 0 ? id : -1;
+}
+
+iree_string_view_t
+iree_llm_tokenizer_token_text(const iree_tokenizer_t *tokenizer, int64_t id) {
+  if (id < 0 || id > INT32_MAX)
+    return iree_string_view_empty();
+  return iree_tokenizer_vocab_token_text(iree_tokenizer_vocab(tokenizer),
+                                         (int32_t)id);
+}
+
 iree_status_t iree_llm_detokenizer_initialize(
     const iree_tokenizer_t *tokenizer, bool skip_special_tokens,
     iree_llm_text_callback_t callback, iree_allocator_t host_allocator,

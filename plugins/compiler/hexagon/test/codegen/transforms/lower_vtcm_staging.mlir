@@ -72,18 +72,25 @@ func.func @lower_vtcm_empty_dynamic(%arg0: index) -> tensor<?x4xf32> {
 // CHECK-LABEL: func.func @deferred_overwrite(
 // CHECK: iree_hexagon.hmx.tensor_unpack
 // SHARE-LABEL: func.func @deferred_overwrite(
-// SHARE: %[[READ:.+]] = scf.for
+// The undefined grid feeds both a pack destination and the deferred loop.
+// SHARE: %[[PACK_DEST:.+]] = bufferization.alloc_tensor()
+// SHARE: iree_hexagon.hmx.tensor_pack {{.*}}outs(%[[PACK_DEST]]
+// SHARE: %[[READ_DEST:.+]] = bufferization.alloc_tensor()
+// SHARE: %[[READ:.+]] = scf.for {{.*}}iter_args({{.*}} = %[[READ_DEST]])
 // SHARE: %[[GRID:.+]] = bufferization.to_buffer %[[READ]]
 // SHARE: iree_hexagon.hmx.unpack_in_place %[[GRID]] <rows = 32, cols = 64>
 // SHARE: memref.collapse_shape %[[GRID]]
 // SHARE: %[[ROWS:.+]] = memref.expand_shape
 // SHARE: memref.copy %[[ROWS]], %arg2
 // SHARE-NOT: tensor_unpack
-func.func @deferred_overwrite(%lhs: tensor<1x1x16x32x2xf16>, %rhs: tensor<1x1x16x32x2xf16>, %out: memref<32x64xf16, strided<[128, 1], offset: ?>>) {
+func.func @deferred_overwrite(%lhs: tensor<1x1x16x32x2xf16>, %rhs: tensor<1x1x16x32x2xf16>, %out: memref<32x64xf16, strided<[128, 1], offset: ?>>, %keep: memref<1x2x16x32x2xf16>) {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   %c2 = arith.constant 2 : index
   %init = iree_hexagon.vtcm_empty() : tensor<1x2x16x32x2xf16>
+  %input = iree_codegen.load_from_buffer %out : memref<32x64xf16, strided<[128, 1], offset: ?>> -> tensor<32x64xf16>
+  %packed = iree_hexagon.hmx.tensor_pack ins(%input : tensor<32x64xf16>) outs(%init : tensor<1x2x16x32x2xf16>) <dim = 0, stage_in_place> -> tensor<1x2x16x32x2xf16>
+  iree_codegen.store_to_buffer %packed, %keep : tensor<1x2x16x32x2xf16> into memref<1x2x16x32x2xf16>
   %result = scf.for %i = %c0 to %c2 step %c1 iter_args(%grid = %init) -> tensor<1x2x16x32x2xf16> {
     %tile = tensor.extract_slice %grid[0,%i,0,0,0][1,1,16,32,2][1,1,1,1,1] : tensor<1x2x16x32x2xf16> to tensor<1x1x16x32x2xf16>
     %product = iree_hexagon.hmx.tensor_matmul ins(%lhs, %rhs : tensor<1x1x16x32x2xf16>, tensor<1x1x16x32x2xf16>) outs(%tile : tensor<1x1x16x32x2xf16>) -> tensor<1x1x16x32x2xf16>

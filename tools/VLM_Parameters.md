@@ -18,7 +18,7 @@ P4 = Gemma 4 and Gemma 3 pan-and-scan, P5 = other families.
 | `--vision_function` | (`vision`) | — | all | P2 |
 | `--prefill_image_function` | (`prefill_image`) | — | all | P2 |
 | `--image_token` | vocab string, single token | `config.json` `image_token_id` / `image_token_index` | all: `<\|image_pad\|>` 151655, `<image_soft_token>` 262144, `<\|image\|>` 258880, `<image>`, `<IMG_CONTEXT>` | P2 |
-| `--image_prompt` | text with `{image_tokens}` (`{image_tokens}`) | — (generator) | Qwen `<\|vision_start\|>{image_tokens}<\|vision_end\|>`; Gemma 3 `\n\n<start_of_image>{image_tokens}<end_of_image>\n\n`; Gemma 4 `<\|image>{image_tokens}<image\|>`; InternVL `<img>{image_tokens}</img>` | P2 |
+| `--image_prompt` | text with `{image_token}` (`{image_token}`) | — (generator) | Qwen `<\|vision_start\|>{image_token}<\|vision_end\|>`; Gemma 3 `\n\n<start_of_image>{image_token}<end_of_image>\n\n`; Gemma 4 `<\|image>{image_token}<image\|>`; InternVL `<img>{image_token}</img>` | P2 |
 | `--image_token_count` | int, check only | `processor_config.json` `image_seq_length` | fixed-count models | P2 |
 
 ## Geometry (applied in this order)
@@ -49,7 +49,7 @@ P4 = Gemma 4 and Gemma 3 pan-and-scan, P5 = other families.
 | `--image_tile_grids` | `CxR,…` | `image_grid_pinpoints` | LLaVA-NeXT | P5 |
 | `--image_min_tiles`, `--image_max_tiles` | int | type | InternVL 1..12, Llama 4 16, Phi-4 36 | P5 |
 | `--image_global` | `none` \| `first` \| `last` (+ `--image_global_if_tiled`) | type | NeXT/OV/Phi-4 first; InternVL/Idefics3/Llama 4 last | P5 |
-| `--image_tile_prompt`, `--image_global_prompt`, `--image_row_end`, `--image_tile_separator` | text with `{row}` `{col}` `{image_tokens}` | — (generator) | SmolVLM row/col/global markers; Llama 4 tile separators; Gemma 3 pan-and-scan sentence | P4 / P5 |
+| `--image_tile_prompt`, `--image_global_prompt`, `--image_row_end`, `--image_tile_separator` | text with `{row}` `{col}` `{image_token}` | — (generator) | SmolVLM row/col/global markers; Llama 4 tile separators; Gemma 3 pan-and-scan sentence | P4 / P5 |
 
 ## Values and layout
 

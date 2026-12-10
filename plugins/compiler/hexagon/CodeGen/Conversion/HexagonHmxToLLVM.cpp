@@ -228,9 +228,14 @@ struct ConvertAccSetupReadOp
   matchAndRewrite(IREE::Hexagon::HmxAccSetupReadOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Buffer config(op.getConfig(), adaptor.getConfig());
-    return replaceWithKernelCall(
-        rewriter, op, kHmxAccSetupReadFn,
-        {config.pointer(rewriter, op.getLoc(), *getTypeConverter())});
+    Value ptr = config.pointer(rewriter, op.getLoc(), *getTypeConverter());
+    if (FloatAttr bias = op.getBiasAttr()) {
+      uint64_t bits = bias.getValue().bitcastToAPInt().getZExtValue();
+      return replaceWithKernelCall(
+          rewriter, op, "iree_hexagon_hmx_acc_setup_read_bias_f16",
+          {ptr, createI32(rewriter, op.getLoc(), bits)});
+    }
+    return replaceWithKernelCall(rewriter, op, kHmxAccSetupReadFn, {ptr});
   }
 };
 

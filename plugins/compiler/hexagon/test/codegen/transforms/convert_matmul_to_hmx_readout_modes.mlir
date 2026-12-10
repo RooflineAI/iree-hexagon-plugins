@@ -2,6 +2,10 @@
 // RUN:   --pass-pipeline='builtin.module(func.func(iree-hexagon-convert-matmul-to-hmx))' \
 // RUN:   --split-input-file %s | FileCheck %s
 
+// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-enable-hmx-readout-bias=false \
+// RUN:   --pass-pipeline='builtin.module(func.func(iree-hexagon-convert-matmul-to-hmx))' \
+// RUN:   --split-input-file %s | FileCheck %s --check-prefix=OFF
+
 // The read-out mode of each HMX matmul is decided at conversion. With a +0.0
 // fill as init used only by the matmul, the read-out does not need the init:
 // an f32 result is overwritten into the fill's destination (overwrite), and a
@@ -778,5 +782,50 @@ func.func @overwrite_f32_payload_use(
     %rounded = arith.truncf %square : f32 to f16
     linalg.yield %rounded : f16
   } -> tensor<32x32xf16>
+  return %result : tensor<32x32xf16>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @permitted_pre_rounding_bias(
+// CHECK-NOT:   linalg.fill
+// CHECK:       iree_hexagon.hmx.tensor_matmul {{.*}}bias = -1.000000e+00
+// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}}<mode = overwrite>
+// OFF-LABEL: func.func @permitted_pre_rounding_bias(
+// OFF:       linalg.fill
+// OFF:       iree_hexagon.hmx.tensor_unpack {{.*}}<mode = accumulate>
+func.func @permitted_pre_rounding_bias(
+    %lhs: tensor<32x64xf16>, %rhs: tensor<64x32xf16>) -> tensor<32x32xf16> {
+  %bias = arith.constant -1.0 : f16
+  %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<32x64xf16>
+  %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<64x32xf16>
+  %init = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
+  %filled = linalg.fill ins(%bias : f16) outs(%init : tensor<32x32xf16>)
+      -> tensor<32x32xf16>
+  %result = linalg.matmul {iree_hexagon.allow_pre_rounding_bias}
+      ins(%lhs_vtcm, %rhs_vtcm : tensor<32x64xf16>, tensor<64x32xf16>)
+      outs(%filled : tensor<32x32xf16>) -> tensor<32x32xf16>
+  return %result : tensor<32x32xf16>
+}
+
+// -----
+
+// CHECK-LABEL: func.func @strict_f16_bias(
+// CHECK:       linalg.fill
+// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}}<mode = accumulate>
+// OFF-LABEL: func.func @strict_f16_bias(
+// OFF:       linalg.fill
+// OFF:       iree_hexagon.hmx.tensor_unpack {{.*}}<mode = accumulate>
+func.func @strict_f16_bias(
+    %lhs: tensor<32x64xf16>, %rhs: tensor<64x32xf16>) -> tensor<32x32xf16> {
+  %bias = arith.constant -1.0 : f16
+  %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<32x64xf16>
+  %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<64x32xf16>
+  %init = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
+  %filled = linalg.fill ins(%bias : f16) outs(%init : tensor<32x32xf16>)
+      -> tensor<32x32xf16>
+  %result = linalg.matmul
+      ins(%lhs_vtcm, %rhs_vtcm : tensor<32x64xf16>, tensor<64x32xf16>)
+      outs(%filled : tensor<32x32xf16>) -> tensor<32x32xf16>
   return %result : tensor<32x32xf16>
 }

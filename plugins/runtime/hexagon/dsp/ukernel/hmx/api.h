@@ -23,6 +23,10 @@ extern "C" {
 //
 // Initializes the 256-byte bias block for f16 accumulator read-out.
 void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config);
+// Adds a uniform binary16 bias to each accumulator lane before f16 conversion.
+// The bit pattern occupies the low 16 bits of bias_bits.
+void iree_hexagon_hmx_acc_setup_read_bias_f16(uint8_t *config,
+                                              uint32_t bias_bits);
 
 // Clears the hardware accumulator.
 void iree_hexagon_hmx_acc_clear_f16(void);

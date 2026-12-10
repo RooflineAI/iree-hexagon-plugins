@@ -152,6 +152,33 @@ int main(int argc, char **argv) {
                             HMX_TEST_TILE, HMX_TEST_TILE, 1u, 1u);
     failures +=
         run_clear_case(packed_activation, packed_weight, output, expected);
+
+    // A = 1 + 2^-11, exactly halfway between consecutive binary16 values.
+    // Adding -1 before conversion yields 2^-11; rounding first yields zero.
+    memset(activation, 0, HMX_TEST_TILE_BYTES);
+    memset(weight, 0, HMX_TEST_TILE_BYTES);
+    for (uint32_t i = 0; i < HMX_TEST_TILE; ++i) {
+      activation[i * HMX_TEST_TILE] = 1;
+      activation[i * HMX_TEST_TILE + 1] = 0x1p-11f;
+      weight[i] = 1;
+      weight[HMX_TEST_TILE + i] = 1;
+    }
+    hmx_test_pack_reference(packed_activation, activation, HMX_TEST_TILE,
+                            HMX_TEST_TILE, HMX_TEST_TILE, 1u, 1u);
+    hmx_test_pack_reference(packed_weight, weight, HMX_TEST_TILE, HMX_TEST_TILE,
+                            HMX_TEST_TILE, 1u, 1u);
+    for (uint32_t i = 0; i < HMX_TEST_TILE * HMX_TEST_TILE; ++i) {
+      expected[i] = 0x1p-11f;
+    }
+    iree_hexagon_hmx_acc_setup_read_bias_f16(config, 0xbc00u);
+    failures +=
+        run_single_mma(packed_activation, packed_weight, output, expected);
+    iree_hexagon_hmx_acc_setup_read_f16(config);
+    for (uint32_t i = 0; i < HMX_TEST_TILE * HMX_TEST_TILE; ++i) {
+      expected[i] = 1;
+    }
+    failures +=
+        run_single_mma(packed_activation, packed_weight, output, expected);
   }
 
   rc = hmx_test_resource_release(&resource);

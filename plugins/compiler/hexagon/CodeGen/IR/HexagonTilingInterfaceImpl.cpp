@@ -388,8 +388,9 @@ TensorHmxMatmulOp::getTiledImplementation(OpBuilder &builder,
                                     withBatch(batchSizes, kTiles, nSize));
   Value accSlice = extractGridSlice(builder, loc, getAcc(), offsets, sizes);
 
-  auto tiledOp = TensorHmxMatmulOp::create(builder, loc, accSlice.getType(),
-                                           lhsSlice, rhsSlice, accSlice);
+  auto tiledOp =
+      TensorHmxMatmulOp::create(builder, loc, accSlice.getType(), lhsSlice,
+                                rhsSlice, accSlice, getBiasAttr());
   return TilingResult{
       {tiledOp},
       SmallVector<Value>(tiledOp->getResults()),

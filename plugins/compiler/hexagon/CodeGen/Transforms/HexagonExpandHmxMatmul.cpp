@@ -112,14 +112,24 @@ struct HexagonExpandHmxMatmulPass final
                         MemRefLayoutAttrInterface{},
                         IntegerAttr::get(rewriter.getI32Type(), 1));
     Value config = createEntryAlloc(configTy, IREE::Hexagon::kHmxAlignment);
-    {
-      OpBuilder::InsertionGuard guard(rewriter);
+    FloatAttr firstBias = matmuls.front().getBiasAttr();
+    bool uniform = llvm::all_of(matmuls, [&](IREE::Hexagon::HmxMatmulOp op) {
+      return op.getBiasAttr() == firstBias;
+    });
+    if (uniform) {
       rewriter.setInsertionPointAfterValue(config);
       IREE::Hexagon::HmxAccSetupReadOp::create(rewriter, funcOp.getLoc(),
-                                               config);
+                                               config, firstBias);
     }
 
     for (IREE::Hexagon::HmxMatmulOp op : matmuls) {
+      // A function can interleave differently configured reads across loop
+      // iterations or branches. Restore the selected state at each use.
+      if (!uniform) {
+        rewriter.setInsertionPoint(op);
+        IREE::Hexagon::HmxAccSetupReadOp::create(rewriter, op.getLoc(), config,
+                                                 op.getBiasAttr());
+      }
       if (failed(expand(rewriter, op))) {
         return signalPassFailure();
       }

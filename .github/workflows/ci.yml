@@ -10,7 +10,7 @@ jobs:
     # stacked PRs, so check the base ref here. Every other job depends on this
     # one and is skipped along with it, and gatekeeper fails the run.
     if: github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
       - name: Install UV
@@ -358,7 +358,7 @@ jobs:
     # be merged together with the PR below it. The required check is
     # "ci / gatekeeper".
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - name: gatekeeper
         env:

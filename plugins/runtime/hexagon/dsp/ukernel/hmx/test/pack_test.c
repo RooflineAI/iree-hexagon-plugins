@@ -141,6 +141,111 @@ static int run_batch_pack_case(hmx_test_resource_t *resource,
   return hmx_test_compare_bytes(case_name, actual, expected, checked_size);
 }
 
+// The single-tile transposed path loads its source before writing its
+// destination, including when part of one physical row aliases the output.
+static int run_transposed_overlap_cases(hmx_test_resource_t *resource) {
+  hmx_test_arena_reset(resource);
+  size_t bytes = 3u * HMX_TEST_TILE_BYTES + HMX_TEST_CANARY_BYTES;
+  uint8_t *actual = hmx_test_alloc(resource, bytes, HMX_TEST_TILE_BYTES);
+  uint8_t *expected = hmx_test_alloc(resource, bytes, HMX_TEST_TILE_BYTES);
+  if (!actual || !expected)
+    return 1;
+  _Float16 *dest = (_Float16 *)(actual + HMX_TEST_TILE_BYTES);
+  _Float16 *reference = (_Float16 *)(expected + HMX_TEST_TILE_BYTES);
+  const int offsets[] = {-801, -32, 0, 32, 801};
+  for (uint32_t width = 31; width <= 32; ++width) {
+    for (unsigned i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+      _Float16 *source = dest + offsets[i];
+      memset(actual, 0x5a, bytes);
+      for (uint32_t j = 0; j < width * width; ++j)
+        source[j] = input_value(j / width, j % width);
+      memcpy(expected, actual, bytes);
+      hmx_test_pack_transposed_reference(reference, source, width, width, width,
+                                         1, 1);
+      iree_hexagon_hmx_pack_f16(dest, source, 1, 0, 0, width, width, width, 1,
+                                1, IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED);
+      if (hmx_test_compare_bytes("single transposed tile overlap", actual,
+                                 expected, bytes)) {
+        hmx_test_report_message("width %u, source offset %d\n", width,
+                                offsets[i]);
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+// Compare each stage with an independent scalar layout. The padding bytes
+// and both guards are included so that unpack must preserve every byte
+// outside the compact result.
+static int run_in_place_cases(hmx_test_resource_t *resource) {
+  hmx_test_arena_reset(resource);
+  const size_t slot_bytes = HMX_TEST_TILE_BYTES;
+  const size_t guarded_bytes = 3 * slot_bytes + HMX_TEST_CANARY_BYTES;
+  uint8_t *actual = hmx_test_alloc(resource, guarded_bytes, slot_bytes);
+  uint8_t *expected = hmx_test_alloc(resource, guarded_bytes, slot_bytes);
+  _Float16 *logical = hmx_test_alloc(resource, slot_bytes, slot_bytes);
+  if (!actual || !expected || !logical)
+    return 1;
+  _Float16 *slot = (_Float16 *)(actual + slot_bytes);
+  _Float16 *reference = (_Float16 *)(expected + slot_bytes);
+  for (uint32_t i = 0; i < HMX_TEST_TILE_ELEMENTS; ++i) {
+    // Preserve arbitrary f16 bit patterns, including signed zeros and NaNs.
+    static const uint16_t special[] = {0,      0x8000, 0x7c00, 0xfc00,
+                                       0x7c01, 0xfe10, 0x0001, 0x83ff};
+    uint16_t bits = i < sizeof(special) / sizeof(special[0])
+                        ? special[i]
+                        : (uint16_t)(i * 40503u);
+    memcpy(logical + i, &bits, sizeof(bits));
+  }
+  for (uint32_t rows = 1; rows <= HMX_TEST_TILE; ++rows) {
+    for (uint32_t cols = 1; cols <= HMX_TEST_TILE; ++cols) {
+      size_t logical_bytes = rows * cols * sizeof(*logical);
+      memset(actual, 0x5a, guarded_bytes);
+      memset(expected, 0x5a, guarded_bytes);
+      memcpy(slot, logical, logical_bytes);
+      hmx_test_pack_reference(reference, logical, cols, rows, cols, 1, 1);
+      iree_hexagon_hmx_pack_tile_in_place_f16(slot, rows, cols);
+      if (hmx_test_compare_bytes("in-place pack", actual, expected,
+                                 guarded_bytes)) {
+        hmx_test_report_message("shape %ux%u\n", rows, cols);
+        return 1;
+      }
+      memcpy(reference, logical, logical_bytes);
+      iree_hexagon_hmx_unpack_tile_in_place_f16(slot, rows, cols);
+      if (hmx_test_compare_bytes("in-place unpack", actual, expected,
+                                 guarded_bytes)) {
+        hmx_test_report_message("shape %ux%u\n", rows, cols);
+        return 1;
+      }
+
+      // A transposed physical matrix has cols rows of rows elements.
+      memcpy(slot, logical, logical_bytes);
+      hmx_test_pack_transposed_reference(reference, logical, rows, rows, cols,
+                                         1, 1);
+      iree_hexagon_hmx_pack_tile_transposed_in_place_f16(slot, rows, cols);
+      if (hmx_test_compare_bytes("in-place transposed pack", actual, expected,
+                                 guarded_bytes)) {
+        hmx_test_report_message("shape %ux%u\n", rows, cols);
+        return 1;
+      }
+
+      // Compare widening against the disjoint HMX conversion, including
+      // its hardware f16 NaN, infinity and subnormal behavior.
+      iree_hexagon_hmx_unpack_f16_to_f32((float *)reference, slot, 1, 0, 0,
+                                         cols, rows, cols, 1, 1,
+                                         IREE_HEXAGON_HMX_UNPACK_OVERWRITE);
+      iree_hexagon_hmx_unpack_tile_in_place_f32(slot, rows, cols);
+      if (hmx_test_compare_bytes("in-place widening unpack", actual, expected,
+                                 guarded_bytes)) {
+        hmx_test_report_message("shape %ux%u\n", rows, cols);
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 int main(int argc, char **argv) {
   (void)argc;
   (void)argv;
@@ -153,7 +258,8 @@ int main(int argc, char **argv) {
     return hmx_test_report_end(1);
   }
 
-  int failures = 0;
+  int failures = run_in_place_cases(&resource);
+  failures += run_transposed_overlap_cases(&resource);
   failures +=
       run_pack_case(&resource, "pack_full_32x32", 32u, 32u, 32u, 1u, 1u);
   failures +=

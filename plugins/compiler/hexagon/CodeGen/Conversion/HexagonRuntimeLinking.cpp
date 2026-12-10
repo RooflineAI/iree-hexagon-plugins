@@ -47,6 +47,10 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
     set.insert("iree_hexagon_hmx_pack_f16");
     set.insert("iree_hexagon_hmx_unpack_f16_to_f32");
     set.insert("iree_hexagon_hmx_unpack_f16_to_f16");
+    set.insert("iree_hexagon_hmx_pack_tile_transposed_in_place_f16");
+    set.insert("iree_hexagon_hmx_pack_tile_in_place_f16");
+    set.insert("iree_hexagon_hmx_unpack_tile_in_place_f32");
+    set.insert("iree_hexagon_hmx_unpack_tile_in_place_f16");
     set.insert("iree_hexagon_hmx_acc_setup_read_f16");
     set.insert("iree_hexagon_hmx_acc_clear_f16");
     set.insert("iree_hexagon_hmx_mma_f16");

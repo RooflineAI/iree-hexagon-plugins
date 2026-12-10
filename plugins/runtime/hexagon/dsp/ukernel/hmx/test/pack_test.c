@@ -232,9 +232,9 @@ static int run_in_place_cases(hmx_test_resource_t *resource) {
 
       // Compare widening against the disjoint HMX conversion, including
       // its hardware f16 NaN, infinity and subnormal behavior.
-      iree_hexagon_hmx_unpack_f16_to_f32_batch(
-          (float *)reference, slot, 1, 0, 0, cols, rows, cols, 1, 1,
-          IREE_HEXAGON_HMX_UNPACK_OVERWRITE);
+      iree_hexagon_hmx_unpack_f16_to_f32((float *)reference, slot, 1, 0, 0,
+                                         cols, rows, cols, 1, 1,
+                                         IREE_HEXAGON_HMX_UNPACK_OVERWRITE);
       iree_hexagon_hmx_unpack_tile_in_place_f32(slot, rows, cols);
       if (hmx_test_compare_bytes("in-place widening unpack", actual, expected,
                                  guarded_bytes)) {

@@ -21,12 +21,32 @@ cc_binary(
     srcs = ["iree-run-llm-main.c"],
     deps = [
         "//tools/llm:cli",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/tooling:flags",
+    ],
+)
+
+# Runs a VLM (integration_tests/models/vlm.py) on images and prompts: iree-run-llm
+# plus image preprocessing on the host (//tools/llm:image) and the module's
+# vision function.
+cc_binary(
+    name = "iree-run-vlm",
+    srcs = ["iree-run-vlm-main.c"],
+    deps = [
+        "//tools/llm:cli",
+        "//tools/llm:hf_config",
+        "//tools/llm:image",
+        "//tools/llm:media",
+        "//tools/llm:tokenizer",
         "//tools/llm:vlm",
         "@iree//runtime/src/iree/base",
         "@iree//runtime/src/iree/base/tooling:flags",
         "@iree//runtime/src/iree/hal",
+        "@iree//runtime/src/iree/io:stream",
+        "@iree//runtime/src/iree/modules/hal:types",
         "@iree//runtime/src/iree/tooling:function_io",
         "@iree//runtime/src/iree/tooling:function_util",
+        "@iree//runtime/src/iree/tooling:numpy_io",
         "@iree//runtime/src/iree/vm",
     ],
 )

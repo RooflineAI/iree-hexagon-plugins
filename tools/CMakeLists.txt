@@ -18,11 +18,29 @@ iree_cc_binary(
   DEPS
     iree::base
     iree::base::tooling::flags
+    iree_hexagon_plugins::tools::llm::cli
+)
+
+iree_cc_binary(
+  NAME
+    iree-run-vlm
+  SRCS
+    "iree-run-vlm-main.c"
+  DEPS
+    iree::base
+    iree::base::tooling::flags
     iree::hal
+    iree::io::stream
+    iree::modules::hal::types
     iree::tooling::function_io
     iree::tooling::function_util
+    iree::tooling::numpy_io
     iree::vm
     iree_hexagon_plugins::tools::llm::cli
+    iree_hexagon_plugins::tools::llm::hf_config
+    iree_hexagon_plugins::tools::llm::image
+    iree_hexagon_plugins::tools::llm::media
+    iree_hexagon_plugins::tools::llm::tokenizer
     iree_hexagon_plugins::tools::llm::vlm
 )
 

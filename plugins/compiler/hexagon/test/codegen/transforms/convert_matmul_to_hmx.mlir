@@ -13,7 +13,7 @@
 // CHECK:       %[[PACKED_LHS:.+]] = iree_hexagon.hmx.tensor_pack ins(%[[LHS]] : tensor<32x512xf16>) outs(%{{.+}} : tensor<1x16x16x32x2xf16>)
 // CHECK:       %[[PACKED_RHS:.+]] = iree_hexagon.hmx.tensor_pack ins(%[[RHS]] : tensor<512x32xf16>) outs(%{{.+}} : tensor<16x1x16x32x2xf16>)
 // CHECK:       %[[PRODUCT:.+]] = iree_hexagon.hmx.tensor_matmul ins(%[[PACKED_LHS]], %[[PACKED_RHS]]
-// CHECK:       %[[RESULT:.+]] = iree_hexagon.hmx.tensor_unpack ins(%[[PRODUCT]] : tensor<1x1x16x32x2xf16>) outs(%[[INIT]] : tensor<32x32xf32>) <dim = 0> {lowering_config = #{{.+}}}
+// CHECK:       %[[RESULT:.+]] = iree_hexagon.hmx.tensor_unpack ins(%[[PRODUCT]] : tensor<1x1x16x32x2xf16>) outs(%[[INIT]] : tensor<32x32xf32>) <mode = accumulate> {lowering_config = #{{.+}}}
 // CHECK-NOT:   linalg.matmul
 // CHECK:       return %[[RESULT]]
 func.func @convert_f32_output(

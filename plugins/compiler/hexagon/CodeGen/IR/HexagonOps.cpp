@@ -9,7 +9,10 @@
 #include "hexagon/CodeGen/IR/HexagonDialect.h"
 #include "hexagon/CodeGen/IR/HmxContracts.h"
 
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "llvm/ADT/SmallBitVector.h"
 
 #define GET_OP_CLASSES
 #include "hexagon/CodeGen/IR/HexagonOps.cpp.inc"
@@ -65,9 +68,38 @@ LogicalResult VTCMEmptyOp::verify() {
   return success();
 }
 
+namespace {
+
+// Checks a buffer kernel call against its contract when every argument is
+// known; the rest is proven by HexagonVerifyHmxRuntimeABIPass, which can bound
+// dynamic extents.
+template <typename CallT>
+LogicalResult
+verifyStaticKernelCall(Operation *op, const CallT &call,
+                       std::optional<std::string> (*check)(const CallT &)) {
+  if (!isKnownHmxKernelCall(call)) {
+    return success();
+  }
+  if (std::optional<std::string> error = check(call)) {
+    return op->emitOpError() << "violates the HMX kernel contract: " << *error;
+  }
+  return success();
+}
+
+} // namespace
+
 LogicalResult HmxPackOp::verify() {
-  return verifyHmxPackContract(getOperation(), getSource().getType(),
-                               getDest().getType(), getDim());
+  auto sourceType = cast<MemRefType>(getSource().getType());
+  auto destType = cast<MemRefType>(getDest().getType());
+  if (failed(verifyHmxPackContract(getOperation(), sourceType, destType,
+                                   getDim())) ||
+      failed(verifyHmxBufferInVTCM(getOperation(), getSource(), "source")) ||
+      failed(verifyHmxBufferInVTCM(getOperation(), getDest(), "destination"))) {
+    return failure();
+  }
+  return verifyStaticKernelCall(
+      getOperation(), getHmxPackKernelCall(sourceType, destType, getDim()),
+      &checkHmxPackKernelCall);
 }
 
 LogicalResult TensorHmxPackOp::verify() {
@@ -76,9 +108,19 @@ LogicalResult TensorHmxPackOp::verify() {
 }
 
 LogicalResult HmxMatmulOp::verify() {
-  return verifyHmxMatmulContract(getOperation(), getLhs().getType(),
-                                 getRhs().getType(), getAcc().getType(),
-                                 /*allowSingleTileAccumulator=*/true);
+  if (failed(verifyHmxMatmulContract(getOperation(), getLhs().getType(),
+                                     getRhs().getType(), getAcc().getType(),
+                                     /*allowSingleTileAccumulator=*/true))) {
+    return failure();
+  }
+  for (auto [value, role] :
+       {std::pair{getLhs(), "lhs"}, std::pair{getRhs(), "rhs"},
+        std::pair{getAcc(), "accumulator"}}) {
+    if (failed(verifyHmxBufferInVTCM(getOperation(), value, role))) {
+      return failure();
+    }
+  }
+  return success();
 }
 
 LogicalResult TensorHmxMatmulOp::verify() {
@@ -88,13 +130,22 @@ LogicalResult TensorHmxMatmulOp::verify() {
 }
 
 LogicalResult HmxUnpackOp::verify() {
-  return verifyHmxUnpackContract(getOperation(), getSource().getType(),
-                                 getDest().getType(), getDim());
+  auto sourceType = cast<MemRefType>(getSource().getType());
+  auto destType = cast<MemRefType>(getDest().getType());
+  if (failed(verifyHmxUnpackContract(getOperation(), sourceType, destType,
+                                     getMode())) ||
+      failed(verifyHmxBufferInVTCM(getOperation(), getSource(), "source")) ||
+      failed(verifyHmxBufferInVTCM(getOperation(), getDest(), "destination"))) {
+    return failure();
+  }
+  return verifyStaticKernelCall(
+      getOperation(), getHmxUnpackKernelCall(sourceType, destType, getMode()),
+      &checkHmxUnpackKernelCall);
 }
 
 LogicalResult TensorHmxUnpackOp::verify() {
   return verifyHmxUnpackContract(getOperation(), getSource().getType(),
-                                 getDest().getType(), getDim());
+                                 getDest().getType(), getMode());
 }
 
 LogicalResult HmxAccSetupReadOp::verify() {
@@ -164,7 +215,10 @@ void HmxUnpackOp::getEffects(
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
         &effects) {
   addReadEffect(&getSourceMutable(), effects);
-  addReadEffect(&getDestMutable(), effects);
+  // Only accumulate mode reads the destination.
+  if (getMode() == HmxReadoutMode::Accumulate) {
+    addReadEffect(&getDestMutable(), effects);
+  }
   addWriteEffect(&getDestMutable(), effects);
 }
 

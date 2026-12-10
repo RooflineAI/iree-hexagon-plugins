@@ -236,7 +236,6 @@ struct HmxMatmulInfo {
   linalg::MatmulOp op;
   int64_t lhsInterleaveDim;
   int64_t rhsInterleaveDim;
-  int64_t outputInterleaveDim;
   int64_t mUpperBound;
   int64_t nUpperBound;
   int64_t kUpperBound;
@@ -266,8 +265,6 @@ analyzeHmxMatmul(linalg::MatmulOp matmulOp) {
   OpOperand *outputOperand = matmulOp.getDpsInitOperand(0);
   int64_t lhsInterleaveDim = operandDimForIterator(matmulOp, lhsOperand, mDim);
   int64_t rhsInterleaveDim = operandDimForIterator(matmulOp, rhsOperand, kDim);
-  int64_t outputInterleaveDim =
-      operandDimForIterator(matmulOp, outputOperand, mDim);
   if (!planning::isHmxLowerableMatmul(matmulOp)) {
     matmulOp.emitWarning("unsupported HMX matmul operand layout (rank-2 "
                          "operands with a canonical MxN output required)");
@@ -331,9 +328,9 @@ analyzeHmxMatmul(linalg::MatmulOp matmulOp) {
     return failure();
   }
 
-  return std::optional<HmxMatmulInfo>{HmxMatmulInfo{
-      matmulOp, lhsInterleaveDim, rhsInterleaveDim, outputInterleaveDim,
-      *mUpperBound, *nUpperBound, *kUpperBound}};
+  return std::optional<HmxMatmulInfo>{
+      HmxMatmulInfo{matmulOp, lhsInterleaveDim, rhsInterleaveDim, *mUpperBound,
+                    *nUpperBound, *kUpperBound}};
 }
 
 // True for a named f16 batch matmul that would be HMX-eligible after removing
@@ -603,7 +600,7 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   // lowering passes those logical row and column counts to the unpack kernel.
   auto unpack = IREE::Hexagon::TensorHmxUnpackOp::create(
       rewriter, loc, TypeRange{output.getType()}, hmxMatmul.getResult(), output,
-      rewriter.getI64IntegerAttr(info.outputInterleaveDim));
+      IREE::Hexagon::HmxReadoutMode::Accumulate);
   setLoweringConfig(unpack, getHmxUnpackLoweringConfig(rewriter.getContext()));
 
   rewriter.replaceOp(matmulOp, unpack.getResult());

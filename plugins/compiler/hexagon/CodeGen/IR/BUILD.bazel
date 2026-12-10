@@ -213,6 +213,7 @@ hexagon_plugin_library(
         ":HexagonOpsGen",
         ":HexagonTypesGen",
         ":HmxKernelContracts",
+        "//plugins/runtime/hexagon/dsp/ukernel/hmx:hmx_abi",
         "@hexagon-mlir//qcom_hexagon_backend:HexagonLoweringSupport",
     ],
 )

@@ -27,17 +27,16 @@ cc_binary(
 )
 
 # Runs a VLM (integration_tests/models/vlm.py) on images and prompts: iree-run-llm
-# plus image preprocessing on the host (//tools/llm:image) and the module's
-# vision function.
+# plus the image flags (//tools/llm:image_flags), image preprocessing on the
+# host (//tools/llm:image) and the module's vision function.
 cc_binary(
     name = "iree-run-vlm",
     srcs = ["iree-run-vlm-main.c"],
     deps = [
         "//tools/llm:cli",
-        "//tools/llm:hf_config",
         "//tools/llm:image",
+        "//tools/llm:image_flags",
         "//tools/llm:media",
-        "//tools/llm:tokenizer",
         "//tools/llm:vlm",
         "@iree//runtime/src/iree/base",
         "@iree//runtime/src/iree/base/tooling:flags",

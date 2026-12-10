@@ -16,7 +16,8 @@
 //   -> layout (NCHW, or Qwen2-VL's flattened patches) and element type.
 //
 // How each step goes is set by iree_llm_image_options_t: from a model's HF
-// preprocessor config (llm/hf_config.h) and flags. Reads no flags itself.
+// preprocessor config (llm/hf_config.h) and the image flags
+// (llm/image_flags.h). Reads no flags itself.
 //
 // PNG and BMP decode exactly as PIL does; JPEG may differ by a few levels, as
 // stb_image's decoder is not libjpeg's.
@@ -26,7 +27,6 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
 
 #include "iree/base/api.h"
 
@@ -189,23 +189,6 @@ typedef struct iree_llm_image_options_t {
 // Sets |out_options| to the built-in defaults: no resize, no pad, rescale by
 // 1/255, no normalization, NCHW, f32; Qwen2-VL's 14/2/2 patches.
 void iree_llm_image_options_initialize(iree_llm_image_options_t *out_options);
-
-// Returns the option's flag name without "--image_", e.g. "resize" for
-// --image_resize.
-const char *iree_llm_image_option_name(iree_llm_image_option_t option);
-
-// Parses |value| as the flag of |option| (e.g. "fit" for --image_resize) into
-// |options|, from a flag.
-iree_status_t iree_llm_image_options_parse(iree_llm_image_options_t *options,
-                                           iree_llm_image_option_t option,
-                                           iree_string_view_t value);
-
-// Prints every option as a flag, with where its value came from, e.g.
-//   --image_resize=fit  # flag
-//   --image_resample=bicubic  # Qwen2VLImageProcessor default
-//   --image_size=896x896  # preprocessor_config.json: size
-void iree_llm_image_options_print(const iree_llm_image_options_t *options,
-                                  FILE *file);
 
 //===----------------------------------------------------------------------===//
 // Preprocessing

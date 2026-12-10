@@ -37,10 +37,9 @@ iree_cc_binary(
     iree::tooling::numpy_io
     iree::vm
     iree_hexagon_plugins::tools::llm::cli
-    iree_hexagon_plugins::tools::llm::hf_config
     iree_hexagon_plugins::tools::llm::image
+    iree_hexagon_plugins::tools::llm::image_flags
     iree_hexagon_plugins::tools::llm::media
-    iree_hexagon_plugins::tools::llm::tokenizer
     iree_hexagon_plugins::tools::llm::vlm
 )
 

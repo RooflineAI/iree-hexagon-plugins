@@ -20,12 +20,13 @@
 // those on the command line, until EOF or until the KV cache has no room for
 // another prompt. They get the flags after the last prompt on the command line.
 //
-// With --chat_template, every prompt is put into a chat template (llm/chat.h)
-// before it is tokenized.
+// How prompts are tokenized and the generated text is printed comes from the
+// text flags (llm/text_flags.h), e.g. --tokenizer and --chat_template.
 //
 // What a tool adds is how it turns a prompt into what prefill runs on
 // (iree_llm_cli_turn_builder_t): iree-run-llm tokenizes it, a VLM tool also
-// runs its image through the vision encoder.
+// runs its image through the vision encoder. Each modality's flags, e.g. the
+// image flags (llm/image_flags.h), say which prompts take its media.
 
 #ifndef IREE_HEXAGON_PLUGINS_TOOLS_LLM_CLI_H_
 #define IREE_HEXAGON_PLUGINS_TOOLS_LLM_CLI_H_
@@ -36,11 +37,9 @@
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
 #include "iree/hal/replay/recorder.h"
-#include "iree/tokenizer/tokenizer.h"
 #include "iree/vm/api.h"
-#include "llm/chat.h"
 #include "llm/engine.h"
-#include "llm/hf_config.h"
+#include "llm/text_flags.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,9 +50,8 @@ typedef struct iree_llm_cli_t {
   // Names the tool in messages, e.g. "iree-run-llm".
   const char *tool_name;
   iree_allocator_t host_allocator;
-  iree_tokenizer_t *tokenizer;
-  // Without --chat_template, its contents are NULL.
-  iree_llm_chat_template_t chat_template;
+  // From the text flags: the tokenizer, the chat template, the stop tokens.
+  iree_llm_text_config_t text;
   iree_vm_instance_t *instance;
   iree_vm_context_t *context;
   iree_hal_device_list_t *device_list;
@@ -66,17 +64,11 @@ typedef struct iree_llm_cli_t {
   // The last --module=, the model's; retained.
   iree_vm_module_t *main_module;
   iree_llm_model_t *model;
-  // What --hf_dir sets; empty without it.
-  iree_llm_hf_text_config_t hf_text_config;
-  // Ends generation: --stop_token_id, else the eos_token_id of --hf_dir, else
-  // the tokenizer's EOS token; none with --ignore_eos.
-  iree_host_size_t stop_token_count;
-  int64_t stop_tokens[IREE_LLM_HF_MAX_STOP_TOKENS];
 } iree_llm_cli_t;
 
-// Sets up |out_cli| from the flags: loads the --tokenizer and the
-// --chat_template, the --module= modules on the --device= device(s), and the
-// model on them. The caller frees it with iree_llm_cli_deinitialize, also on
+// Sets up |out_cli| from the flags: loads the text flags' tokenizer and chat
+// template, the --module= modules on the --device= device(s), and the model
+// on them. The caller frees it with iree_llm_cli_deinitialize, also on
 // failure.
 iree_status_t iree_llm_cli_initialize(const char *tool_name,
                                       iree_allocator_t host_allocator,
@@ -84,29 +76,26 @@ iree_status_t iree_llm_cli_initialize(const char *tool_name,
 
 void iree_llm_cli_deinitialize(iree_llm_cli_t *cli);
 
-// Attaches |attachment| (e.g. an image's path, which must outlive the cli) to
-// the next --prompt or --prompt_file; with --interactive, after the last one,
-// to the first prompt from stdin. For a tool's flag callbacks; a prompt takes
-// one attachment.
-iree_status_t iree_llm_cli_attach(iree_string_view_t attachment);
-
 // The --hf_dir flag; empty without it.
 iree_string_view_t iree_llm_cli_hf_dir(void);
 
-// The number of --prompt and --prompt_file prompts.
+// The number of --prompt and --prompt_file prompts. While the flags are
+// parsed, the number so far: the index of the next prompt, which a modality's
+// flag callback (e.g. --image) attaches its media to.
 iree_host_size_t iree_llm_cli_prompt_count(void);
 
 // Whether --interactive reads further prompts from stdin.
 bool iree_llm_cli_is_interactive(void);
 
 // Tokenizes |text|, prompt |index| from 0, put into the --chat_template if one
-// is given; only the first gets the tokenizer's special tokens, with
-// --add_special_tokens, and the template's preamble. The caller frees
-// |out_tokens| with the cli's host allocator; it may get no tokens.
+// is given, with |media_text| at its {media} (empty for none). Only the first
+// prompt gets the tokenizer's special tokens, with --add_special_tokens, and
+// the template's preamble. The caller frees |out_tokens| with the cli's host
+// allocator; it may get no tokens.
 iree_status_t iree_llm_cli_encode_prompt(const iree_llm_cli_t *cli,
                                          iree_string_view_t text,
                                          iree_host_size_t index,
-                                         iree_string_view_t image_text,
+                                         iree_string_view_t media_text,
                                          int64_t **out_tokens,
                                          iree_host_size_t *out_count);
 
@@ -144,19 +133,32 @@ iree_status_t iree_llm_cli_build_text_turn(const iree_llm_cli_t *cli,
                                            iree_host_size_t index,
                                            iree_llm_cli_turn_t *out_turn);
 
-// Builds |out_turn|, which is zeroed, from the text of prompt |index| from 0
-// and its |attachment|, if any (see iree_llm_cli_attach). On failure, the cli
-// frees what |out_turn| holds.
+// Builds |out_turn|, which is zeroed, from the text of prompt |index| from 0.
+// The tool's modalities say what else the prompt takes, by its index. On
+// failure, the cli frees what |out_turn| holds.
 typedef iree_status_t (*iree_llm_cli_build_turn_fn_t)(
     void *user_data, iree_llm_cli_t *cli, iree_string_view_t text,
-    iree_host_size_t index, iree_string_view_t attachment,
-    iree_llm_cli_turn_t *out_turn);
+    iree_host_size_t index, iree_llm_cli_turn_t *out_turn);
+
+// With --interactive, a line "<name> ARGUMENT" (e.g. "/image photo.png")
+// calls |fn| with ARGUMENT and the index of the next prompt, instead of being
+// a prompt. ARGUMENT is only valid during the call.
+typedef iree_status_t (*iree_llm_cli_command_fn_t)(
+    void *user_data, iree_host_size_t prompt_index,
+    iree_string_view_t argument);
+typedef struct iree_llm_cli_command_t {
+  // E.g. "/image".
+  const char *name;
+  iree_llm_cli_command_fn_t fn;
+  void *user_data;
+} iree_llm_cli_command_t;
+
 typedef struct iree_llm_cli_turn_builder_t {
   iree_llm_cli_build_turn_fn_t fn;
   void *user_data;
-  // With --interactive, a line "<attach_command> PATH" attaches PATH to the
-  // next prompt, e.g. "/image"; NULL if the tool takes no attachments.
-  const char *attach_command;
+  // The --interactive commands, e.g. one per modality; none if empty.
+  const iree_llm_cli_command_t *commands;
+  iree_host_size_t command_count;
 } iree_llm_cli_turn_builder_t;
 
 // Runs the conversation: generates from each prompt in turn, as one sequence,

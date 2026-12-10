@@ -186,6 +186,25 @@ struct ConvertUnpackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxUnpackOp> {
   }
 };
 
+template <typename TileOp>
+struct ConvertInPlaceTileOp : ConvertOpToLLVMPattern<TileOp> {
+  using ConvertOpToLLVMPattern<TileOp>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(TileOp op, typename TileOp::Adaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Buffer tile(op.getTile(), adaptor.getTile());
+    StringRef name = std::is_same_v<TileOp, IREE::Hexagon::HmxPackInPlaceOp>
+                         ? "iree_hexagon_hmx_pack_tile_in_place_f16"
+                         : "iree_hexagon_hmx_unpack_tile_in_place_f16";
+    return replaceWithKernelCall(
+        rewriter, op, name,
+        {tile.pointer(rewriter, op.getLoc(), *this->getTypeConverter()),
+         createI32(rewriter, op.getLoc(), op.getRows()),
+         createI32(rewriter, op.getLoc(), op.getCols())});
+  }
+};
+
 struct ConvertAccSetupReadOp
     : ConvertOpToLLVMPattern<IREE::Hexagon::HmxAccSetupReadOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
@@ -247,7 +266,9 @@ void populateHexagonHmxToLLVMConversionPatterns(
       [](IREE::Hexagon::HmxAccType, SmallVectorImpl<Type> &) {
         return success();
       });
-  patterns.addWithLabel<ConvertPackOp, ConvertUnpackOp, ConvertAccSetupReadOp,
+  patterns.addWithLabel<ConvertInPlaceTileOp<IREE::Hexagon::HmxPackInPlaceOp>,
+                        ConvertInPlaceTileOp<IREE::Hexagon::HmxUnpackInPlaceOp>,
+                        ConvertPackOp, ConvertUnpackOp, ConvertAccSetupReadOp,
                         ConvertAccZeroOp, ConvertMmaOp, ConvertAccReadOp>(
       {"hexagon-hmx-to-llvm"}, typeConverter);
 }

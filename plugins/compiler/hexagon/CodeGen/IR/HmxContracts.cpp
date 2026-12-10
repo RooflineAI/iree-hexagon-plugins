@@ -485,7 +485,14 @@ unsigned getHmxElementSizeBytes(Type elementType) {
 bool providesHmxAlignment(Value value, int64_t requiredAlignment,
                           DataFlowSolver &solver) {
   if (std::optional<int64_t> declared = getDeclaredHmxAlignment(value)) {
-    return *declared % requiredAlignment == 0;
+    // A missing alignment on an allocation guarantees natural element
+    // alignment only. Zero is divisible by every alignment, so do not feed
+    // the sentinel for an unspecified alignment into the divisibility test.
+    int64_t alignment = *declared;
+    if (alignment == 0)
+      alignment = getHmxElementSizeBytes(
+          cast<MemRefType>(value.getType()).getElementType());
+    return alignment > 0 && alignment % requiredAlignment == 0;
   }
 
   auto subviewOp = value.getDefiningOp<memref::SubViewOp>();

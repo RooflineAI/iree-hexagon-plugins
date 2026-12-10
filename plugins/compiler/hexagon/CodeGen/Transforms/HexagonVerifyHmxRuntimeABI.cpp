@@ -282,6 +282,12 @@ LogicalResult verifyHmxRuntimeBufferPreconditions(FunctionOpInterface funcOp,
             .Case<IREE::Hexagon::HmxUnpackOp>([&](auto op) {
               return verifyUnpackRuntimePreconditions(op, solver);
             })
+            .Case<IREE::Hexagon::HmxPackInPlaceOp,
+                  IREE::Hexagon::HmxUnpackInPlaceOp>([&](auto op) {
+              return verifyRuntimeBufferPlacementAndAlignment(
+                  op, op.getTile(), "tile", IREE::Hexagon::kHmxAlignment,
+                  solver);
+            })
             .Case<IREE::Hexagon::HmxAccSetupReadOp>([&](auto op) {
               return verifyAccSetupReadRuntimePreconditions(op, solver);
             })

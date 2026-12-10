@@ -13,6 +13,7 @@
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Transforms/Passes.h"
+#include "llvm/Support/CommandLine.h"
 
 // This file is based on
 // third-party/iree/compiler/src/iree/compiler/Codegen/Common/CPU/Passes.cpp,
@@ -20,6 +21,11 @@
 
 namespace mlir::iree_compiler::hexagon::codegen {
 namespace {
+
+static llvm::cl::opt<bool> clShareHmxTileStorage(
+    "iree-hexagon-experimental-share-hmx-tile-storage",
+    llvm::cl::desc("Share storage for supported in-place HMX tile transforms"),
+    llvm::cl::init(false));
 
 mlir::LogicalResult memrefCopyFn(mlir::OpBuilder &builder, mlir::Location loc,
                                  mlir::Value from, mlir::Value to) {
@@ -39,6 +45,8 @@ void addHexagonBufferizePasses(mlir::OpPassManager &funcPassManager,
   mlir::iree_compiler::addIREEComprehensiveBufferizePasses(
       funcPassManager, /*allocationFn*/ {}, memrefCopyFn,
       mlir::iree_compiler::LoopAllocationMode::CallerManagesLifetime);
+  if (clShareHmxTileStorage)
+    funcPassManager.addPass(createHexagonShareHmxTileStoragePass());
   // Convert dynamic memref.alloc ops to static ones before
   // ConvertToHexagonmemPass, which only accepts fully static VTCM memrefs.
   // Remainder/partial tiles produce dynamic-sized allocs after bufferization;

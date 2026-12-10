@@ -176,3 +176,29 @@ func.func @transposed_dynamic_rows(%rows: index) {
       outs(%dest : memref<1x?x32xf16, strided<[32, 512, 1]>, 1>) <mode = overwrite>
   return
 }
+
+// -----
+
+func.func @in_place_requires_tile_alignment(%grid: memref<1x1x16x32x2xf16, 1>) {
+  // expected-error @+1 {{tile must be known to be 2048-byte aligned}}
+  iree_hexagon.hmx.pack_in_place %grid <cols = 31, rows = 31> : memref<1x1x16x32x2xf16, 1>
+  return
+}
+
+// -----
+
+func.func @in_place_allocation_needs_explicit_alignment() {
+  %grid = memref.alloc() : memref<16x32x2xf16, 1>
+  // expected-error @+1 {{tile must be known to be 2048-byte aligned}}
+  iree_hexagon.hmx.unpack_in_place %grid <rows = 32, cols = 32> : memref<16x32x2xf16, 1>
+  return
+}
+
+// -----
+
+func.func @ordinary_matrix_needs_only_natural_element_alignment() {
+  %rows = memref.alloc() : memref<32x32xf16, 1>
+  %grid = memref.alloc() alignment = 2048 : memref<1x1x16x32x2xf16, 1>
+  iree_hexagon.hmx.pack ins(%rows : memref<32x32xf16, 1>) outs(%grid : memref<1x1x16x32x2xf16, 1>) <dim = 0>
+  return
+}

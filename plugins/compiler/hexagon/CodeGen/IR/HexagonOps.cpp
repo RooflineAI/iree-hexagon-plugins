@@ -103,6 +103,23 @@ LogicalResult HmxPackOp::verify() {
       &checkHmxPackKernelCall);
 }
 
+static LogicalResult verifyInPlaceTile(Operation *op, Value tile) {
+  auto type = cast<MemRefType>(tile.getType());
+  if (!type.getElementType().isF16() || !hasStaticHmxTileSuffix(type) ||
+      !type.hasStaticShape() || !type.getLayout().isIdentity() ||
+      type.getNumElements() != kHmxLogicalTileSize * kHmxLogicalTileSize)
+    return op->emitOpError("requires one contiguous f16 HMX tile");
+  return verifyHmxBufferInVTCM(op, tile, "tile");
+}
+
+LogicalResult HmxPackInPlaceOp::verify() {
+  return verifyInPlaceTile(getOperation(), getTile());
+}
+
+LogicalResult HmxUnpackInPlaceOp::verify() {
+  return verifyInPlaceTile(getOperation(), getTile());
+}
+
 LogicalResult TensorHmxPackOp::verify() {
   return verifyHmxPackContract(getOperation(), getSource().getType(),
                                getDest().getType(), getDim());

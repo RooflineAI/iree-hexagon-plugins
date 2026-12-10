@@ -270,6 +270,24 @@ def IREEHexagon_HmxUnpackOp :
   let hasVerifier = 1;
 }
 
+// These buffer-only transforms mutate one complete physical tile. Its logical
+// extents can be smaller than its capacity, so the two sizes are independent.
+class IREEHexagon_HmxInPlaceTileOp<string mnemonic> : IREEHexagon_Op<mnemonic> {
+  let arguments = (ins Arg<AnyMemRef, "aligned tile storage", [MemRead, MemWrite]>:$tile,
+      ConfinedAttr<I64Attr, [IntPositive, IntMaxValue<32>]>:$rows,
+      ConfinedAttr<I64Attr, [IntPositive, IntMaxValue<32>]>:$cols);
+  let assemblyFormat = "$tile prop-dict attr-dict `:` type($tile)";
+  let hasVerifier = 1;
+}
+
+def IREEHexagon_HmxPackInPlaceOp : IREEHexagon_HmxInPlaceTileOp<"hmx.pack_in_place"> {
+  let summary = "Pack the compact f16 matrix at the start of one tile, padding with zero";
+}
+
+def IREEHexagon_HmxUnpackInPlaceOp : IREEHexagon_HmxInPlaceTileOp<"hmx.unpack_in_place"> {
+  let summary = "Unpack one readout tile into its compact row-major f16 prefix";
+}
+
 def IREEHexagon_TensorHmxMatmulOp :
     IREEHexagon_Op<"hmx.tensor_matmul",
                    [AllTypesMatch<["acc", "result"]>,

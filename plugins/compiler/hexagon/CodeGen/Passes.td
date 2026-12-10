@@ -129,6 +129,35 @@ def HexagonExpandHmxMatmulPass :
   }];
 }
 
+def HexagonShareHmxTileStoragePass :
+    InterfacePass<"iree-hexagon-share-hmx-tile-storage",
+                  "mlir::FunctionOpInterface"> {
+  let summary = "Reuse a packed VTCM tile for compact f16 staging or readout";
+  let description = [{
+    Runs after bufferization, while staging transfers are still memref.copy
+    operations and before deallocation and DMA pipelining. Matches a compact
+    row-major f16 matrix of 1 to 32 rows and columns, optionally with a unit
+    batch, and an owned packed VTCM allocation holding exactly one hardware
+    tile. The packed allocation already holds 1024 f16 elements (2048 bytes),
+    including padding. The pass retains that allocation with at least 2048-byte
+    alignment and replaces the logical allocation with a view of its storage.
+    It collapses the tile, takes a zero-offset prefix for a partial tile, and
+    expands the prefix to the original compact matrix shape and strides.
+
+    For ordinary-order pack, the staging copy initializes the compact view and
+    the pack is its last use. The single-buffer pack can then overwrite the
+    entire slot. For f16 overwrite-unpack, the matmul writes the packed slot
+    and the unpack transforms it in place. Subsequent output copies read its
+    compact prefix. For example, a 31x31 tile copies 961 f16 elements and uses
+    the full 1024-element allocation for the packed representation.
+
+    The proof uses the order and uses of the allocations in a straight-line
+    function body. Loops, escaping views, asynchronous transfers, live inputs
+    and accumulating destinations retain their original two-buffer operations.
+  }];
+  let dependentDialects = ["memref::MemRefDialect"];
+}
+
 def HexagonLinkExecutablesPass :
     Pass<"iree-hexagon-link-executables", "mlir::ModuleOp"> {
   let summary = "Links Hexagon HAL executables within the top-level program module";

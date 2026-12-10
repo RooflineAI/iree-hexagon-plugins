@@ -94,6 +94,7 @@ iree_lit_test_suite(
     "codegen/transforms/pipeline_vtcm_transfers.mlir"
     "codegen/transforms/privatize_thread_allocations.mlir"
     "codegen/transforms/promote_dma_tag_alloc_to_stack.mlir"
+    "codegen/transforms/share_hmx_tile_storage.mlir"
     "codegen/transforms/specialize_hmx_contractions.mlir"
     "codegen/transforms/split_reduction.mlir"
     "codegen/transforms/split_reduction_boundaries.mlir"

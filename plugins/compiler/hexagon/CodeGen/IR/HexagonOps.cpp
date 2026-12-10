@@ -8,6 +8,7 @@
 
 #include "hexagon/CodeGen/IR/HexagonDialect.h"
 #include "hexagon/CodeGen/IR/HmxContracts.h"
+#include "hexagon/Common/Common.h"
 
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -114,6 +115,27 @@ static LogicalResult verifyInPlaceGrid(InPlaceOp op) {
 
 LogicalResult HmxPackInPlaceOp::verify() { return verifyInPlaceGrid(*this); }
 LogicalResult HmxUnpackInPlaceOp::verify() { return verifyInPlaceGrid(*this); }
+
+MemRefType TensorHmxStagePackOp::getStorageType() {
+  auto type = getResult().getType();
+  return MemRefType::get(
+      type.getShape(), type.getElementType(), MemRefLayoutAttrInterface{},
+      Builder(getContext())
+          .getI64IntegerAttr(::mlir::hexagon::VTCM_ADDRESS_SPACE));
+}
+
+LogicalResult TensorHmxStagePackOp::verify() {
+  auto src = getSource().getType();
+  if (failed(verifyHmxPackContract(getOperation(), src, getResult().getType(),
+                                   getDim())))
+    return failure();
+  auto shape = src.getShape().take_back(2);
+  if (!src.hasStaticShape() ||
+      !isHmxInPlaceGrid(getStorageType(), shape[getDim()], shape[1 - getDim()]))
+    return emitOpError(
+        "requires a static logical matrix and its exact padded in-place grid");
+  return success();
+}
 
 LogicalResult TensorHmxPackOp::verify() {
   return verifyHmxPackContract(getOperation(), getSource().getType(),
@@ -324,7 +346,8 @@ bool isVTCMTensor(Value value) {
       continue;
     }
     return value.getDefiningOp<VTCMEmptyOp>() ||
-           value.getDefiningOp<StageToVTCMOp>();
+           value.getDefiningOp<StageToVTCMOp>() ||
+           value.getDefiningOp<TensorHmxStagePackOp>();
   }
 }
 

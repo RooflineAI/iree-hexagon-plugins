@@ -274,8 +274,8 @@ static RankedTensorType getHmxTileGridType(ArrayRef<int64_t> batchShape,
   return RankedTensorType::get(shape, elementType);
 }
 
-static void rewriteMatmulToHmx(IRRewriter &rewriter,
-                               const HmxMatmulInfo &info) {
+static LogicalResult rewriteMatmulToHmx(IRRewriter &rewriter,
+                                        const HmxMatmulInfo &info) {
   linalg::LinalgOp matmulOp = info.op;
   Location loc = matmulOp.getLoc();
   rewriter.setInsertionPoint(matmulOp);
@@ -289,11 +289,32 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
                                               /*dynamicSizes=*/ValueRange{})
         .getResult();
   };
-  auto packTiles = [&](Value source, int64_t rows, int64_t cols,
+  auto config = getLoweringConfig<IREE::Hexagon::LoweringConfigAttr>(matmulOp);
+  auto shared = config ? config.getStageAndPack() : DenseI64ArrayAttr{};
+  SmallVector<IREE::Hexagon::StageToVTCMOp, 2> replacedStages;
+  if (shared) {
+    for (int64_t index : shared.asArrayRef()) {
+      Value input = matmulOp.getDpsInputOperand(index)->get();
+      if (!input.hasOneUse() ||
+          !input.getDefiningOp<IREE::Hexagon::StageToVTCMOp>())
+        return matmulOp.emitOpError(
+                   "stage_and_pack requires a private stage_to_vtcm for input ")
+               << index;
+      replacedStages.push_back(
+          input.getDefiningOp<IREE::Hexagon::StageToVTCMOp>());
+    }
+  }
+  auto packTiles = [&](int64_t index, Value source, int64_t rows, int64_t cols,
                        int64_t interleaveDim) -> Value {
     auto sourceType = cast<RankedTensorType>(source.getType());
-    Value destination = createVtcmEmpty(getHmxTileGridType(
-        batchShape, rows, cols, sourceType.getElementType()));
+    auto gridType =
+        getHmxTileGridType(batchShape, rows, cols, sourceType.getElementType());
+    if (shared && llvm::is_contained(shared.asArrayRef(), index)) {
+      auto staged = source.getDefiningOp<IREE::Hexagon::StageToVTCMOp>();
+      return IREE::Hexagon::TensorHmxStagePackOp::create(
+          rewriter, loc, gridType, staged.getSource(), interleaveDim);
+    }
+    Value destination = createVtcmEmpty(gridType);
     return IREE::Hexagon::TensorHmxPackOp::create(
                rewriter, loc, TypeRange{destination.getType()}, source,
                destination, rewriter.getI64IntegerAttr(interleaveDim))
@@ -307,10 +328,10 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   // The packed buffers cover complete 32x32 tiles. Pack kernels zero-fill the
   // parts outside the logical source extents, which supports ragged and bounded
   // dynamic shapes without tensor.pad operations in this pass.
-  Value packedLhs =
-      packTiles(lhs, info.mUpperBound, info.kUpperBound, info.lhsInterleaveDim);
-  Value packedRhs =
-      packTiles(rhs, info.kUpperBound, info.nUpperBound, info.rhsInterleaveDim);
+  Value packedLhs = packTiles(0, lhs, info.mUpperBound, info.kUpperBound,
+                              info.lhsInterleaveDim);
+  Value packedRhs = packTiles(1, rhs, info.kUpperBound, info.nUpperBound,
+                              info.rhsInterleaveDim);
 
   // The v79 target intrinsics and HexKL currently expose only an f16
   // accumulator conversion/read sequence.
@@ -376,7 +397,6 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
       rewriter, loc, TypeRange{destination.getType()}, hmxMatmul.getResult(),
       destination, mode, permutation);
   using Config = IREE::Hexagon::LoweringConfigAttr;
-  auto config = getLoweringConfig<Config>(matmulOp);
   bool deferUnpack = !info.batchRank && config &&
                      config.getConfig().get(Config::kUnpackAfterHmx);
   setLoweringConfig(deferUnpack ? hmxMatmul.getOperation()
@@ -414,6 +434,9 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
       rewriter.eraseOp(empty);
     }
   }
+  for (auto stage : replacedStages)
+    rewriter.eraseOp(stage);
+  return success();
 }
 
 struct HexagonConvertMatmulToHmxPass final
@@ -463,7 +486,8 @@ struct HexagonConvertMatmulToHmxPass final
 
     IRRewriter rewriter(&getContext());
     for (const HmxMatmulInfo &info : eligibleMatmuls) {
-      rewriteMatmulToHmx(rewriter, info);
+      if (failed(rewriteMatmulToHmx(rewriter, info)))
+        return signalPassFailure();
     }
     WalkResult result = funcOp.walk([&](linalg::LinalgOp op) {
       if (!isa<linalg::MatmulOp, linalg::BatchMatmulOp>(op))

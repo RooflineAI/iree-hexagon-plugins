@@ -8,7 +8,6 @@
 
 #include "hexagon/CodeGen/Passes.h"
 #include "hexagon/CodeGen/Pipelines/TranslationPipeline.h"
-#include "hexagon/CodeGen/TargetConfig.h"
 #include "hexagon/Transforms/Transforms.h"
 #include "iree/compiler/Codegen/Common/Passes.h"
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
@@ -40,12 +39,6 @@ void addHexagonBufferizePasses(mlir::OpPassManager &funcPassManager,
   mlir::iree_compiler::addIREEComprehensiveBufferizePasses(
       funcPassManager, /*allocationFn*/ {}, memrefCopyFn,
       mlir::iree_compiler::LoopAllocationMode::CallerManagesLifetime);
-  if (getHmxTileStorage() != HmxTileStorage::Off) {
-    HexagonShareHmxTileStoragePassOptions options;
-    options.includeGeneralGrids =
-        getHmxTileStorage() == HmxTileStorage::Capacity;
-    funcPassManager.addPass(createHexagonShareHmxTileStoragePass(options));
-  }
   // Convert dynamic memref.alloc ops to static ones before
   // ConvertToHexagonmemPass, which only accepts fully static VTCM memrefs.
   // Remainder/partial tiles produce dynamic-sized allocs after bufferization;

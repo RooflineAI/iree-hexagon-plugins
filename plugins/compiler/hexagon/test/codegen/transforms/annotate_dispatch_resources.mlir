@@ -36,7 +36,7 @@ hal.executable private @executable {
     builtin.module {
       func.func @in_place() {
         %slot = memref.alloc() alignment = 2048 : memref<16x32x2xf16, 1>
-        iree_hexagon.hmx.pack_in_place %slot <rows = 32, cols = 32> : memref<16x32x2xf16, 1>
+        iree_hexagon.hmx.pack ins(%slot : memref<16x32x2xf16, 1>) <dim = 0, rows = 32, cols = 32>
         memref.dealloc %slot : memref<16x32x2xf16, 1>
         return
       }

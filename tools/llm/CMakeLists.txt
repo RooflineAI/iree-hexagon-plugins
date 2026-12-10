@@ -55,6 +55,7 @@ iree_cc_library(
   DEPS
     ::chat
     ::engine
+    ::hf_config
     ::tokenizer
     iree::base
     iree::base::tooling::flags
@@ -95,6 +96,59 @@ iree_cc_library(
 
 iree_cc_library(
   NAME
+    image
+  HDRS
+    "image.h"
+  SRCS
+    "image.c"
+    "stb_image_impl.c"
+  DEPS
+    iree::base
+    iree::base::internal
+    iree::io::file_handle
+    stb::stb_image
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    hf_config
+  HDRS
+    "hf_config.h"
+  SRCS
+    "hf_config.c"
+    "hf_image_processors.h"
+  DEPS
+    ::image
+    iree::base
+    iree::base::internal::json
+    iree::io::file_handle
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    media
+  HDRS
+    "media.h"
+  SRCS
+    "media.c"
+  DEPS
+    iree::base
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
     vlm
   HDRS
     "vlm.h"
@@ -103,6 +157,7 @@ iree_cc_library(
   DEPS
     iree::base
     iree::hal
+    iree::modules::hal::types
     iree::tooling::function_util
     iree::vm
   INCLUDES

@@ -36,7 +36,7 @@ from integration_tests.tool_paths import (
     DEVICE_TOOLS_TARGET,
     IREE_COMPILE_TARGET,
     IREE_ENCODE_PARAMETERS_TARGET,
-    IREE_RUN_ALM_TARGET,
+    IREE_RUN_AUDIO_LLM_TARGET,
     IREE_RUN_VLM_TARGET,
     LLD_TARGET,
     RUNTIME_ZIP_TARGET,
@@ -108,12 +108,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         ),
     )
     group.addoption(
-        "--iree-run-alm",
+        "--iree-run-audio-llm",
         default=None,
         help=(
-            f"path to iree-run-alm built for the host ({IREE_RUN_ALM_TARGET}), "
-            "which computes an audio model's log-mel features for the "
-            "reference. Resolved with 'bazel cquery' when omitted."
+            "path to iree-run-audio-llm built for the host "
+            f"({IREE_RUN_AUDIO_LLM_TARGET}), which computes an audio model's "
+            "log-mel features for the reference. Resolved with 'bazel cquery' "
+            "when omitted."
         ),
     )
     group.addoption(
@@ -321,9 +322,9 @@ def iree_run_vlm(pytestconfig: pytest.Config) -> Path:
 
 
 @pytest.fixture(scope="session")
-def iree_run_alm(pytestconfig: pytest.Config) -> Path:
+def iree_run_audio_llm(pytestconfig: pytest.Config) -> Path:
     return resolve_bazel_artifact(
-        IREE_RUN_ALM_TARGET, pytestconfig.getoption("--iree-run-alm")
+        IREE_RUN_AUDIO_LLM_TARGET, pytestconfig.getoption("--iree-run-audio-llm")
     )
 
 

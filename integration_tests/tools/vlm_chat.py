@@ -198,7 +198,7 @@ def build_prompt_ids(
     `image_token_count` times. No image with `image_token_count` None.
 
     It does not run the vision function: `image_token_count` is the number of
-    embeddings it returns. iree-run-alm does the same with its audio token
+    embeddings it returns. iree-run-audio-llm does the same with its audio token
     (--audio_prompt, placeholder "{audio_token}")."""
     image_text = None
     if image_token_count is not None:

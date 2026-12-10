@@ -8,7 +8,7 @@
 
 The device suite runs under plain pytest, so the normal path is that each of
 `iree-compile`, `iree-encode-parameters`, the host `iree-run-vlm` and
-`iree-run-alm`, the runtime zip, the device-tools zip and `ld.lld` arrives as a
+`iree-run-audio-llm`, the runtime zip, the device-tools zip and `ld.lld` arrives as a
 command-line option and this module only checks that it exists.
 
 When an option is omitted the path is resolved with
@@ -31,7 +31,7 @@ DEVICE_TOOLS_TARGET = "//integration_tests/device/tools:device_tools_aarch64_and
 IREE_RUN_VLM_TARGET = "//tools:iree-run-vlm"
 # Built for the host: computes an audio model's log-mel features for the
 # reference.
-IREE_RUN_ALM_TARGET = "//tools:iree-run-alm"
+IREE_RUN_AUDIO_LLM_TARGET = "//tools:iree-run-audio-llm"
 RUNTIME_ZIP_TRACY_TARGET = (
     "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android_tracy"
 )

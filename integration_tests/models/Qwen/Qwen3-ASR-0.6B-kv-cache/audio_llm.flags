@@ -1,5 +1,6 @@
-# iree-run-alm's flags for this entry, all but the tokenizer, so it runs
-# without --hf_dir. Paths are relative to the directory iree-run-alm runs in.
+# iree-run-audio-llm's flags for this entry, all but the tokenizer, so it
+# runs without --hf_dir. Paths are relative to the directory
+# iree-run-audio-llm runs in.
 # From the HF files of Qwen/Qwen3-ASR-0.6B-hf@7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c:
 # the audio token (config.json's audio_token_id 151676) and the stop tokens
 # (generation_config.json's eos_token_id).

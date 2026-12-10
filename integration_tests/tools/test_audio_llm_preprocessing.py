@@ -4,15 +4,15 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""iree-run-alm's log-mel features against HF's, on the host.
+"""iree-run-audio-llm's log-mel features against HF's, on the host.
 
-iree-run-alm --preprocess_only, built for the host, with the Qwen3-ASR
-entry's committed alm.flags, as the model tests run it, has to give the
+iree-run-audio-llm --preprocess_only, built for the host, with the Qwen3-ASR
+entry's committed audio_llm.flags, as the model tests run it, has to give the
 features of HF's Qwen3ASRFeatureExtractor to about one f16 ulp: for the
 entry's clip, and for clips shorter (zero-padded) and longer (trimmed) than
 the export's 4 s.
 
-The binary is //tools:iree-run-alm, built for the host; without it (e.g. no
+The binary is //tools:iree-run-audio-llm, built for the host; without it (e.g. no
 bazel), the tests are skipped. No device, no weights.
 """
 
@@ -31,12 +31,12 @@ from integration_tests.tools.vlm_chat import snapshot
 pytestmark = pytest.mark.smoke
 
 _QWEN_ASR = ("Qwen/Qwen3-ASR-0.6B-hf", "7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c")
-# The model entry whose committed alm.flags hold our export's flags.
+# The model entry whose committed audio_llm.flags hold our export's flags.
 _ENTRY = Path(__file__).resolve().parents[1] / "models/Qwen/Qwen3-ASR-0.6B-kv-cache"
-_ENTRY_CLIP = Path(__file__).resolve().parents[1] / "inputs/speech-kitchen-lights.wav"
+_ENTRY_CLIP = Path(__file__).resolve().parents[1] / "inputs/speech-sleep-function.wav"
 _SAMPLE_RATE = 16000
 _HOP = 160
-# --audio_frames in the entry's alm.flags.
+# --audio_frames in the entry's audio_llm.flags.
 _FRAMES = 400
 # The f16 features against HF's float32 ones: about one f16 ulp of their
 # values (up to ~1.5).
@@ -45,11 +45,11 @@ _MAX_RELATIVE_L2_PERCENT = 0.05
 
 
 @pytest.fixture(scope="module")
-def iree_run_alm() -> Path:
+def iree_run_audio_llm() -> Path:
     # Not resolve_bazel_artifact: see test_vlm_preprocessing.py.
-    target = "//tools:iree-run-alm"
+    target = "//tools:iree-run-audio-llm"
     if shutil.which("bazel") is None:
-        pytest.skip(f"no host iree-run-alm: no bazel to locate {target}")
+        pytest.skip(f"no host iree-run-audio-llm: no bazel to locate {target}")
     query = subprocess.run(
         ["bazel", "info", "bazel-bin"],
         cwd=Path(__file__).resolve().parents[2],
@@ -58,11 +58,12 @@ def iree_run_alm() -> Path:
     )
     if query.returncode != 0:
         pytest.skip(
-            f"no host iree-run-alm: 'bazel info bazel-bin' failed:\n{query.stderr}"
+            "no host iree-run-audio-llm: 'bazel info bazel-bin' failed:\n"
+            f"{query.stderr}"
         )
-    path = Path(query.stdout.strip()) / "tools" / "iree-run-alm"
+    path = Path(query.stdout.strip()) / "tools" / "iree-run-audio-llm"
     if not path.exists():
-        pytest.skip(f"no host iree-run-alm: run 'bazel build {target}' first")
+        pytest.skip(f"no host iree-run-audio-llm: run 'bazel build {target}' first")
     return path
 
 
@@ -76,7 +77,7 @@ def _write_pcm16(path: Path, samples: np.ndarray) -> None:
 
 
 def _read_pcm16(path: Path) -> np.ndarray:
-    """As iree-run-alm reads it: scaled by 1/32768."""
+    """As iree-run-audio-llm reads it: scaled by 1/32768."""
     with wave.open(str(path)) as file:
         assert (file.getnchannels(), file.getsampwidth(), file.getframerate()) == (
             1,
@@ -107,7 +108,7 @@ def clips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
 
 def _hf_features(clip: Path) -> np.ndarray:
     """Qwen3ASRFeatureExtractor's features of `clip`, zero-padded or trimmed
-    to the export's length first, as iree-run-alm does."""
+    to the export's length first, as iree-run-audio-llm does."""
     from transformers import AutoFeatureExtractor
 
     samples = _FRAMES * _HOP
@@ -121,14 +122,14 @@ def _hf_features(clip: Path) -> np.ndarray:
 
 @pytest.mark.parametrize("name", ["entry", "short_2.5s", "long_5.3s"])
 def test_log_mel_matches_hf(
-    iree_run_alm: Path, clips: dict[str, Path], tmp_path: Path, name: str
+    iree_run_audio_llm: Path, clips: dict[str, Path], tmp_path: Path, name: str
 ) -> None:
     prefix = tmp_path / "features"
     subprocess.run(
         [
-            str(iree_run_alm),
+            str(iree_run_audio_llm),
             "--preprocess_only",
-            f"--flagfile={_ENTRY / 'alm.flags'}",
+            f"--flagfile={_ENTRY / 'audio_llm.flags'}",
             f"--audio={clips[name]}",
             f"--audio_features_output_prefix={prefix}",
         ],

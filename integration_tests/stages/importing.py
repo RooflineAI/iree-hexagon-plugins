@@ -62,8 +62,11 @@ from integration_tests.stages.artifacts import (
     VisionFunction,
 )
 from integration_tests.stages.encoding import IMPORT_SCOPE
-from integration_tests.tools import alm_chat
-from integration_tests.tools.alm_chat import AlmConfig, read_entry_alm_config
+from integration_tests.tools import audio_llm_chat
+from integration_tests.tools.audio_llm_chat import (
+    AudioLlmConfig,
+    read_entry_audio_llm_config,
+)
 from integration_tests.tools.vlm_chat import (
     VlmConfig,
     build_prompt_ids,
@@ -322,13 +325,13 @@ def _need_iree_run_vlm(spec: ModelSpec, iree_run_vlm: Path | None) -> Path:
     return iree_run_vlm
 
 
-def _need_iree_run_alm(spec: ModelSpec, iree_run_alm: Path | None) -> Path:
-    if iree_run_alm is None:
+def _need_iree_run_audio_llm(spec: ModelSpec, iree_run_audio_llm: Path | None) -> Path:
+    if iree_run_audio_llm is None:
         raise ValueError(
-            f"{spec.name}: an audio input needs the host iree-run-alm, which "
+            f"{spec.name}: an audio input needs the host iree-run-audio-llm, which "
             "computes its log-mel features"
         )
-    return iree_run_alm
+    return iree_run_audio_llm
 
 
 def label_map(model: torch.nn.Module) -> dict[int, str] | None:
@@ -430,7 +433,7 @@ def import_model(
     decompositions: list[Any] | None = None,
     externalize: bool = False,
     iree_run_vlm: Path | None = None,
-    iree_run_alm: Path | None = None,
+    iree_run_audio_llm: Path | None = None,
 ) -> ImportedModel:
     """Export the spec's model to MLIR and record its inputs and eager outputs.
 
@@ -438,7 +441,7 @@ def import_model(
     `output_dir`, and with `externalize` the weights to `weights.irpa`.
     The outputs come from running the model eagerly in torch on the same
     inputs. A VLM's images are preprocessed with the host `iree_run_vlm`, an
-    audio model's clips with the host `iree_run_alm`.
+    audio model's clips with the host `iree_run_audio_llm`.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     model = load_model(spec)
@@ -452,7 +455,7 @@ def import_model(
             decompositions,
             externalize,
             iree_run_vlm,
-            iree_run_alm,
+            iree_run_audio_llm,
         )
     if spec.generation:
         raise ValueError(
@@ -535,7 +538,7 @@ def _import_kv_cache(
     decompositions: list[Any] | None,
     externalize: bool,
     iree_run_vlm: Path | None,
-    iree_run_alm: Path | None,
+    iree_run_audio_llm: Path | None,
 ) -> ImportedModel:
     """Export `prefill` and `decode`, and a VLM's `vision` or an audio
     model's `audio`, as functions of one module.
@@ -588,7 +591,7 @@ def _import_kv_cache(
     # The eager reference is taken before the export, which can mutate the
     # module.
     generation = _generation_reference(
-        spec, output_dir, model, iree_run_vlm, iree_run_alm
+        spec, output_dir, model, iree_run_vlm, iree_run_audio_llm
     )
     functions = {
         "prefill": (prefill_args, prefill_shapes),
@@ -662,7 +665,7 @@ def _generation_reference(
     output_dir: Path,
     model: KvCacheLM,
     iree_run_vlm: Path | None,
-    iree_run_alm: Path | None,
+    iree_run_audio_llm: Path | None,
 ) -> GenerationReference:
     """The files iree-run-llm needs, and the tokens it has to generate.
 
@@ -707,10 +710,11 @@ def _generation_reference(
     vlm_config = None
     if any(turn_spec.image is not None for turn_spec in generation):
         vlm_config = read_entry_vlm_config(spec)
-    # Likewise a generation with a clip on iree-run-alm (see tools/alm_chat.py).
-    alm_config = None
+    # Likewise a generation with a clip on iree-run-audio-llm (see
+    # tools/audio_llm_chat.py).
+    audio_llm_config = None
     if any(turn_spec.audio is not None for turn_spec in generation):
-        alm_config = read_entry_alm_config(spec)
+        audio_llm_config = read_entry_audio_llm_config(spec)
     for turn, turn_spec in enumerate(generation, start=1):
         text = turn_spec.prompt
         vision = None
@@ -729,23 +733,23 @@ def _generation_reference(
             )
             image_token_count = prefill_inputs[0].shape[-2]
         elif turn_spec.audio is not None:
-            assert alm_config is not None
+            assert audio_llm_config is not None
             prefill_inputs, audio = _audio_inputs(
                 spec,
                 turn_spec,
                 output_dir,
                 model,
-                alm_config,
-                _need_iree_run_alm(spec, iree_run_alm),
+                audio_llm_config,
+                _need_iree_run_audio_llm(spec, iree_run_audio_llm),
             )
             audio_token_count = prefill_inputs[0].shape[-2]
         if vlm_config is not None:
             prompt_ids = _vlm_prompt_ids(
                 tokenizer, vlm_config, text, turn == 1, image_token_count
             )
-        elif alm_config is not None:
-            prompt_ids = _alm_prompt_ids(
-                tokenizer, alm_config, text, turn == 1, audio_token_count
+        elif audio_llm_config is not None:
+            prompt_ids = _audio_llm_prompt_ids(
+                tokenizer, audio_llm_config, text, turn == 1, audio_token_count
             )
         else:
             prompt_ids = tokenizer.encode(text, add_special_tokens=turn == 1).ids
@@ -923,14 +927,14 @@ def _image_inputs(
 _AUDIO_FUNCTION = "audio"
 
 
-def _alm_prompt_ids(
+def _audio_llm_prompt_ids(
     tokenizer,
-    config: AlmConfig,
+    config: AudioLlmConfig,
     prompt: str,
     first: bool,
     audio_token_count: int | None,
 ) -> list[int]:
-    """The tokens iree-run-alm prefills for `prompt` with `config`'s flags:
+    """The tokens iree-run-audio-llm prefills for `prompt` with `config`'s flags:
     in the chat template, with a clip of `audio_token_count` embeddings if not
     None."""
     audio_token_id = tokenizer.token_to_id(config.audio_token)
@@ -954,16 +958,16 @@ def _audio_inputs(
     turn_spec: GenerationTurnSpec,
     output_dir: Path,
     model: KvCacheLM,
-    alm_config: AlmConfig,
-    iree_run_alm: Path,
+    audio_llm_config: AudioLlmConfig,
+    iree_run_audio_llm: Path,
 ) -> tuple[tuple[torch.Tensor, ...], AudioFunction]:
     """An audio model prompt's clip: the audio embeddings prefill takes, for
     the reference, and the module's audio function that computes them on the
     device, with its eager results as its reference outputs.
 
-    The log-mel features are what the host `iree_run_alm` computes for the clip
+    The log-mel features are what the host `iree_run_audio_llm` computes for the clip
     with the entry's flags, the same code the device runs (see
-    tools/alm_chat.py). The embeddings come from the model's `audio` function
+    tools/audio_llm_chat.py). The embeddings come from the model's `audio` function
     run eagerly on them, so they are what the exported one computes on the
     same features.
     """
@@ -977,7 +981,9 @@ def _audio_inputs(
     clip_path = spec.directory / turn_spec.audio
     if not clip_path.exists():
         raise FileNotFoundError(f"{spec.name}: no such audio file {clip_path}")
-    features = alm_chat.preprocess(iree_run_alm, spec, clip_path, output_dir)
+    features = audio_llm_chat.preprocess(
+        iree_run_audio_llm, spec, clip_path, output_dir
+    )
     features_file = output_dir / "audio_features.npy"
     np.save(features_file, features)
     outputs = getattr(model, _AUDIO_FUNCTION)(torch.from_numpy(features))
@@ -990,7 +996,7 @@ def _audio_inputs(
         input_file=features_file,
         function=_AUDIO_FUNCTION,
         clip_file=clip_path.resolve(),
-        config_dir=alm_config.directory,
+        config_dir=audio_llm_config.directory,
         reference_files=tuple(reference_files),
     )
     return outputs, audio

@@ -25,7 +25,7 @@ from integration_tests.models.qwen3_asr import Qwen3ASRKvCacheLM
 _MODEL_ID = "Qwen/Qwen3-ASR-0.6B-hf"
 _REVISION = "7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c"
 # The encoder entry's clip length in mel frames (10 ms each): 4 s, one
-# attention window. Must match --audio_frames in alm.flags.
+# attention window. Must match --audio_frames in audio_llm.flags.
 _FRAMES = 400
 
 
@@ -42,8 +42,8 @@ def get_model() -> torch.nn.Module:
 
 
 def get_hf_model() -> tuple[str, str]:
-    """The HF model id and revision whose files are iree-run-alm's --hf_dir
-    (see integration_tests/tools/alm_chat.py)."""
+    """The HF model id and revision whose files are iree-run-audio-llm's --hf_dir
+    (see integration_tests/tools/audio_llm_chat.py)."""
     return _MODEL_ID, _REVISION
 
 

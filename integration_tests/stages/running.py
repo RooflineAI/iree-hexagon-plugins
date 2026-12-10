@@ -461,7 +461,7 @@ _DECODE_MS_PER_TOKEN = re.compile(r"^decode: .*\(([0-9.]+) ms/token", re.MULTILI
 # --vision_output_prefix, then `{}` the result's index (one image).
 _VISION_OUTPUT_PREFIX = "vision_output"
 _VISION_OUTPUT = _VISION_OUTPUT_PREFIX + "0_{}.npy"
-# Likewise iree-run-alm an audio model's audio function results (one clip).
+# Likewise iree-run-audio-llm an audio model's audio function results (one clip).
 _AUDIO_OUTPUT_PREFIX = "audio_output"
 _AUDIO_OUTPUT = _AUDIO_OUTPUT_PREFIX + "0_{}.npy"
 
@@ -506,8 +506,8 @@ def run_llm_on_device(
     For a VLM, iree-run-vlm runs instead, with the files
     tools/vlm_chat.py wrote: it preprocesses the image, runs the module's
     vision function on it, and passes its results to prefill; they are also
-    written out and pulled there. For an audio model, likewise iree-run-alm
-    (tools/alm_chat.py) with a WAV clip: it computes the clip's log-mel
+    written out and pulled there. For an audio model, likewise iree-run-audio-llm
+    (tools/audio_llm_chat.py) with a WAV clip: it computes the clip's log-mel
     features and runs the module's audio function on them.
 
     `timeout` bounds both the module push and the run, which runs under
@@ -543,7 +543,7 @@ def run_llm_on_device(
             adb.push(
                 [
                     config / "chat_template.txt",
-                    config / "alm.flags",
+                    config / "audio_llm.flags",
                     audio.clip_file,
                 ],
                 remote_dir + "/",
@@ -566,9 +566,9 @@ def run_llm_on_device(
         audio_outputs = [
             _AUDIO_OUTPUT.format(index) for index in range(len(audio.reference_files))
         ]
-        runner = deployment.run_alm
+        runner = deployment.run_audio_llm
         runner_flags = [
-            "--flagfile=alm.flags",
+            "--flagfile=audio_llm.flags",
             f"--audio_function={audio.function}",
             f"--audio_output_prefix={_AUDIO_OUTPUT_PREFIX}",
         ]
@@ -679,7 +679,7 @@ _LOGCAT_MARKER = "--- end of run; logcat (adsprpc) follows ---"
 # process name; its errors give the code the host got back from an RPC.
 _LOGCAT_DUMP = (
     "logcat -d -s adsprpc iree-benchmark-module:E iree-run-module:E iree-run-llm:E "
-    "iree-run-vlm:E iree-run-alm:E"
+    "iree-run-vlm:E iree-run-audio-llm:E"
 )
 
 

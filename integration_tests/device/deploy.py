@@ -68,7 +68,7 @@ _ENTRY_BINARIES = (
     "iree-benchmark-module",
     "iree-run-llm",
     "iree-run-vlm",
-    "iree-run-alm",
+    "iree-run-audio-llm",
 )
 
 DEFAULT_DEVICE_ROOT = "/data/local/tmp/hexagon_it"
@@ -114,8 +114,8 @@ class Deployment:
         return f"{self.run_dir}/bin/iree-run-vlm"
 
     @property
-    def run_alm(self) -> str:
-        return f"{self.run_dir}/bin/iree-run-alm"
+    def run_audio_llm(self) -> str:
+        return f"{self.run_dir}/bin/iree-run-audio-llm"
 
     @property
     def tracy_capture(self) -> str:

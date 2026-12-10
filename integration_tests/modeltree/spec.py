@@ -141,8 +141,8 @@ class GenerationTurnSpec:
     )
     # For an audio model (a model with an `audio` function, e.g.
     # models/qwen3_asr.py): a WAV clip (mono, 16 kHz, 16-bit PCM), relative to
-    # model.yaml. `prompt` is then the user's prompt, which iree-run-alm puts
-    # into the chat template with the clip (see tools/alm_chat.py). The device
+    # model.yaml. `prompt` is then the user's prompt, which iree-run-audio-llm puts
+    # into the chat template with the clip (see tools/audio_llm_chat.py). The device
     # computes the clip's log-mel features and runs the module's `audio`
     # function on them, and its results go to prefill.
     audio: str | None = None

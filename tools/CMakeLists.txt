@@ -45,9 +45,9 @@ iree_cc_binary(
 
 iree_cc_binary(
   NAME
-    iree-run-alm
+    iree-run-audio-llm
   SRCS
-    "iree-run-alm-main.c"
+    "iree-run-audio-llm-main.c"
   DEPS
     iree::base
     iree::base::tooling::flags

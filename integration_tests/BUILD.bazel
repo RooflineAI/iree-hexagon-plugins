@@ -18,7 +18,7 @@ filegroup(
         "//integration_tests/device/tools:device_tools_aarch64_android",
         "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android",
         "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android_tracy",
-        "//tools:iree-run-alm",
+        "//tools:iree-run-audio-llm",
         "//tools:iree-run-vlm",
         "@iree//tools:iree-compile",
         "@iree//tools:iree-encode-parameters",

@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Runs a compiled audio language model (ALM) on audio clips and prompts in a
+// Runs a compiled audio LLM on audio clips and prompts in a
 // greedy generation loop.
 //
 // iree-run-llm (llm/cli.h) plus audio: --audio attaches a WAV clip to the next
@@ -18,7 +18,8 @@
 // (llm/hf_config.h); the audio flags (llm/audio_flags.h) override it.
 //
 // Example:
-//   iree-run-alm --device=hexagon --module=model.vmfb --flagfile=alm.flags \
+//   iree-run-audio-llm --device=hexagon --module=model.vmfb
+//   --flagfile=audio_llm.flags \
 //       --audio=clip.wav --prompt=English
 
 #include <inttypes.h>
@@ -57,21 +58,22 @@ IREE_FLAG(bool, preprocess_only, false,
 //===----------------------------------------------------------------------===//
 
 // Everything a turn with a clip needs, besides the cli.
-typedef struct iree_run_alm_t {
+typedef struct iree_run_audio_llm_t {
   iree_llm_audio_config_t audio;
   // The audio function; iree_llm_vision_t runs any encoder function.
   iree_llm_vision_t *encoder;
   iree_host_size_t prefill_audio_function;
   // Clips processed so far, for the output file names.
   iree_host_size_t clip_index;
-} iree_run_alm_t;
+} iree_run_audio_llm_t;
 
 // Prints the effective audio config to stderr, and with |cli| (NULL for
 // --preprocess_only), also the stop tokens.
-static void iree_run_alm_print_config(const iree_run_alm_t *alm,
-                                      const iree_llm_cli_t *cli) {
-  fprintf(stderr, "# iree-run-alm config\n");
-  iree_llm_audio_config_print(&alm->audio, stderr);
+static void
+iree_run_audio_llm_print_config(const iree_run_audio_llm_t *audio_llm,
+                                const iree_llm_cli_t *cli) {
+  fprintf(stderr, "# iree-run-audio-llm config\n");
+  iree_llm_audio_config_print(&audio_llm->audio, stderr);
   if (cli) {
     fprintf(stderr, "--stop_token_id=");
     for (iree_host_size_t i = 0; i < cli->text.stop_token_count; ++i) {
@@ -87,18 +89,19 @@ static void iree_run_alm_print_config(const iree_run_alm_t *alm,
 
 // A clip's log-mel features, [1, IREE_LLM_AUDIO_MEL_BINS, frame_count] f16 on
 // the host.
-typedef struct iree_run_alm_features_t {
+typedef struct iree_run_audio_llm_features_t {
   iree_host_size_t frame_count;
   uint16_t *data;
-} iree_run_alm_features_t;
+} iree_run_audio_llm_features_t;
 
-static iree_host_size_t
-iree_run_alm_features_byte_length(const iree_run_alm_features_t *features) {
+static iree_host_size_t iree_run_audio_llm_features_byte_length(
+    const iree_run_audio_llm_features_t *features) {
   return IREE_LLM_AUDIO_MEL_BINS * features->frame_count * sizeof(uint16_t);
 }
 
-static void iree_run_alm_features_shape(const iree_run_alm_features_t *features,
-                                        iree_hal_dim_t shape[3]) {
+static void
+iree_run_audio_llm_features_shape(const iree_run_audio_llm_features_t *features,
+                                  iree_hal_dim_t shape[3]) {
   shape[0] = 1;
   shape[1] = IREE_LLM_AUDIO_MEL_BINS;
   shape[2] = (iree_hal_dim_t)features->frame_count;
@@ -107,19 +110,18 @@ static void iree_run_alm_features_shape(const iree_run_alm_features_t *features,
 // Reads the clip at |path| and computes its log-mel features into
 // |out_features|, zero-padded or trimmed to --audio_frames. The caller frees
 // |out_features->data| with the host allocator.
-static iree_status_t
-iree_run_alm_compute_features(const iree_run_alm_t *alm,
-                              iree_string_view_t path,
-                              iree_run_alm_features_t *out_features) {
-  iree_allocator_t host_allocator = alm->audio.host_allocator;
+static iree_status_t iree_run_audio_llm_compute_features(
+    const iree_run_audio_llm_t *audio_llm, iree_string_view_t path,
+    iree_run_audio_llm_features_t *out_features) {
+  iree_allocator_t host_allocator = audio_llm->audio.host_allocator;
   memset(out_features, 0, sizeof(*out_features));
-  out_features->frame_count = alm->audio.frame_count;
+  out_features->frame_count = audio_llm->audio.frame_count;
   float *samples = NULL;
   iree_host_size_t sample_count = 0;
   IREE_RETURN_IF_ERROR(iree_llm_audio_read_wav_file(path, host_allocator,
                                                     &samples, &sample_count));
   iree_status_t status = iree_allocator_malloc(
-      host_allocator, iree_run_alm_features_byte_length(out_features),
+      host_allocator, iree_run_audio_llm_features_byte_length(out_features),
       (void **)&out_features->data);
   if (iree_status_is_ok(status)) {
     status = iree_llm_audio_log_mel_f16(samples, sample_count,
@@ -140,18 +142,18 @@ iree_run_alm_compute_features(const iree_run_alm_t *alm,
 
 // Writes the dense f16 host tensor |features| to |path| as a .npy file.
 static iree_status_t
-iree_run_alm_write_npy(const char *path,
-                       const iree_run_alm_features_t *features) {
+iree_run_audio_llm_write_npy(const char *path,
+                             const iree_run_audio_llm_features_t *features) {
   iree_allocator_t host_allocator = iree_allocator_system();
   const iree_host_size_t byte_length =
-      iree_run_alm_features_byte_length(features);
+      iree_run_audio_llm_features_byte_length(features);
   const iree_byte_span_t data =
       iree_make_byte_span(features->data, byte_length);
 
   // Wraps the host data, without a copy, as IREE's numpy_io takes it. It is
   // only read on the host, so it need not have the heap buffer alignment.
   iree_hal_dim_t shape[3];
-  iree_run_alm_features_shape(features, shape);
+  iree_run_audio_llm_features_shape(features, shape);
   iree_hal_buffer_t *buffer = NULL;
   iree_status_t status = iree_hal_heap_buffer_wrap(
       iree_hal_buffer_placement_undefined(), IREE_HAL_MEMORY_TYPE_HOST_LOCAL,
@@ -187,7 +189,7 @@ iree_run_alm_write_npy(const char *path,
 // Copies the audio function's |results| to the host and writes them to
 // --audio_output_prefix files. A shallow clone is copied, so |results| keep
 // their device buffers for prefill.
-static iree_status_t iree_run_alm_write_audio_outputs(
+static iree_status_t iree_run_audio_llm_write_audio_outputs(
     iree_hal_device_t *device, iree_vm_list_t *results,
     iree_string_view_t prefix, iree_host_size_t clip_index,
     iree_allocator_t host_allocator) {
@@ -242,10 +244,10 @@ static iree_status_t iree_run_alm_write_audio_outputs(
 // Writes |features| of clip |clip_index| to --audio_features_output_prefix, if
 // set.
 static iree_status_t
-iree_run_alm_write_features(const iree_run_alm_t *alm,
-                            const iree_run_alm_features_t *features,
-                            iree_host_size_t clip_index) {
-  const iree_string_view_t prefix = alm->audio.features_output_prefix;
+iree_run_audio_llm_write_features(const iree_run_audio_llm_t *audio_llm,
+                                  const iree_run_audio_llm_features_t *features,
+                                  iree_host_size_t clip_index) {
+  const iree_string_view_t prefix = audio_llm->audio.features_output_prefix;
   if (iree_string_view_is_empty(prefix))
     return iree_ok_status();
   char path[1024];
@@ -255,7 +257,7 @@ iree_run_alm_write_features(const iree_run_alm_t *alm,
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "--audio_features_output_prefix is too long");
   }
-  return iree_run_alm_write_npy(path, features);
+  return iree_run_audio_llm_write_npy(path, features);
 }
 
 //===----------------------------------------------------------------------===//
@@ -264,64 +266,65 @@ iree_run_alm_write_features(const iree_run_alm_t *alm,
 
 // Builds a turn: with a clip, computes its features, runs the audio function
 // and expands the audio token in the prompt; without one, a text turn.
-static iree_status_t iree_run_alm_build_turn(void *user_data,
-                                             iree_llm_cli_t *cli,
-                                             iree_string_view_t text,
-                                             iree_host_size_t index,
-                                             iree_llm_cli_turn_t *out_turn) {
-  iree_run_alm_t *alm = (iree_run_alm_t *)user_data;
+static iree_status_t
+iree_run_audio_llm_build_turn(void *user_data, iree_llm_cli_t *cli,
+                              iree_string_view_t text, iree_host_size_t index,
+                              iree_llm_cli_turn_t *out_turn) {
+  iree_run_audio_llm_t *audio_llm = (iree_run_audio_llm_t *)user_data;
   const iree_string_view_t path =
-      iree_llm_audio_config_file(&alm->audio, index);
+      iree_llm_audio_config_file(&audio_llm->audio, index);
   if (iree_string_view_is_empty(path)) {
     return iree_llm_cli_build_text_turn(cli, text, index, out_turn);
   }
-  iree_allocator_t host_allocator = alm->audio.host_allocator;
-  const iree_host_size_t clip_index = alm->clip_index++;
+  iree_allocator_t host_allocator = audio_llm->audio.host_allocator;
+  const iree_host_size_t clip_index = audio_llm->clip_index++;
 
   // Log-mel features.
   iree_time_t start = iree_time_now();
-  iree_run_alm_features_t features;
-  IREE_RETURN_IF_ERROR(iree_run_alm_compute_features(alm, path, &features),
-                       "audio '%.*s'", (int)path.size, path.data);
+  iree_run_audio_llm_features_t features;
+  IREE_RETURN_IF_ERROR(
+      iree_run_audio_llm_compute_features(audio_llm, path, &features),
+      "audio '%.*s'", (int)path.size, path.data);
   out_turn->timings[out_turn->timing_count].name = "log-mel";
   out_turn->timings[out_turn->timing_count++].duration =
       iree_time_now() - start;
   iree_status_t status =
-      iree_run_alm_write_features(alm, &features, clip_index);
+      iree_run_audio_llm_write_features(audio_llm, &features, clip_index);
 
   // Audio encoder.
   iree_hal_dim_t shape[3];
-  iree_run_alm_features_shape(&features, shape);
+  iree_run_audio_llm_features_shape(&features, shape);
   iree_vm_list_t *results = NULL;
   iree_host_size_t token_count = 0;
   iree_duration_t audio_duration = 0;
   if (iree_status_is_ok(status)) {
     status = iree_status_annotate_f(
-        iree_llm_vision_encode(alm->encoder, IREE_HAL_ELEMENT_TYPE_FLOAT_16,
-                               IREE_ARRAYSIZE(shape), shape, features.data,
-                               iree_run_alm_features_byte_length(&features),
-                               &results, &token_count, &audio_duration),
+        iree_llm_vision_encode(
+            audio_llm->encoder, IREE_HAL_ELEMENT_TYPE_FLOAT_16,
+            IREE_ARRAYSIZE(shape), shape, features.data,
+            iree_run_audio_llm_features_byte_length(&features), &results,
+            &token_count, &audio_duration),
         "running --audio_function=%.*s on '%.*s'",
-        (int)alm->audio.audio_function.size, alm->audio.audio_function.data,
-        (int)path.size, path.data);
+        (int)audio_llm->audio.audio_function.size,
+        audio_llm->audio.audio_function.data, (int)path.size, path.data);
   }
   iree_allocator_free(host_allocator, features.data);
   if (iree_status_is_ok(status)) {
     out_turn->timings[out_turn->timing_count].name = "audio";
     out_turn->timings[out_turn->timing_count++].duration = audio_duration;
   }
-  if (iree_status_is_ok(status) && alm->audio.token_count != 0 &&
-      token_count != alm->audio.token_count) {
+  if (iree_status_is_ok(status) && audio_llm->audio.token_count != 0 &&
+      token_count != audio_llm->audio.token_count) {
     status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                               "--audio_function returned %zu embeddings, "
                               "not --audio_token_count=%zu",
-                              token_count, alm->audio.token_count);
+                              token_count, audio_llm->audio.token_count);
   }
   if (iree_status_is_ok(status) &&
-      !iree_string_view_is_empty(alm->audio.audio_output_prefix)) {
-    status = iree_run_alm_write_audio_outputs(cli->lead_device, results,
-                                              alm->audio.audio_output_prefix,
-                                              clip_index, host_allocator);
+      !iree_string_view_is_empty(audio_llm->audio.audio_output_prefix)) {
+    status = iree_run_audio_llm_write_audio_outputs(
+        cli->lead_device, results, audio_llm->audio.audio_output_prefix,
+        clip_index, host_allocator);
   }
 
   // The prompt, with the audio token repeated once per embedding.
@@ -329,20 +332,20 @@ static iree_status_t iree_run_alm_build_turn(void *user_data,
   iree_host_size_t count = 0;
   start = iree_time_now();
   if (iree_status_is_ok(status)) {
-    status = iree_llm_cli_encode_prompt(cli, text, index,
-                                        iree_make_cstring_view(alm->audio.text),
-                                        &tokens, &count);
+    status = iree_llm_cli_encode_prompt(
+        cli, text, index, iree_make_cstring_view(audio_llm->audio.text),
+        &tokens, &count);
   }
   if (iree_status_is_ok(status)) {
-    status = iree_llm_media_expand(tokens, count, alm->audio.token, token_count,
-                                   host_allocator, &out_turn->tokens,
-                                   &out_turn->token_count);
+    status = iree_llm_media_expand(tokens, count, audio_llm->audio.token,
+                                   token_count, host_allocator,
+                                   &out_turn->tokens, &out_turn->token_count);
   }
   iree_allocator_free(host_allocator, tokens);
   out_turn->tokenize_duration = iree_time_now() - start;
 
   if (iree_status_is_ok(status)) {
-    out_turn->prefill_function = alm->prefill_audio_function;
+    out_turn->prefill_function = audio_llm->prefill_audio_function;
     out_turn->prefill_inputs = results;
   } else {
     iree_vm_list_release(results);
@@ -355,23 +358,26 @@ static iree_status_t iree_run_alm_build_turn(void *user_data,
 //===----------------------------------------------------------------------===//
 
 // --preprocess_only: computes the features of every --audio without a module.
-static iree_status_t iree_run_alm_preprocess_only(iree_run_alm_t *alm) {
+static iree_status_t
+iree_run_audio_llm_preprocess_only(iree_run_audio_llm_t *audio_llm) {
   if (FLAG_print_config)
-    iree_run_alm_print_config(alm, /*cli=*/NULL);
-  if (alm->audio.file_count == 0) {
+    iree_run_audio_llm_print_config(audio_llm, /*cli=*/NULL);
+  if (audio_llm->audio.file_count == 0) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "--preprocess_only needs an --audio");
   }
-  for (iree_host_size_t i = 0; i < alm->audio.file_count; ++i) {
-    const iree_string_view_t path = alm->audio.files[i].path;
-    iree_run_alm_features_t features;
-    IREE_RETURN_IF_ERROR(iree_run_alm_compute_features(alm, path, &features),
-                         "audio '%.*s'", (int)path.size, path.data);
+  for (iree_host_size_t i = 0; i < audio_llm->audio.file_count; ++i) {
+    const iree_string_view_t path = audio_llm->audio.files[i].path;
+    iree_run_audio_llm_features_t features;
+    IREE_RETURN_IF_ERROR(
+        iree_run_audio_llm_compute_features(audio_llm, path, &features),
+        "audio '%.*s'", (int)path.size, path.data);
     fprintf(stderr, "audio %zu: '%.*s' -> log-mel features [1, %d, %zu]\n", i,
             (int)path.size, path.data, IREE_LLM_AUDIO_MEL_BINS,
             features.frame_count);
-    iree_status_t status = iree_run_alm_write_features(alm, &features, i);
-    iree_allocator_free(alm->audio.host_allocator, features.data);
+    iree_status_t status =
+        iree_run_audio_llm_write_features(audio_llm, &features, i);
+    iree_allocator_free(audio_llm->audio.host_allocator, features.data);
     IREE_RETURN_IF_ERROR(status);
   }
   return iree_ok_status();
@@ -382,7 +388,7 @@ int main(int argc, char **argv) {
   IREE_TRACE_ZONE_BEGIN(z0);
 
   iree_flags_set_usage(
-      "iree-run-alm",
+      "iree-run-audio-llm",
       "Runs a compiled audio language model, exported as an audio function,\n"
       "`prefill`, `prefill_audio` and `decode` with the KV cache in module\n"
       "state, in a greedy generation loop, as iree-run-llm does. --audio\n"
@@ -391,7 +397,7 @@ int main(int argc, char **argv) {
       "prefill.\n"
       "\n"
       "Usage:\n"
-      "  iree-run-alm --device=hexagon --module=model.vmfb \\\n"
+      "  iree-run-audio-llm --device=hexagon --module=model.vmfb \\\n"
       "      --hf_dir=hf --chat_template=chat_template.txt \\\n"
       "      --audio_prompt='<|audio_start|>{audio_token}<|audio_end|>' \\\n"
       "      --audio_frames=400 --audio=clip.wav --prompt=English\n"
@@ -401,56 +407,58 @@ int main(int argc, char **argv) {
   iree_flags_parse_checked(IREE_FLAGS_PARSE_MODE_DEFAULT, &argc, &argv);
 
   iree_allocator_t host_allocator = iree_allocator_system();
-  iree_run_alm_t alm;
-  memset(&alm, 0, sizeof(alm));
+  iree_run_audio_llm_t audio_llm;
+  memset(&audio_llm, 0, sizeof(audio_llm));
   iree_status_t status = iree_llm_audio_config_load_from_flags(
-      iree_llm_cli_hf_dir(), host_allocator, &alm.audio);
+      iree_llm_cli_hf_dir(), host_allocator, &audio_llm.audio);
 
   iree_llm_cli_t cli;
   memset(&cli, 0, sizeof(cli));
   if (iree_status_is_ok(status) && FLAG_preprocess_only) {
-    status = iree_run_alm_preprocess_only(&alm);
+    status = iree_run_audio_llm_preprocess_only(&audio_llm);
   } else if (iree_status_is_ok(status)) {
-    status = iree_llm_cli_initialize("iree-run-alm", host_allocator, &cli);
+    status =
+        iree_llm_cli_initialize("iree-run-audio-llm", host_allocator, &cli);
     if (iree_status_is_ok(status)) {
-      status =
-          iree_llm_audio_config_resolve_token(&alm.audio, cli.text.tokenizer);
+      status = iree_llm_audio_config_resolve_token(&audio_llm.audio,
+                                                   cli.text.tokenizer);
     }
     if (iree_status_is_ok(status) && FLAG_print_config) {
-      iree_run_alm_print_config(&alm, &cli);
+      iree_run_audio_llm_print_config(&audio_llm, &cli);
     }
     if (iree_status_is_ok(status)) {
       status = iree_status_annotate_f(
           iree_llm_vision_create(cli.context, cli.lead_device, cli.main_module,
-                                 alm.audio.audio_function, host_allocator,
-                                 &alm.encoder),
-          "--audio_function=%.*s", (int)alm.audio.audio_function.size,
-          alm.audio.audio_function.data);
+                                 audio_llm.audio.audio_function, host_allocator,
+                                 &audio_llm.encoder),
+          "--audio_function=%.*s", (int)audio_llm.audio.audio_function.size,
+          audio_llm.audio.audio_function.data);
     }
     if (iree_status_is_ok(status)) {
-      status = iree_status_annotate_f(iree_llm_model_add_prefill_function(
-                                          cli.model, alm.audio.prefill_function,
-                                          &alm.prefill_audio_function),
-                                      "--prefill_audio_function=%.*s",
-                                      (int)alm.audio.prefill_function.size,
-                                      alm.audio.prefill_function.data);
+      status = iree_status_annotate_f(
+          iree_llm_model_add_prefill_function(
+              cli.model, audio_llm.audio.prefill_function,
+              &audio_llm.prefill_audio_function),
+          "--prefill_audio_function=%.*s",
+          (int)audio_llm.audio.prefill_function.size,
+          audio_llm.audio.prefill_function.data);
     }
     if (iree_status_is_ok(status)) {
       const iree_llm_cli_command_t commands[] = {
-          iree_llm_audio_config_command(&alm.audio),
+          iree_llm_audio_config_command(&audio_llm.audio),
       };
       const iree_llm_cli_turn_builder_t builder = {
-          .fn = iree_run_alm_build_turn,
-          .user_data = &alm,
+          .fn = iree_run_audio_llm_build_turn,
+          .user_data = &audio_llm,
           .commands = commands,
           .command_count = IREE_ARRAYSIZE(commands),
       };
       status = iree_llm_cli_run(&cli, builder);
     }
-    iree_llm_vision_free(alm.encoder);
+    iree_llm_vision_free(audio_llm.encoder);
     iree_llm_cli_deinitialize(&cli);
   }
-  iree_llm_audio_config_deinitialize(&alm.audio);
+  iree_llm_audio_config_deinitialize(&audio_llm.audio);
 
   int exit_code = EXIT_SUCCESS;
   if (!iree_status_is_ok(status)) {

@@ -55,8 +55,8 @@ cc_binary(
 # (//tools/llm:audio_flags), log-mel features on the host (//tools/llm:audio)
 # and the module's audio function.
 cc_binary(
-    name = "iree-run-alm",
-    srcs = ["iree-run-alm-main.c"],
+    name = "iree-run-audio-llm",
+    srcs = ["iree-run-audio-llm-main.c"],
     deps = [
         "//tools/llm:audio",
         "//tools/llm:audio_flags",

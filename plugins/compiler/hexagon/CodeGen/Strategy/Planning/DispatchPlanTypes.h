@@ -109,7 +109,6 @@ struct TargetInfo {
 
 /// User-controlled planning behavior.
 struct PlanningOptions {
-  bool enableVTCM;
   /// VTCM bytes the root VTCM tile search may use.
   int64_t vtcmTileBudgetBytes;
   /// Whether VTCM tile loops are double-buffered. `vtcmTileBudgetBytes` is
@@ -121,7 +120,6 @@ struct PlanningOptions {
   int64_t hmxVTCMTileBudgetBytes;
   /// VTCM bytes of the target. No HMX tile the search counts exceeds it.
   int64_t vtcmCapacityBytes;
-  bool enableHmxMatmul;
   bool deferHmxUnpack = false;
 };
 

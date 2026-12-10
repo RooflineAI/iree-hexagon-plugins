@@ -19,12 +19,6 @@
 
 namespace mlir::iree_compiler::hexagon::codegen {
 
-static llvm::cl::opt<bool> clHexagonEnableVTCMTiling(
-    "iree-hexagon-enable-vtcm-tiling",
-    llvm::cl::desc("Enable Hexagon VTCM tiling before bufferization in the "
-                   "pipelines using it."),
-    llvm::cl::init(true));
-
 static llvm::cl::opt<int64_t> clHexagonVTCMTileBudgetBytes(
     "iree-hexagon-vtcm-tile-budget-bytes",
     llvm::cl::desc(
@@ -62,9 +56,8 @@ static llvm::cl::opt<bool> clHexagonEnableDoubleBuffering(
     "iree-hexagon-enable-double-buffering",
     llvm::cl::desc(
         "Double-buffer the DDR <-> VTCM transfers of the VTCM tile loops, so "
-        "that they overlap with the compute of the neighbouring tiles. Only "
-        "applies when VTCM tiling is enabled. The VTCM tile budget is halved "
-        "to leave room for the second buffers."),
+        "that they overlap with the compute of the neighbouring tiles. The "
+        "VTCM tile budget is halved to leave room for the second buffers."),
     llvm::cl::init(true));
 
 static llvm::cl::opt<bool> clHexagonDoubleBufferOuterTileLoops(
@@ -75,12 +68,6 @@ static llvm::cl::opt<bool> clHexagonDoubleBufferOuterTileLoops(
                    "N)."),
     llvm::cl::init(true));
 
-static llvm::cl::opt<bool> clHexagonEnableHmxMatmul(
-    "iree-hexagon-enable-hmx-matmul",
-    llvm::cl::desc("Route eligible f16 matmul/contraction dispatches through "
-                   "the HMX (tensor unit) expert pipeline."),
-    llvm::cl::init(false));
-
 static llvm::cl::opt<bool> clHexagonDeferHmxUnpack(
     "iree-hexagon-defer-hmx-unpack",
     llvm::cl::desc("Experimentally unpack an unbatched HMX output grid after "
@@ -88,8 +75,6 @@ static llvm::cl::opt<bool> clHexagonDeferHmxUnpack(
     llvm::cl::init(false));
 
 bool isHexagonDeferredHmxUnpackEnabled() { return clHexagonDeferHmxUnpack; }
-
-bool isHexagonVTCMTilingEnabled() { return clHexagonEnableVTCMTiling; }
 
 int64_t getHexagonVTCMTileBudgetBytes() { return clHexagonVTCMTileBudgetBytes; }
 
@@ -100,14 +85,12 @@ int64_t getHexagonHmxVTCMTileBudgetBytes() {
 int64_t getHexagonVTCMCapacityBytes() { return clHexagonVTCMCapacityBytes; }
 
 bool isHexagonDoubleBufferingEnabled() {
-  return clHexagonEnableDoubleBuffering && clHexagonEnableVTCMTiling;
+  return clHexagonEnableDoubleBuffering;
 }
 
 bool isHexagonDoubleBufferingOfOuterTileLoopsEnabled() {
   return clHexagonDoubleBufferOuterTileLoops;
 }
-
-bool isHexagonHmxMatmulEnabled() { return clHexagonEnableHmxMatmul; }
 
 void buildHexagonTranslationPassPipeline(
     OpPassManager &variantPassManager,

@@ -111,7 +111,7 @@ struct TargetInfo {
 struct PlanningOptions {
   /// VTCM bytes the root VTCM tile search may use.
   int64_t vtcmTileBudgetBytes;
-  bool enableHmxInPlace = false;
+  bool enableHmxInPlace = true;
   /// Whether VTCM tile loops are double-buffered. `vtcmTileBudgetBytes` is
   /// then already halved.
   bool doubleBuffering = false;

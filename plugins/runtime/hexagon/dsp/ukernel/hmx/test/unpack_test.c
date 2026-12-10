@@ -68,8 +68,9 @@ static int run_unpack_f16_case(hmx_test_resource_t *resource,
     }
   }
 
-  iree_hexagon_hmx_unpack_acc_f16_to_f16(actual, packed, stride, rows, cols,
-                                         row_tiles, col_tiles);
+  iree_hexagon_hmx_unpack_f16_to_f16(actual, packed, /*batch_count=*/1u, 0u, 0u,
+                                     stride, rows, cols, row_tiles, col_tiles,
+                                     IREE_HEXAGON_HMX_UNPACK_ACCUMULATE);
   int failures =
       hmx_test_compare_f16(case_name, actual, expected, destination_count);
   failures += hmx_test_compare_bytes(case_name, packed, packed_expected,
@@ -113,8 +114,9 @@ static int run_unpack_f32_case(hmx_test_resource_t *resource,
     }
   }
 
-  iree_hexagon_hmx_unpack_acc_f16_to_f32(actual, packed, stride, rows, cols,
-                                         row_tiles, col_tiles);
+  iree_hexagon_hmx_unpack_f16_to_f32(actual, packed, /*batch_count=*/1u, 0u, 0u,
+                                     stride, rows, cols, row_tiles, col_tiles,
+                                     IREE_HEXAGON_HMX_UNPACK_ACCUMULATE);
   int failures =
       hmx_test_compare_f32(case_name, actual, expected, destination_count);
   failures += hmx_test_compare_bytes(case_name, packed, packed_expected,
@@ -192,9 +194,8 @@ static int run_unpack_f32_case(hmx_test_resource_t *resource,
     return failures;                                                           \
   }
 
-DEFINE_BATCH_UNPACK_CASE(f16, _Float16,
-                         iree_hexagon_hmx_unpack_f16_to_f16_batch)
-DEFINE_BATCH_UNPACK_CASE(f32, float, iree_hexagon_hmx_unpack_f16_to_f32_batch)
+DEFINE_BATCH_UNPACK_CASE(f16, _Float16, iree_hexagon_hmx_unpack_f16_to_f16)
+DEFINE_BATCH_UNPACK_CASE(f32, float, iree_hexagon_hmx_unpack_f16_to_f32)
 
 int main(int argc, char **argv) {
   (void)argc;

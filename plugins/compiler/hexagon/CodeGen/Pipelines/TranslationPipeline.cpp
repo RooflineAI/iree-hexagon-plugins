@@ -22,10 +22,35 @@ namespace mlir::iree_compiler::hexagon::codegen {
 static llvm::cl::opt<int64_t> clHexagonVTCMTileBudgetBytes(
     "iree-hexagon-vtcm-tile-budget-bytes",
     llvm::cl::desc(
-        "VTCM bytes the planner uses. Not reflects the VTCM size: additional "
-        "VTCM for HMX-packing or double buffering is required"
-        "smaller budgets allow for more asynchronous dispatches"),
+        "VTCM bytes the planner uses for dispatches other than HMX matmuls "
+        "(see --iree-hexagon-hmx-vtcm-tile-budget-bytes), halved when double "
+        "buffering. Not the VTCM size: smaller budgets allow for more "
+        "asynchronous dispatches"),
     llvm::cl::init(2 * 1024 * 1024));
+
+static llvm::cl::opt<int64_t> clHexagonHmxVTCMTileBudgetBytes(
+    "iree-hexagon-hmx-vtcm-tile-budget-bytes",
+    llvm::cl::desc(
+        "VTCM bytes the HMX matmul tile search plans for: every buffer of the "
+        "dispatch's root that it counts, i.e. the staged operands (with their "
+        "second buffers when double-buffered), the packed HMX grids, the "
+        "read-out tile and the HMX config. Not halved for double buffering. "
+        "A tile may overrun it, up to twice the budget but never past "
+        "--iree-hexagon-vtcm-capacity-bytes, only when no HMX-aligned tile "
+        "fits. The other dispatches keep "
+        "--iree-hexagon-vtcm-tile-budget-bytes."),
+    llvm::cl::init(4 * 1024 * 1024));
+
+// 8 MiB is what the DSP runtime's VTCM pool reports on the v79 test device
+// (`compute_resource_query_VTCM`, logged by the hexagon-mlir runtime as
+// "VTCM: device=8388608 bytes, available=8388608 bytes"). The pool size is
+// queried at runtime; the compiler has no other source for it.
+static llvm::cl::opt<int64_t> clHexagonVTCMCapacityBytes(
+    "iree-hexagon-vtcm-capacity-bytes",
+    llvm::cl::desc("VTCM bytes of the target device (default: 8 MiB, the v79 "
+                   "VTCM pool). A dispatch that declares more VTCM is a "
+                   "compile error, since the DSP runtime would abort it."),
+    llvm::cl::init(8 * 1024 * 1024));
 
 static llvm::cl::opt<bool> clHexagonEnableDoubleBuffering(
     "iree-hexagon-enable-double-buffering",
@@ -45,6 +70,12 @@ static llvm::cl::opt<bool> clHexagonDoubleBufferOuterTileLoops(
 
 int64_t getHexagonVTCMTileBudgetBytes() { return clHexagonVTCMTileBudgetBytes; }
 
+int64_t getHexagonHmxVTCMTileBudgetBytes() {
+  return clHexagonHmxVTCMTileBudgetBytes;
+}
+
+int64_t getHexagonVTCMCapacityBytes() { return clHexagonVTCMCapacityBytes; }
+
 bool isHexagonDoubleBufferingEnabled() {
   return clHexagonEnableDoubleBuffering;
 }
@@ -62,7 +93,8 @@ void buildHexagonTranslationPassPipeline(
 
   addHexagonPreLLVMConversionPasses(variantPassManager.nest<ModuleOp>());
   // Every allocation and HMX op is final here and still visible as such.
-  variantPassManager.addPass(createHexagonAnnotateDispatchResourcesPass());
+  variantPassManager.addPass(createHexagonAnnotateDispatchResourcesPass(
+      HexagonAnnotateDispatchResourcesPassOptions{clHexagonVTCMCapacityBytes}));
   variantPassManager.addPass(createHexagonDMACacheBypassPass());
   addHexagonConvertToLLVMPasses(variantPassManager.nest<ModuleOp>());
 

@@ -1,16 +1,24 @@
 // Non-root compute tiles are selected from each operation's own shape. They do
 // not inherit root tiles, cache tiles, or distribution tiles.
 //
+// The cases are sized for a 2 MiB HMX budget; the second RUN line checks a
+// case at the default 4 MiB.
+//
 // RUN: iree-opt \
+// RUN:   --iree-hexagon-hmx-vtcm-tile-budget-bytes=2097152 \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s | FileCheck %s
+// RUN: iree-opt \
+// RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
+// RUN:   --split-input-file %s | FileCheck %s --check-prefix=DEFAULT
 
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
 
-// HMX requires VTCM but preserves its root-only cache batch tile. The cache
-// level is currently consumed before HMX packing to rank-reduce batch_matmul.
-func.func @hmx_batch_matmul_preserves_batch_tile(%lhs: tensor<4x32x32xf16>, %rhs: tensor<4x32x32xf16>) -> tensor<4x32x32xf16> attributes {hal.executable.target = #target} {
+// A batch matmul keeps its batch through HMX conversion, so the root has no
+// hmx level, and the VTCM tile search picks the batch tile with M, N and K:
+// here all four batches share one VTCM tile.
+func.func @hmx_batch_matmul_shares_vtcm_tile(%lhs: tensor<4x32x32xf16>, %rhs: tensor<4x32x32xf16>) -> tensor<4x32x32xf16> attributes {hal.executable.target = #target} {
   %cst = arith.constant 0.0 : f16
   %empty = tensor.empty() : tensor<4x32x32xf16>
   %init = linalg.fill ins(%cst : f16) outs(%empty : tensor<4x32x32xf16>) -> tensor<4x32x32xf16>
@@ -18,9 +26,9 @@ func.func @hmx_batch_matmul_preserves_batch_tile(%lhs: tensor<4x32x32xf16>, %rhs
   return %result : tensor<4x32x32xf16>
 }
 // CHECK-DAG: #[[BATCH_FILL:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 32, 32]>
-// CHECK-DAG: #[[BATCH_ROOT:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0, 0], hmx = [1, 0, 0, 0], vector_common_parallel = [1, 32, 32, 0], vtcm = [{{.*}}]>
+// CHECK-DAG: #[[BATCH_ROOT:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0, 0], vector_common_parallel = [1, 32, 32, 0], vtcm = [4, 32, 32, 32]>
 // CHECK-DAG: #[[BATCH_TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<HmxMatmulExpert>>
-// CHECK: func.func @hmx_batch_matmul_preserves_batch_tile(
+// CHECK: func.func @hmx_batch_matmul_shares_vtcm_tile(
 // CHECK-SAME: translation_info = #[[BATCH_TRANSLATION]]
 // CHECK: linalg.fill {lowering_config = #[[BATCH_FILL]]}
 // CHECK: linalg.batch_matmul
@@ -51,8 +59,9 @@ func.func @hmx_deep_k_keeps_reduction_whole(%lhs: tensor<52x7680xf16>, %rhs: ten
 
 // With K = 9728 staged whole (Qwen3-4B's down projection), no HMX-aligned tile
 // fits the VTCM budget, so planning overruns the budget for the HMX-aligned
-// tile with the least DDR <-> VTCM traffic. Keeping M whole makes the LHS
-// loop-invariant: it is copied once and not double-buffered.
+// tile with the least DDR <-> VTCM traffic. Keeping M whole would make the LHS
+// loop-invariant, but with its packed grid it takes about 4.75 MB, over the
+// 2x overrun cap.
 func.func @hmx_deep_k_overruns_budget(%lhs: tensor<128x9728xf16>, %rhs: tensor<2560x9728xf16>) -> tensor<128x2560xf16> attributes {hal.executable.target = #target} {
   %zero = arith.constant 0.0 : f16
   %empty = tensor.empty() : tensor<128x2560xf16>
@@ -60,7 +69,7 @@ func.func @hmx_deep_k_overruns_budget(%lhs: tensor<128x9728xf16>, %rhs: tensor<2
   %result = linalg.matmul indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>] ins(%lhs, %rhs : tensor<128x9728xf16>, tensor<2560x9728xf16>) outs(%init : tensor<128x2560xf16>) -> tensor<128x2560xf16>
   return %result : tensor<128x2560xf16>
 }
-// CHECK-DAG: #[[OVERRUN_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [128, 32, 9728]>
+// CHECK-DAG: #[[OVERRUN_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [32, 32, 9728]>
 // CHECK: func.func @hmx_deep_k_overruns_budget(
 // CHECK: linalg.matmul
 // CHECK-SAME: lowering_config = #[[OVERRUN_ROOT]]
@@ -119,7 +128,11 @@ func.func @hmx_dynamic_m_bounded(%lhs: tensor<4096x2048xf16>, %rhs: tensor<2048x
   %result = linalg.matmul ins(%lhs_m, %rhs : tensor<?x2048xf16>, tensor<2048x1024xf16>) outs(%init : tensor<?x1024xf32>) -> tensor<?x1024xf32>
   return %result : tensor<?x1024xf32>
 }
-// CHECK-DAG: #[[DYNAMIC_M_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [64, 128, 2048]>
+// CHECK-DAG: #[[DYNAMIC_M_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}pack_at_hmx = [1]{{.*}}vtcm = [64, 128, 2048]>
+// DEFAULT-DAG: #[[DYNAMIC_M_DEFAULT_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [128, 128, 2048]>
+// DEFAULT: func.func @hmx_dynamic_m_bounded(
+// DEFAULT: linalg.matmul
+// DEFAULT-SAME: lowering_config = #[[DYNAMIC_M_DEFAULT_ROOT]]
 // CHECK: func.func @hmx_dynamic_m_bounded(
 // CHECK: linalg.matmul
 // CHECK-SAME: lowering_config = #[[DYNAMIC_M_ROOT]]
@@ -158,7 +171,47 @@ func.func @hmx_dynamic_n_bounded(%lhs: tensor<1024x2048xf16>, %rhs: tensor<2048x
   %result = linalg.matmul ins(%lhs, %rhs_n : tensor<1024x2048xf16>, tensor<2048x?xf16>) outs(%init : tensor<1024x?xf32>) -> tensor<1024x?xf32>
   return %result : tensor<1024x?xf32>
 }
-// CHECK-DAG: #[[DYNAMIC_N_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [64, 128, 2048]>
+// CHECK-DAG: #[[DYNAMIC_N_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}pack_at_hmx = [1]{{.*}}vtcm = [64, 128, 2048]>
 // CHECK: func.func @hmx_dynamic_n_bounded(
 // CHECK: linalg.matmul
 // CHECK-SAME: lowering_config = #[[DYNAMIC_N_ROOT]]
+
+// -----
+
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
+
+// Ragged batches (ROO-2548, the Qwen3-ASR attention shape 14x52x52x64) also
+// share a VTCM tile: the batch kernels take each batch's slices at any element
+// address, so no batch tile has to keep slices aligned.
+func.func @hmx_ragged_batch_matmul_shares_vtcm_tile(%lhs: tensor<14x52x64xf16>, %rhs: tensor<14x64x52xf16>) -> tensor<14x52x52xf32> attributes {hal.executable.target = #target} {
+  %cst = arith.constant 0.0 : f32
+  %empty = tensor.empty() : tensor<14x52x52xf32>
+  %init = linalg.fill ins(%cst : f32) outs(%empty : tensor<14x52x52xf32>) -> tensor<14x52x52xf32>
+  %result = linalg.batch_matmul ins(%lhs, %rhs : tensor<14x52x64xf16>, tensor<14x64x52xf16>) outs(%init : tensor<14x52x52xf32>) -> tensor<14x52x52xf32>
+  return %result : tensor<14x52x52xf32>
+}
+// CHECK-DAG: #[[RAGGED_BATCH_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [14, 52, 52, 64]>
+// CHECK: func.func @hmx_ragged_batch_matmul_shares_vtcm_tile(
+// CHECK: linalg.batch_matmul
+// CHECK-SAME: lowering_config = #[[RAGGED_BATCH_ROOT]]
+
+// -----
+
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
+
+// A dynamic batch extent (at most 4 here) is tiled to 1: a partial last batch
+// tile cannot be padded, and the HMX conversion needs a static batch extent.
+func.func @hmx_dynamic_batch(%lhs: tensor<?x64x64xf16>, %rhs: tensor<?x64x64xf16>, %n: index) -> tensor<?x64x64xf32> attributes {hal.executable.target = #target} {
+  %cst = arith.constant 0.0 : f32
+  %b = affine.min affine_map<(d0) -> (d0, 4)>(%n)
+  %l = tensor.extract_slice %lhs[0, 0, 0] [%b, 64, 64] [1, 1, 1] : tensor<?x64x64xf16> to tensor<?x64x64xf16>
+  %r = tensor.extract_slice %rhs[0, 0, 0] [%b, 64, 64] [1, 1, 1] : tensor<?x64x64xf16> to tensor<?x64x64xf16>
+  %empty = tensor.empty(%b) : tensor<?x64x64xf32>
+  %init = linalg.fill ins(%cst : f32) outs(%empty : tensor<?x64x64xf32>) -> tensor<?x64x64xf32>
+  %result = linalg.batch_matmul ins(%l, %r : tensor<?x64x64xf16>, tensor<?x64x64xf16>) outs(%init : tensor<?x64x64xf32>) -> tensor<?x64x64xf32>
+  return %result : tensor<?x64x64xf32>
+}
+// CHECK-DAG: #[[DYNAMIC_BATCH_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [1, 64, 64, 64]>
+// CHECK: func.func @hmx_dynamic_batch(
+// CHECK: linalg.batch_matmul
+// CHECK-SAME: lowering_config = #[[DYNAMIC_BATCH_ROOT]]

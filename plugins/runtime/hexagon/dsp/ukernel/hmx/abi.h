@@ -19,7 +19,7 @@
 #define IREE_HEXAGON_HMX_TILE_ELEMENTS 1024u
 #define IREE_HEXAGON_HMX_TILE_BYTES 2048u
 
-// `flags` of iree_hexagon_hmx_pack_f16_batch. Any other bit is invalid.
+// `flags` of iree_hexagon_hmx_pack_f16. Any other bit is invalid.
 //
 // The source is stored [cols][rows] instead of [rows][cols]; the packed tiles
 // are those of the logical [rows][cols] matrix either way.

@@ -18,7 +18,6 @@ from huggingface_hub import hf_hub_download
 from transformers import Qwen3VLForConditionalGeneration
 
 from integration_tests.models.qwen3_vl import Qwen3VLKvCacheLM, vision_encoder
-from integration_tests.models.vlm_preprocessor import Fit, Qwen3VLProcessor
 
 _MODEL_ID = "Qwen/Qwen3-VL-2B-Instruct"
 _REVISION = "89644892e4d85e24eaac8bacfd4f463576704203"
@@ -47,10 +46,10 @@ def get_model() -> torch.nn.Module:
     )
 
 
-def get_vlm_preprocessor(fit: Fit = "pad") -> Qwen3VLProcessor:
-    """Image and prompt as the exported modules take them, for `generation`
-    and integration_tests/tools/preprocess_vlm.py."""
-    return Qwen3VLProcessor(_SIDE, _MODEL_ID, _REVISION, fit)
+def get_hf_model() -> tuple[str, str]:
+    """The HF model id and revision whose files are iree-run-vlm's --hf_dir
+    (see integration_tests/tools/vlm_chat.py)."""
+    return _MODEL_ID, _REVISION
 
 
 def get_tokenizer_json() -> Path:

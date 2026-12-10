@@ -712,10 +712,9 @@ int main(int argc, char **argv) {
       "      --image=photo.png --prompt=\"Describe this image.\" \\\n"
       "      --prompt=\"What color is it?\"\n"
       "\n"
-      "vlm_config.py (integration_tests/tools) writes the --hf_dir, the\n"
-      "chat template and a --flagfile for a model. --print_config shows the\n"
+      "--print_config shows the\n"
       "effective preprocessing; --preprocess_only only writes the pixel\n"
-      "values.\n");
+      "values after preprocessing.\n");
   iree_flags_parse_checked(IREE_FLAGS_PARSE_MODE_DEFAULT, &argc, &argv);
 
   iree_allocator_t host_allocator = iree_allocator_system();

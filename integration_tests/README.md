@@ -18,13 +18,14 @@ is what fetches the weights; `model.yaml` never repeats them.
 ## Running them
 
 The device suite runs under **plain pytest**, not `bazel test`. The compiler binary,
-both runtime packages (plain and with Tracy) and the device-tools zip are
-expected to be built separately and passed as an argument to the pytest command.
+the host `iree-run-vlm` (it preprocesses VLM images for the reference), both
+runtime packages (plain and with Tracy) and the device-tools zip are expected
+to be built separately and passed as an argument to the pytest command.
 
 ```sh
 build_tools/create_test_venv.sh                 # creates ./.venv from requirements.txt
 .venv/bin/pytest integration_tests/ -v -rA \
-    --iree-compile=<path> --iree-encode-parameters=<path> \
+    --iree-compile=<path> --iree-encode-parameters=<path> --iree-run-vlm=<path> \
     --runtime-zip=<path> --runtime-zip-tracy=<path> \
     --device-tools-zip=<path> --lld=<path>
 ```
@@ -159,15 +160,6 @@ semantic_check:
 so that models can share them; reuse one there rather than checking in another
 copy.
 
-For a VLM's vision encoder, `generator: vlm_image` prepares the image with the
-entry's `get_vlm_preprocessor()` (see `models/vlm_preprocessor.py`), as the
-token generation check does:
-
-```yaml
-inputs:
-  - {shape: [256, 1536], dtype: float16, generator: vlm_image, image: ../../../inputs/keyboard-256.png}
-```
-
 A large model may need more than the default 600 seconds to push its module
 and to run on the device:
 
@@ -275,18 +267,25 @@ generation:
     image: ../../../inputs/keyboard-256.png
 ```
 
-The prompt is the user's prompt. The entry's `model.py` also defines
-`get_vlm_preprocessor()` (`models/vlm_preprocessor.py`): it turns the image
-into the encoder's input, puts the prompt into the chat template and expands
-its one image placeholder to one token per image embedding. The import calls
-`preprocess` from `tools/preprocess_vlm.py`, the same function the tool runs
-for a manual run. The import computes the
-image features with the model's `vision` function, eagerly, on the processed image,
-checks that the prompt has one image token per embedding, and generates the
-reference from both. On the device, `iree-run-llm` runs the module's `vision`
-function on the image first (`--vision_function=vision`) and feeds its
-results to `prefill`, end to end. It also writes them out
-(`--vision_output`), and the test checks them first, against the eager
+The prompt is the user's prompt. The entry commits `vlm.flags` and
+`chat_template.txt`, so `iree-run-vlm` runs without `--hf_dir`; the device
+gets only these and the tokenizer. `dev_tools/vlm_config.py` writes them from
+the HF model that the entry's `model.py` names (`get_hf_model()`): the image
+preprocessing, image token and stop tokens as flags, and the chat template
+and `--image_prompt`, checked against HF's tokens. The export's own flags
+(e.g. a fixed image size) are added by hand at the end of `vlm.flags`. The
+import preprocesses the image with the host `iree-run-vlm --preprocess_only`
+and these flags, so the reference and the device get the same pixel values;
+the model tests do not test the preprocessing
+(`tools/test_vlm_preprocessing.py` does, `--hf_dir` included). It puts the
+prompt into the chat template (`tools/vlm_chat.py`), with the image's token once per image embedding, as
+iree-run-vlm does. It computes the image features with the model's `vision`
+function, eagerly, on the processed image, and generates the reference from
+both. On the device, `iree-run-vlm` preprocesses the image itself, runs the
+module's `vision` function on it and feeds its results to `prefill`, end to
+end. Its prompt token ids are checked against the reference's, so they check
+its chat template and image token expansion. It also writes the vision
+results out (`--vision_output_prefix`), and the test checks them first, against the eager
 encoder's within the prompt's `vision_tolerances` (default: atol 0.2, rtol
 0.05, 1% relative L2), so an encoder error shows as such. Then the
 generation is checked as above. Its prefill logits carry the encoder's error

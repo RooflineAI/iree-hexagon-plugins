@@ -1,0 +1,30 @@
+# Written by dev_tools/vlm_config.py from the HF files of
+# Qwen/Qwen3-VL-2B-Instruct@89644892e4d85e24eaac8bacfd4f463576704203,
+# except the lines after "# Not generated:", which it keeps. Paths are
+# relative to the directory iree-run-vlm runs in.
+--chat_template=chat_template.txt
+--add_special_tokens=false
+--image_prompt=<|vision_start|>{image_token}<|vision_end|>
+--image_token=<|image_pad|>
+--stop_token_id=151645
+--stop_token_id=151643
+--image_min_pixels=65536
+--image_max_pixels=16777216
+--image_size_multiple=0
+--image_resample=bicubic
+--image_rescale_factor=0.0039215686274509803
+--image_mean=0.5,0.5,0.5
+--image_std=0.5,0.5,0.5
+--image_layout=patches
+--image_patch_size=16
+--image_temporal_patch_size=2
+--image_merge_size=2
+# Not generated:
+# The export's own: one 256x256 image, fitted and padded with mid-grey, in
+# f16 (models/qwen3_vl.py vision_encoder); its prefill takes the image.
+--image_resize=fit
+--image_size=256
+--image_pad
+--image_pad_color=128,128,128
+--image_dtype=f16
+--prefill_image_function=prefill

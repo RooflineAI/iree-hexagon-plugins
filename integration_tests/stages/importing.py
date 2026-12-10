@@ -61,7 +61,12 @@ from integration_tests.stages.artifacts import (
     VisionFunction,
 )
 from integration_tests.stages.encoding import IMPORT_SCOPE
-from integration_tests.tools.preprocess_vlm import preprocess
+from integration_tests.tools.vlm_chat import (
+    VlmConfig,
+    build_prompt_ids,
+    preprocess,
+    read_entry_vlm_config,
+)
 
 _aten = torch.ops.aten
 
@@ -305,30 +310,13 @@ def _load_image(spec: ModelSpec, input_spec: InputSpec) -> torch.Tensor:
     return tensor.to(_TORCH_DTYPES[input_spec.dtype])
 
 
-def _load_vlm_image(spec: ModelSpec, input_spec: InputSpec) -> torch.Tensor:
-    """The image beside model.yaml as the entry's get_vlm_preprocessor()
-    prepares it for the vision encoder (see models/vlm_preprocessor.py)."""
-    from PIL import Image
-
-    assert input_spec.image is not None
-    path = spec.directory / input_spec.image
-    if not path.exists():
-        raise FileNotFoundError(f"{spec.name}: no such image {path}")
-    module = load_model_source(spec)
-    if not hasattr(module, "get_vlm_preprocessor"):
-        raise ImportError(
-            f"{spec.model_source} does not define get_vlm_preprocessor(), which "
-            "generator 'vlm_image' needs"
-        )
-    with Image.open(path) as image:
-        pixels = module.get_vlm_preprocessor().pixel_values(image)
-    tensor = torch.from_numpy(pixels)
-    if tuple(tensor.shape) != tuple(input_spec.shape):
+def _need_iree_run_vlm(spec: ModelSpec, iree_run_vlm: Path | None) -> Path:
+    if iree_run_vlm is None:
         raise ValueError(
-            f"{spec.name}: {path.name} prepares to {tuple(tensor.shape)}, but the "
-            f"spec says {tuple(input_spec.shape)}"
+            f"{spec.name}: an image input needs the host iree-run-vlm, which "
+            "preprocesses it"
         )
-    return tensor.to(_TORCH_DTYPES[input_spec.dtype])
+    return iree_run_vlm
 
 
 def label_map(model: torch.nn.Module) -> dict[int, str] | None:
@@ -350,8 +338,6 @@ def generate_inputs(
         generator = torch.Generator().manual_seed(input_spec.seed)
         if input_spec.generator == "image":
             tensor = _load_image(spec, input_spec)
-        elif input_spec.generator == "vlm_image":
-            tensor = _load_vlm_image(spec, input_spec)
         elif input_spec.generator == "zeros":
             tensor = torch.zeros(input_spec.shape, dtype=dtype)
         elif input_spec.generator == "ones":
@@ -380,7 +366,7 @@ def generate_inputs(
             raise ValueError(
                 f"{spec.name}: unknown input generator {input_spec.generator!r} "
                 f"for dtype {input_spec.dtype!r}; known: "
-                f"normal, uniform, ones, zeros, image, vlm_image"
+                f"normal, uniform, ones, zeros, image"
             )
 
         tensors.append(tensor)
@@ -431,20 +417,21 @@ def import_model(
     output_dir: Path,
     decompositions: list[Any] | None = None,
     externalize: bool = False,
+    iree_run_vlm: Path | None = None,
 ) -> ImportedModel:
     """Export the spec's model to MLIR and record its inputs and eager outputs.
 
     Writes `model.mlirbc`, `input{N}.npy` and `output{N}.npy` into
     `output_dir`, and with `externalize` the weights to `weights.irpa`.
     The outputs come from running the model eagerly in torch on the same
-    inputs.
+    inputs. A VLM's images are preprocessed with the host `iree_run_vlm`.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     model = load_model(spec)
     inputs = generate_inputs(spec, model)
     if isinstance(model, KvCacheLM):
         return _import_kv_cache(
-            spec, output_dir, model, inputs, decompositions, externalize
+            spec, output_dir, model, inputs, decompositions, externalize, iree_run_vlm
         )
     if spec.generation:
         raise ValueError(
@@ -526,6 +513,7 @@ def _import_kv_cache(
     inputs: tuple[torch.Tensor, ...],
     decompositions: list[Any] | None,
     externalize: bool,
+    iree_run_vlm: Path | None,
 ) -> ImportedModel:
     """Export `prefill` and `decode`, and a VLM's `vision`, as functions of
     one module.
@@ -577,7 +565,7 @@ def _import_kv_cache(
     decode_args = (prompt[:, -1:], torch.arange(length + 1))
     # The eager reference is taken before the export, which can mutate the
     # module.
-    generation = _generation_reference(spec, output_dir, model)
+    generation = _generation_reference(spec, output_dir, model, iree_run_vlm)
     functions = {
         "prefill": (prefill_args, prefill_shapes),
         "decode": (decode_args, decode_shapes),
@@ -641,7 +629,7 @@ class NearTieError(ValueError):
 
 
 def _generation_reference(
-    spec: ModelSpec, output_dir: Path, model: KvCacheLM
+    spec: ModelSpec, output_dir: Path, model: KvCacheLM, iree_run_vlm: Path | None
 ) -> GenerationReference:
     """The files iree-run-llm needs, and the tokens it has to generate.
 
@@ -672,21 +660,39 @@ def _generation_reference(
     tokenizer = Tokenizer.from_file(str(tokenizer_json))
 
     prompts = []
-    # Per turn: the prompt as iree-run-llm gets it, and a VLM's vision
+    # Per turn: the prompt as the runner gets it, and a VLM's vision
     # function for a prompt with an image.
     texts: list[str] = []
     visions: list[VisionFunction | None] = []
     # What prefill takes after input_length; the spec allows an image only in
     # a generation of one prompt.
     prefill_inputs: tuple[torch.Tensor, ...] = ()
+    # A generation with an image runs on iree-run-vlm, which puts every
+    # prompt into the model's chat template (see tools/vlm_chat.py).
+    vlm_config = None
+    if any(turn_spec.image is not None for turn_spec in generation):
+        vlm_config = read_entry_vlm_config(spec)
     for turn, turn_spec in enumerate(generation, start=1):
         text = turn_spec.prompt
         vision = None
+        image_token_count = None
         if turn_spec.image is not None:
-            text, prefill_inputs, vision = _image_inputs(
-                spec, turn_spec, output_dir, model
+            assert vlm_config is not None
+            prefill_inputs, vision = _image_inputs(
+                spec,
+                turn_spec,
+                output_dir,
+                model,
+                vlm_config,
+                _need_iree_run_vlm(spec, iree_run_vlm),
             )
-        prompt_ids = tokenizer.encode(text, add_special_tokens=turn == 1).ids
+            image_token_count = prefill_inputs[0].shape[-2]
+        if vlm_config is not None:
+            prompt_ids = _vlm_prompt_ids(
+                tokenizer, vlm_config, text, turn == 1, image_token_count
+            )
+        else:
+            prompt_ids = tokenizer.encode(text, add_special_tokens=turn == 1).ids
         if not prompt_ids:
             raise ValueError(
                 f"{spec.name}: prompt {turn} {turn_spec.prompt!r} has no tokens"
@@ -696,10 +702,10 @@ def _generation_reference(
             # The graph does not check this: a mismatch repeats or skips image
             # embeddings silently.
             image_tokens = prompt_ids.count(image_token_id)
-            if image_tokens != prefill_inputs[0].shape[0]:
+            if image_tokens != image_token_count:
                 raise ValueError(
                     f"{spec.name}: prompt {turn} has {image_tokens} image tokens, "
-                    f"but the image has {prefill_inputs[0].shape[0]} embeddings"
+                    f"but the image has {image_token_count} embeddings"
                 )
         prompts.append((prompt_ids, turn_spec.max_new_tokens))
         texts.append(text)
@@ -776,22 +782,48 @@ def _generation_reference(
 _VISION_FUNCTION = "vision"
 
 
+def _vlm_prompt_ids(
+    tokenizer,
+    config: VlmConfig,
+    prompt: str,
+    first: bool,
+    image_token_count: int | None,
+) -> list[int]:
+    """The tokens iree-run-vlm prefills for `prompt` with `config`'s flags:
+    in the chat template, with an image of `image_token_count` embeddings if
+    not None."""
+    image_token_id = tokenizer.token_to_id(config.image_token)
+    if image_token_id is None:
+        raise ValueError(f"--image_token={config.image_token} is not in the tokenizer")
+    return build_prompt_ids(
+        lambda text: tokenizer.encode(text, add_special_tokens=False).ids,
+        config.image_token,
+        config.chat_template,
+        config.image_prompt,
+        image_token_id,
+        prompt,
+        first,
+        image_token_count,
+    )
+
+
 def _image_inputs(
     spec: ModelSpec,
     turn_spec: GenerationTurnSpec,
     output_dir: Path,
     model: KvCacheLM,
-) -> tuple[str, tuple[torch.Tensor, ...], VisionFunction]:
-    """A VLM prompt's image: the prompt in the chat template with its
-    image placeholder expanded, the image features prefill takes, for the
+    vlm_config: VlmConfig,
+    iree_run_vlm: Path,
+) -> tuple[tuple[torch.Tensor, ...], VisionFunction]:
+    """A VLM prompt's image: the image features prefill takes, for the
     reference, and the module's vision function that computes them on the
     device, with the features as its reference outputs.
 
-    The image and prompt are prepared by tools/preprocess_vlm.py's
-    `preprocess`, as for a manual run, with the spec's
-    `get_vlm_preprocessor()` (see models/vlm_preprocessor.py). The features
-    come from the model's `vision` function run eagerly, so they are what the
-    exported one computes on the same pixels.
+    The pixel values are what the host `iree_run_vlm` preprocesses the image
+    to with the entry's flags, the same preprocessing the device runs (see
+    tools/vlm_chat.py). The features come from the model's
+    `vision` function run eagerly, so they are what the exported one computes
+    on the same pixels.
     """
     assert turn_spec.image is not None
     if not hasattr(model, _VISION_FUNCTION):
@@ -800,15 +832,14 @@ def _image_inputs(
             f"{_VISION_FUNCTION}() (a KvCacheVLM, models/vlm.py), which "
             f"{type(model).__name__} has not"
         )
-    inputs = preprocess(
-        spec,
-        spec.directory / turn_spec.image,
-        turn_spec.prompt,
-        None,
-        output_dir,
-    )
-    prompt, image_file = inputs.prompt, inputs.image_file
-    features = getattr(model, _VISION_FUNCTION)(torch.from_numpy(inputs.pixels))
+    image_path = spec.directory / turn_spec.image
+    if not image_path.exists():
+        raise FileNotFoundError(f"{spec.name}: no such image {image_path}")
+    # pre-process with iree-run-vlm
+    pixels = preprocess(iree_run_vlm, spec, image_path, output_dir)
+    image_file = output_dir / "image.npy"
+    np.save(image_file, pixels)
+    features = getattr(model, _VISION_FUNCTION)(torch.from_numpy(pixels))
     reference_files = []
     for index, tensor in enumerate(features):
         file = output_dir / f"vision_reference{index}.npy"
@@ -817,6 +848,8 @@ def _image_inputs(
     vision = VisionFunction(
         input_file=image_file,
         function=_VISION_FUNCTION,
+        image_file=image_path.resolve(),
+        config_dir=vlm_config.directory,
         reference_files=tuple(reference_files),
     )
-    return prompt, features, vision
+    return features, vision

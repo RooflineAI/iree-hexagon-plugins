@@ -49,6 +49,7 @@ def prefetcher(
     iree_compile: pathlib.Path,
     iree_encode_parameters: pathlib.Path,
     lld: pathlib.Path | None,
+    iree_run_vlm: pathlib.Path,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[Prefetcher]:
     """Imports and compiles all tests' models in the background, in test order."""
@@ -57,6 +58,7 @@ def prefetcher(
         iree_compile,
         iree_encode_parameters,
         lld,
+        iree_run_vlm,
         tmp_path_factory,
         depth=request.config.getoption("--prefetch-depth"),
         keep_outputs=request.config.getoption("--keep-outputs"),

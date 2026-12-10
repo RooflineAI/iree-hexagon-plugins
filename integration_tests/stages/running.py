@@ -452,9 +452,10 @@ _GENERATED_IDS = re.compile(r"generated token ids:([0-9, ]*)")
 _VISION_MS = re.compile(r"^vision: +([0-9.]+) ms", re.MULTILINE)
 _PREFILL_MS = re.compile(r"^prefill: ([0-9.]+) ms", re.MULTILINE)
 _DECODE_MS_PER_TOKEN = re.compile(r"^decode: .*\(([0-9.]+) ms/token", re.MULTILINE)
-# Where iree-run-llm writes a VLM's vision function results, `{}` being the
-# index.
-_VISION_OUTPUT = "vision_output{}.npy"
+# Where iree-run-vlm writes a VLM's vision function results:
+# --vision_output_prefix, then `{}` the result's index (one image).
+_VISION_OUTPUT_PREFIX = "vision_output"
+_VISION_OUTPUT = _VISION_OUTPUT_PREFIX + "0_{}.npy"
 
 
 def _prefill_logits_name(turn: int) -> str:
@@ -494,8 +495,10 @@ def run_llm_on_device(
     the prompts, generates greedily from each prompt in turn without stopping
     at stop tokens, and parses the prompt and generated token ids of each from
     the log. Prefill's logits of each prompt are pulled to `local_output_dir`.
-    For a VLM, the module's vision function runs on the image first, and its
-    results go to prefill; they are also written out and pulled there.
+    For a VLM, iree-run-vlm runs instead, with the files
+    tools/vlm_chat.py wrote: it preprocesses the image, runs the module's
+    vision function on it, and passes its results to prefill; they are also
+    written out and pulled there.
 
     `timeout` bounds both the module push and the run, which runs under
     `limit_lifetime`, see `run_module_on_device`. `parameters` is as there.
@@ -515,35 +518,44 @@ def run_llm_on_device(
         )
         vision = next((turn.vision for turn in generation.turns if turn.vision), None)
         if vision is not None:
-            adb.push([vision.input_file], remote_dir + "/")
-    vision_flags = []
+            config = vision.config_dir
+            adb.push(
+                [
+                    config / "chat_template.txt",
+                    config / "vlm.flags",
+                    vision.image_file,
+                ],
+                remote_dir + "/",
+            )
+    runner_flags = []
     vision_outputs: list[str] = []
     if vision is not None:
         vision_outputs = [
             _VISION_OUTPUT.format(index) for index in range(len(vision.reference_files))
         ]
-        vision_flags = [
+        runner_flags = [
+            "--flagfile=vlm.flags",
             f"--vision_function={vision.function}",
-            f"--vision_input=@{vision.input_file.name}",
-            *(f"--vision_output=@{name}" for name in vision_outputs),
+            f"--vision_output_prefix={_VISION_OUTPUT_PREFIX}",
         ]
     timings["push_total"] = time.time() - push_total_start
 
     argv = [
         deployment.limit_lifetime,
-        deployment.run_llm,
+        deployment.run_vlm if vision is not None else deployment.run_llm,
         "--module=module.vmfb",
-        *vision_flags,
+        *runner_flags,
         "--module_mode=mmap",
         "--device=hexagon",
         f"--tokenizer={generation.tokenizer_json.name}",
-        # Both apply to the prompt after them.
+        # All apply to the prompt after them.
         *(
             flag
             for index, turn in enumerate(generation.turns, start=1)
             for flag in (
                 f"--max_new_tokens={turn.max_new_tokens}",
                 f"--prefill_logits_output={_prefill_logits_name(index)}",
+                *((f"--image={turn.vision.image_file.name}",) if turn.vision else ()),
                 f"--prompt_file={turn.prompt_file.name}",
             )
         ),
@@ -627,7 +639,8 @@ _LOGCAT_MARKER = "--- end of run; logcat (adsprpc) follows ---"
 # adsprpc carries the DSP side. The host side of FastRPC logs under the
 # process name; its errors give the code the host got back from an RPC.
 _LOGCAT_DUMP = (
-    "logcat -d -s adsprpc iree-benchmark-module:E iree-run-module:E iree-run-llm:E"
+    "logcat -d -s adsprpc iree-benchmark-module:E iree-run-module:E iree-run-llm:E "
+    "iree-run-vlm:E"
 )
 
 

@@ -44,9 +44,9 @@ MARKS = {
     "smoke": "a small subset of the models, for a quick check",
 }
 
-_GENERATORS = ("normal", "uniform", "ones", "zeros", "image", "vlm_image")
+_GENERATORS = ("normal", "uniform", "ones", "zeros", "image")
 # The generators that read the `image:` file.
-_IMAGE_GENERATORS = ("image", "vlm_image")
+_IMAGE_GENERATORS = ("image",)
 
 
 class SpecError(ValueError):
@@ -68,8 +68,6 @@ class InputSpec:
     # generator: image only - a file beside model.yaml, decoded to NCHW and
     # scaled to 0..1. A real photograph is a stronger check than any tolerance,
     # because it makes the *label* assertable without a reference tensor.
-    # generator: vlm_image - the same file, as the get_vlm_preprocessor() of
-    # the entry's model.py prepares it for its vision encoder.
     image: str | None = None
 
     def __post_init__(self) -> None:
@@ -132,10 +130,9 @@ class GenerationTurnSpec:
     min_margin: float = 0.25
     # For a VLM (a model with a `vision` function, e.g. models/qwen3_vl.py): an
     # image file, relative to model.yaml. `prompt` is then the user's prompt,
-    # which the import puts into the chat template with the image, as
-    # tools/preprocess_vlm.py does. The device runs the module's `vision`
-    # function on the image first (iree-run-llm --vision_function), and its
-    # results go to prefill.
+    # which iree-run-vlm puts into the chat template with the image (see
+    # tools/vlm_chat.py). The device preprocesses the image and runs the
+    # module's `vision` function on it, and its results go to prefill.
     image: str | None = None
     # How close the device's vision function results (the image features)
     # have to be to the eager ones; checked before the generation.

@@ -3,3 +3,6 @@ self-hosted-runner:
   labels:
     - qc-large
     - qc-small
+    # GitHub-hosted, but not yet in actionlint's built-in label list.
+    # Drop once actionlint knows it.
+    - ubuntu-26.04

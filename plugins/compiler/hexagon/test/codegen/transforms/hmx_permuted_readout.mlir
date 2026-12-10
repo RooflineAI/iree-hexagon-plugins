@@ -9,7 +9,7 @@
 // CHECK:       scf.forall (%[[B:.+]], %[[M:.+]], %[[N:.+]]) in (4, 2, 2) shared_outs(%[[OUT:.+]] = %{{.+}}) -> (tensor<64x4x64xf16>)
 // CHECK-DAG:     %[[PRODUCT:.+]] = iree_hexagon.hmx.tensor_matmul
 // CHECK-DAG:     %[[SLICE:.+]] = tensor.extract_slice %[[OUT]][%{{.+}}, %[[B]], %{{.+}}] [32, 1, 32] [1, 1, 1] : tensor<64x4x64xf16> to tensor<32x1x32xf16>
-// CHECK:         %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack ins(%[[PRODUCT]] : tensor<1x1x1x16x32x2xf16>) outs(%[[SLICE]] : tensor<32x1x32xf16>) <mode = narrow, permutation = [1, 0, 2]>
+// CHECK:         %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack ins(%[[PRODUCT]] : tensor<1x1x1x16x32x2xf16>) outs(%[[SLICE]] : tensor<32x1x32xf16>) <mode = overwrite, permutation = [1, 0, 2]>
 // CHECK:         tensor.parallel_insert_slice %[[READ]] into %[[OUT]]
 // CHECK-NOT:   linalg.generic
 func.func @readout_into_permuted_copy(
@@ -76,7 +76,7 @@ func.func @accumulate_keeps_copy(
 // and the copy stays.
 
 // CHECK-LABEL: func.func @strided_destination_keeps_copy(
-// CHECK:       %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%{{.+}} : tensor<1x32x32xf16>) <mode = narrow>
+// CHECK:       %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%{{.+}} : tensor<1x32x32xf16>) <mode = overwrite>
 // CHECK:       linalg.generic {{.*}} ins(%[[READ]] : tensor<1x32x32xf16>)
 func.func @strided_destination_keeps_copy(
     %lhs: tensor<4x64x64xf16>, %rhs: tensor<4x64x64xf16>)
@@ -110,7 +110,7 @@ func.func @strided_destination_keeps_copy(
 // -----
 
 // CHECK-LABEL: func.func @column_permutation_keeps_copy(
-// CHECK: iree_hexagon.hmx.tensor_unpack {{.*}} <mode = narrow>
+// CHECK: iree_hexagon.hmx.tensor_unpack {{.*}} <mode = overwrite>
 // CHECK: linalg.generic
 // CHECK-NOT: arith.truncf
 func.func @column_permutation_keeps_copy(

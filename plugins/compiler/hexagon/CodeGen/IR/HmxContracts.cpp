@@ -291,8 +291,7 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
 }
 
 LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
-                                      ShapedType destType,
-                                      HmxReadoutMode mode) {
+                                      ShapedType destType) {
   bool singleTile = sourceType.getRank() == kHmxTileRank;
   int64_t batchRank =
       singleTile ? 0 : getHmxBatchRank(sourceType, kHmxTileGridRank);
@@ -315,21 +314,6 @@ LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
   if (failed(verifyBatchMatches(op, sourceType, "source", destType,
                                 "destination", batchRank))) {
     return failure();
-  }
-  switch (mode) {
-  case HmxReadoutMode::Accumulate:
-    break;
-  case HmxReadoutMode::Overwrite:
-    if (!element.isF32()) {
-      return op->emitOpError("overwrite mode requires an f32 destination; an "
-                             "f16 destination takes narrow mode");
-    }
-    break;
-  case HmxReadoutMode::Narrow:
-    if (!element.isF16()) {
-      return op->emitOpError("narrow mode requires an f16 destination");
-    }
-    break;
   }
   int64_t rows = destType.getDimSize(batchRank);
   int64_t cols = destType.getDimSize(batchRank + 1);

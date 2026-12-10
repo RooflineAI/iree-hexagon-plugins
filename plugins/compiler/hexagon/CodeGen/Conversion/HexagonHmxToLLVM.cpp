@@ -165,8 +165,6 @@ struct ConvertUnpackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxUnpackOp> {
     bool singleTile = source.type.getRank() == IREE::Hexagon::kHmxTileRank;
     StringRef fnName =
         dest.type.getElementType().isF32() ? kHmxUnpackF32Fn : kHmxUnpackF16Fn;
-    // Overwrite and narrow store the read-out; narrow is overwrite into an f16
-    // destination (abi.h).
     uint32_t mode = op.getMode() == IREE::Hexagon::HmxReadoutMode::Accumulate
                         ? IREE_HEXAGON_HMX_UNPACK_ACCUMULATE
                         : IREE_HEXAGON_HMX_UNPACK_OVERWRITE;

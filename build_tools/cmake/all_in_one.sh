@@ -44,9 +44,14 @@ fi
 
 if [[ ! -x /usr/lib/llvm-19/bin/clang || ! -x /usr/lib/llvm-19/bin/clang++ ]]
 then
-  curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
-  chmod +x /tmp/llvm.sh
-  sudo /tmp/llvm.sh 19
+  # Prefer the distro package if clang-19 is available there
+  sudo apt-get update
+  if ! sudo apt-get install -y clang-19
+  then
+    curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
+    chmod +x /tmp/llvm.sh
+    sudo /tmp/llvm.sh 19
+  fi
 fi
 
 NDK_VERSION=r28c

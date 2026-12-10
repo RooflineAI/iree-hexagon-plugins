@@ -1,11 +1,9 @@
 // Test written to reflect current Hexagon selector policy.
 //
-// This file exercises the non-VTCM, non-HMX strategy policies. Dedicated tests
-// cover those opt-in paths below the planner boundary.
+// This file exercises the non-HMX strategy policies. Dedicated tests cover the
+// HMX path and the VTCM planning details.
 //
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling=false \
-// RUN:   --iree-hexagon-enable-hmx-matmul=false \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s | FileCheck %s
 
@@ -35,7 +33,7 @@ func.func @fill_root_dispatch() -> tensor<64x128xf32> attributes {hal.executable
   %filled = linalg.fill ins(%cst : f32) outs(%empty : tensor<64x128xf32>) -> tensor<64x128xf32>
   return %filled : tensor<64x128xf32>
 }
-// CHECK-DAG: #[[FILL:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0], vector_common_parallel = [1, 32]>
+// CHECK-DAG: #[[FILL:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0], vector_common_parallel = [1, 32], vtcm = [64, 128]>
 // CHECK-NOT: #iree_hexagon.lowering_config
 // CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>, {enable_loop_peeling}>
 // CHECK: func.func @fill_root_dispatch(

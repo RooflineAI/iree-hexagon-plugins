@@ -1,6 +1,6 @@
-// RUN: iree-opt --iree-hexagon-enable-hmx-matmul --mlir-print-assume-verified --split-input-file --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' %s | FileCheck %s
+// RUN: iree-opt --mlir-print-assume-verified --split-input-file --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' %s | FileCheck %s
 
-// RUN: iree-opt --iree-hexagon-enable-hmx-matmul --mlir-print-assume-verified --split-input-file --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=WARN
+// RUN: iree-opt --mlir-print-assume-verified --split-input-file --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=WARN
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", target_triple = "hexagon-unknown-unknown-elf"}>
 

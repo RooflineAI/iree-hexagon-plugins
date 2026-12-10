@@ -46,22 +46,19 @@ static inline bool iree_hexagon_hmx_rows_aligned(const void *origin,
 }
 
 // Bias set 0 stores a binary16 scale and a post-scale addend per column.
-static inline void setup_read(uint8_t *config, uint16_t bias_bits) {
+void iree_hexagon_hmx_acc_setup_read_f16_v2(uint8_t *config,
+                                            uint32_t bias_bits) {
   // The aligned 256-byte table has 32 four-byte channel records per vector.
   HVX_Vector *table = (HVX_Vector *)config;
-  uint32_t scale_bias = 0x3c00u | ((uint32_t)bias_bits << 16);
+  uint32_t scale_bias = 0x3c00u | (bias_bits << 16);
   table[0] = Q6_V_vsplat_R(scale_bias);
   table[1] = Q6_V_vzero();
   Q6_bias_mxmem2_A(config);
 }
 
+// Older VMFBs import this one-argument symbol from the DSP skeleton.
 void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config) {
-  setup_read(config, 0);
-}
-
-void iree_hexagon_hmx_acc_setup_read_bias_f16(uint8_t *config,
-                                              uint32_t bias_bits) {
-  setup_read(config, (uint16_t)bias_bits);
+  iree_hexagon_hmx_acc_setup_read_f16_v2(config, 0);
 }
 
 void iree_hexagon_hmx_acc_clear_f16(void) { Q6_mxclracc_hf(); }

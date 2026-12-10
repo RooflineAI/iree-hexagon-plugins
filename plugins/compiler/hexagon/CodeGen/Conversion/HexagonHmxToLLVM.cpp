@@ -22,7 +22,7 @@ namespace {
 
 constexpr llvm::StringLiteral kHmxAccClearFn = "iree_hexagon_hmx_acc_clear_f16";
 constexpr llvm::StringLiteral kHmxAccSetupReadFn =
-    "iree_hexagon_hmx_acc_setup_read_f16";
+    "iree_hexagon_hmx_acc_setup_read_f16_v2";
 constexpr llvm::StringLiteral kHmxPackFn = "iree_hexagon_hmx_pack_f16";
 constexpr llvm::StringLiteral kHmxUnpackF32Fn =
     "iree_hexagon_hmx_unpack_f16_to_f32";
@@ -233,13 +233,10 @@ struct ConvertAccSetupReadOp
                   ConversionPatternRewriter &rewriter) const override {
     Buffer config(op.getConfig(), adaptor.getConfig());
     Value ptr = config.pointer(rewriter, op.getLoc(), *getTypeConverter());
-    if (FloatAttr bias = op.getBiasAttr()) {
-      uint64_t bits = bias.getValue().bitcastToAPInt().getZExtValue();
-      return replaceWithKernelCall(
-          rewriter, op, "iree_hexagon_hmx_acc_setup_read_bias_f16",
-          {ptr, createI32(rewriter, op.getLoc(), bits)});
-    }
-    return replaceWithKernelCall(rewriter, op, kHmxAccSetupReadFn, {ptr});
+    FloatAttr bias = op.getBiasAttr();
+    uint32_t bits = bias ? bias.getValue().bitcastToAPInt().getZExtValue() : 0;
+    return replaceWithKernelCall(rewriter, op, kHmxAccSetupReadFn,
+                                 {ptr, createI32(rewriter, op.getLoc(), bits)});
   }
 };
 

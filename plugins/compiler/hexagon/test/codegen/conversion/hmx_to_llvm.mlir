@@ -253,7 +253,8 @@ func.func private @lower_overwrite_f16_unpack(
 
 // CHECK-LABEL: llvm.func internal @lower_acc_setup_read(
 // CHECK-SAME:    %{{[^:]+}}: !llvm.ptr, %[[CONFIG:[^:]+]]: !llvm.ptr,
-// CHECK:         llvm.call @iree_hexagon_hmx_acc_setup_read_f16(%[[CONFIG]]) : (!llvm.ptr) -> ()
+// CHECK:         %[[ZERO:.+]] = llvm.mlir.constant(0 : i32)
+// CHECK:         llvm.call @iree_hexagon_hmx_acc_setup_read_f16_v2(%[[CONFIG]], %[[ZERO]]) : (!llvm.ptr, i32) -> ()
 func.func private @lower_acc_setup_read(%config: memref<256xi8, 1>) {
   %aligned = memref.assume_alignment %config, 2048 : memref<256xi8, 1>
   iree_hexagon.hmx.acc.setup_read %aligned : memref<256xi8, 1>
@@ -264,11 +265,11 @@ func.func private @lower_acc_setup_read(%config: memref<256xi8, 1>) {
 
 // CHECK-LABEL: llvm.func internal @lower_acc_setup_bias(
 // CHECK-SAME:    %{{[^:]+}}: !llvm.ptr, %[[CONFIG:[^:]+]]: !llvm.ptr,
-// CHECK:         %[[BITS:.+]] = llvm.mlir.constant(48128 : i32)
-// CHECK:         llvm.call @iree_hexagon_hmx_acc_setup_read_bias_f16(%[[CONFIG]], %[[BITS]]) : (!llvm.ptr, i32) -> ()
+// CHECK:         %[[BITS:.+]] = llvm.mlir.constant(51456 : i32)
+// CHECK:         llvm.call @iree_hexagon_hmx_acc_setup_read_f16_v2(%[[CONFIG]], %[[BITS]]) : (!llvm.ptr, i32) -> ()
 func.func private @lower_acc_setup_bias(%config: memref<256xi8, 1>) {
   %aligned = memref.assume_alignment %config, 2048 : memref<256xi8, 1>
-  iree_hexagon.hmx.acc.setup_read %aligned <bias = -1.0> : memref<256xi8, 1>
+  iree_hexagon.hmx.acc.setup_read %aligned <bias = -10.0> : memref<256xi8, 1>
   return
 }
 

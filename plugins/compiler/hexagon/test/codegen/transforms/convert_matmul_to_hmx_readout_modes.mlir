@@ -789,14 +789,14 @@ func.func @overwrite_f32_payload_use(
 
 // CHECK-LABEL: func.func @permitted_pre_rounding_bias(
 // CHECK-NOT:   linalg.fill
-// CHECK:       iree_hexagon.hmx.tensor_matmul {{.*}}bias = -1.000000e+00
+// CHECK:       iree_hexagon.hmx.tensor_matmul {{.*}}bias = -1.000000e+01
 // CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}}<mode = overwrite>
 // OFF-LABEL: func.func @permitted_pre_rounding_bias(
 // OFF:       linalg.fill
 // OFF:       iree_hexagon.hmx.tensor_unpack {{.*}}<mode = accumulate>
 func.func @permitted_pre_rounding_bias(
     %lhs: tensor<32x64xf16>, %rhs: tensor<64x32xf16>) -> tensor<32x32xf16> {
-  %bias = arith.constant -1.0 : f16
+  %bias = arith.constant -10.0 : f16
   %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<32x64xf16>
   %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<64x32xf16>
   %init = iree_hexagon.vtcm_empty() : tensor<32x32xf16>

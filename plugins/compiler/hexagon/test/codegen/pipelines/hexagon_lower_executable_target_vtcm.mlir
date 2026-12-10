@@ -3,7 +3,6 @@
 // generates memrefs in the VTCM address space
 
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(builtin.module(func.func(iree-hexagon-lower-executable-target)))))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-vtcm-tiling \
 // RUN:   --mlir-print-ir-after=iree-hexagon-lower-vtcm-staging \

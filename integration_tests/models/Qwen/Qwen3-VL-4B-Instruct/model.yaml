@@ -22,13 +22,11 @@ tolerances:
   relative_l2_percent: 1.0
 # A ~4B-parameter prefill needs longer than the default to push and run.
 run_timeout: 3600
-compile_cases: [hexagon-vtcm-hmx]
 # The weights go to a parameter archive kept on the phone, so a run only
 # pushes them when they change.
 weights: [external]
-expected_outcomes:
-  - case: hexagon-vtcm-hmx
-    status: COMPILE_FAILURE
-    reason: "'iree_hexagon.hmx.pack' op source must be known to be 64-byte aligned"
-    comment: >-
-      Same as Qwen/Qwen3-VL-2B-Instruct: the import keeps attention in f16 (model_dtype_attention), so the attention batch matmuls of the 81-token prompt go through HMX, which cannot prove the alignment of the ragged (81) shapes. Same source lines in modeling_qwen3_vl.py (494, 550, 829) as the 2B model (2026-11-30).
+expected_outcome:
+  status: COMPILE_FAILURE
+  reason: "'iree_hexagon.hmx.pack' op source must be known to be 64-byte aligned"
+  comment: >-
+    Same as Qwen/Qwen3-VL-2B-Instruct: the import keeps attention in f16 (model_dtype_attention), so the attention batch matmuls of the 81-token prompt go through HMX, which cannot prove the alignment of the ragged (81) shapes. Same source lines in modeling_qwen3_vl.py (494, 550, 829) as the 2B model (2026-11-30).

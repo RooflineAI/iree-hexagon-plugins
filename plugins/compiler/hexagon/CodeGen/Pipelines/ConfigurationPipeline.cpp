@@ -54,10 +54,8 @@ buildHexagonCodegenConfigurationPassPipeline(OpPassManager &modulePassManager) {
   // Strategy selection uses the operation kind to choose HMX or vector
   // lowering. Specialize eligible generics first, so that HMX lowering will be
   // considered.
-  if (isHexagonHmxMatmulEnabled()) {
-    FunctionLikeNest(modulePassManager)
-        .addPass(createHexagonSpecializeHmxContractionsPass);
-  }
+  FunctionLikeNest(modulePassManager)
+      .addPass(createHexagonSpecializeHmxContractionsPass);
 
   modulePassManager.addPass(createHexagonSelectLoweringStrategyPass());
   LLVM_DEBUG({

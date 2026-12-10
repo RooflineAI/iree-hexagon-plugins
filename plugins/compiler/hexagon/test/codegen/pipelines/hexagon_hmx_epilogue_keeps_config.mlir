@@ -8,14 +8,12 @@
 // produced an 86 KB stack frame of register spills.
 
 // RUN: iree-opt --mlir-print-assume-verified \
-// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(builtin.module(func.func(iree-hexagon-lower-executable-target)))))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-vtcm-tiling \
 // RUN:   --mlir-print-ir-after=iree-codegen-generic-vectorization \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 
 // RUN: iree-opt --mlir-print-assume-verified \
-// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(builtin.module(func.func(iree-hexagon-lower-executable-target)))))' \
 // RUN:   --mlir-print-ir-before=iree-hexagon-expand-hmx-matmul \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=BUFFERS

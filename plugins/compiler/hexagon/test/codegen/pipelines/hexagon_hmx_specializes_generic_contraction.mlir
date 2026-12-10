@@ -3,12 +3,10 @@
 // emits HMX packing and MMA operations without oversized vector contracts.
 
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline)))' \
 // RUN:   %s | FileCheck %s --check-prefix=CONFIG
 
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, builtin.module(func.func(iree-hexagon-lower-executable-target)))))' \
 // RUN:   %s | FileCheck %s --check-prefix=LOWERED
 

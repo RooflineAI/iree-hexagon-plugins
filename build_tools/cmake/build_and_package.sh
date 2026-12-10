@@ -129,6 +129,7 @@ cmake -S "${IREE_SRC}" -B "${BUILD_ROOT}/host" \
   '-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath,'"'"'$ORIGIN/../lib'"'"
 cmake --build "${BUILD_ROOT}/host" --target \
   iree-compile iree-opt iree-dump-module iree-dump-parameters iree-encode-parameters \
+  iree_hexagon_plugins_plugins_compiler_hexagon_CodeGen_IR_HmxKernelContractsTest \
   iree_hexagon_plugins_plugins_runtime_hexagon_test_{bindings,command_buffer,cmd_{barrier,copy,dispatch,fill}}_serialize_test \
   -- -k 0
 HOST_BIN_DIR="${BUILD_ROOT}/host/tools"

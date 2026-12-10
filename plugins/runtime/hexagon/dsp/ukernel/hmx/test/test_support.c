@@ -8,6 +8,7 @@
 
 #include "AEEStdErr.h"
 #include "HAP_compute_res.h"
+#include "HAP_perf.h"
 #include "HAP_power.h"
 
 #include <stdarg.h>
@@ -238,6 +239,35 @@ void hmx_test_pack_transposed_reference(_Float16 *dest, const _Float16 *source,
     }
   }
 }
+
+void hmx_test_pack_reference_flags(_Float16 *dest, const _Float16 *source,
+                                   uint32_t source_stride, uint32_t actual_rows,
+                                   uint32_t actual_cols, uint32_t row_tiles,
+                                   uint32_t col_tiles, uint32_t flags) {
+  // Bit values of hexagon/dsp/ukernel/hmx/abi.h, restated so that the
+  // reference does not share code with the kernel it checks.
+  int transposed = (flags & 0x1u) != 0u;
+  memset(dest, 0, row_tiles * col_tiles * HMX_TEST_TILE_BYTES);
+  for (uint32_t row = 0; row < actual_rows; ++row) {
+    for (uint32_t col = 0; col < actual_cols; ++col) {
+      uint32_t row_tile = row / HMX_TEST_TILE;
+      uint32_t col_tile = col / HMX_TEST_TILE;
+      if (row_tile >= row_tiles || col_tile >= col_tiles) {
+        continue;
+      }
+      uint32_t tile_index = row_tile * col_tiles + col_tile;
+      uint32_t tile_row = row % HMX_TEST_TILE;
+      uint32_t tile_col = col % HMX_TEST_TILE;
+      uint32_t packed_index = tile_index * HMX_TEST_TILE_ELEMENTS +
+                              (tile_row / 2u) * 64u + 2u * tile_col +
+                              (tile_row & 1u);
+      dest[packed_index] = transposed ? source[col * source_stride + row]
+                                      : source[row * source_stride + col];
+    }
+  }
+}
+
+uint64_t hmx_test_pcycles(void) { return HAP_perf_get_pcycles(); }
 
 void hmx_test_matmul_reference(_Float16 *dest, const _Float16 *lhs,
                                const _Float16 *rhs,

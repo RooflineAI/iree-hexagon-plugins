@@ -9,6 +9,7 @@ load(
     "iree_gentbl_cc_library",
     "iree_td_library",
 )
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("//build_tools/bazel:defs.bzl", "hexagon_plugin_library")
 
 package(
@@ -134,6 +135,28 @@ iree_gentbl_cc_library(
     deps = [":hexagon_td_files"],
 )
 
+# The integer call contracts of the HMX kernels. Free of MLIR, so that they can
+# be unit-tested on their own.
+hexagon_plugin_library(
+    name = "HmxKernelContracts",
+    srcs = ["HmxKernelContracts.cpp"],
+    hdrs = ["HmxKernelContracts.h"],
+    hdr_deps = [],
+    strip_include_prefix = "/plugins/compiler",
+    deps = ["//plugins/runtime/hexagon/dsp/ukernel/hmx:hmx_abi"],
+)
+
+cc_test(
+    name = "HmxKernelContractsTest",
+    srcs = ["HmxKernelContractsTest.cpp"],
+    deps = [
+        ":HmxKernelContracts",
+        "//plugins/runtime/hexagon/dsp/ukernel/hmx:hmx_abi",
+        "@iree//runtime/src/iree/testing:gtest",
+        "@iree//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 hexagon_plugin_library(
     name = "HexagonIR",
     srcs = [
@@ -189,6 +212,7 @@ hexagon_plugin_library(
         ":HexagonEnumsGen",
         ":HexagonOpsGen",
         ":HexagonTypesGen",
+        ":HmxKernelContracts",
         "@hexagon-mlir//qcom_hexagon_backend:HexagonLoweringSupport",
     ],
 )

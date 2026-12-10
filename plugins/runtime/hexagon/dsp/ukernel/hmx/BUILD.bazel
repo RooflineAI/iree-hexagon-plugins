@@ -12,6 +12,14 @@ package(
     licenses = [],
 )
 
+# Argument values of the kernels. Header-only and not restricted to the DSP:
+# the compiler checks kernel calls against the same values.
+cc_library(
+    name = "hmx_abi",
+    hdrs = ["abi.h"],
+    strip_include_prefix = "/plugins/runtime",
+)
+
 cc_library(
     name = "hmx_ukernels",
     srcs = ["hmx.c"],
@@ -32,6 +40,7 @@ cc_library(
         "//constraints:cpu_hexagon",
         "//constraints:os_qurt",
     ],
+    deps = [":hmx_abi"],
     # Generated executables reference these symbols, but the skeleton itself
     # does not. Retain all entry points for loader-time symbol resolution.
     alwayslink = True,

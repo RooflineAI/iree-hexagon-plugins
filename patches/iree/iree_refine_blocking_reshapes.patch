@@ -1,0 +1,495 @@
+diff --git a/compiler/src/iree/compiler/DispatchCreation/BubbleUpExpandShapes.cpp b/compiler/src/iree/compiler/DispatchCreation/BubbleUpExpandShapes.cpp
+index 91828e2c77f0..c02da43db3be 100644
+--- a/compiler/src/iree/compiler/DispatchCreation/BubbleUpExpandShapes.cpp
++++ b/compiler/src/iree/compiler/DispatchCreation/BubbleUpExpandShapes.cpp
+@@ -34,10 +34,11 @@
+ 
+ static llvm::cl::opt<bool> clPropagateCollapseAcrossExpands(
+     "iree-dispatch-creation-propagate-collapse-across-expands",
+-    llvm::cl::desc("Enables change to propagate collapse shapes across expand "
+-                   "shapes. This flag is meant as a stop-gap solution before "
+-                   "making this default due to codegen issues."),
+-    llvm::cl::init(false));
++    llvm::cl::desc(
++        "Propagate expand shapes through preceding collapse shapes "
++        "with disjoint reassociations or a common static refinement"),
++    llvm::cl::init(true));
++
+ namespace mlir::iree_compiler::DispatchCreation {
+ 
+ #define GEN_PASS_DEF_BUBBLEUPEXPANDSHAPESPASS
+@@ -610,6 +611,106 @@ static bool isReshapeBlockingFusion(Operation *producer, Operation *consumer) {
+   return isFusableOp(producer) && isFusableOp(consumer);
+ }
+ 
++// Split both shapes at the same boundaries, preserving dimension order. For
++// example, 2x512 and 4x256 have the refinement 2x2x256. A boundary that cuts
++// through the other dimension without dividing it (2x3 vs 3x2) cannot be
++// represented by reassociating whole dimensions.
++static LogicalResult refineReassociationGroup(
++    ArrayRef<int64_t> srcShape, ArrayRef<int64_t> dstShape,
++    ArrayRef<int64_t> srcGroup, ArrayRef<int64_t> dstGroup,
++    SmallVectorImpl<int64_t> &shape,
++    SmallVectorImpl<ReassociationIndices> &expandGroups,
++    SmallVectorImpl<ReassociationIndices> &collapseGroups) {
++  int64_t i = srcGroup.front(), j = dstGroup.front();
++  int64_t srcRemaining = srcShape[i], dstRemaining = dstShape[j];
++  while (true) {
++    int64_t factor = std::min(srcRemaining, dstRemaining);
++    if (std::max(srcRemaining, dstRemaining) % factor != 0) {
++      return failure();
++    }
++    expandGroups[i].push_back(shape.size());
++    collapseGroups[j].push_back(shape.size());
++    shape.push_back(factor);
++
++    srcRemaining /= factor;
++    dstRemaining /= factor;
++    bool advanceSrc = srcRemaining == 1 && i < srcGroup.back();
++    bool advanceDst = dstRemaining == 1 && j < dstGroup.back();
++    if (!advanceSrc && !advanceDst) {
++      return success(srcRemaining == 1 && dstRemaining == 1);
++    }
++    if (advanceSrc) {
++      srcRemaining = srcShape[++i];
++    }
++    if (advanceDst) {
++      dstRemaining = dstShape[++j];
++    }
++  }
++}
++
++// Expose a collapse that can sink into the consumer, and an expand that can
++// bubble into the producer. The tensor dialect handles disjoint reassociations.
++struct RefineReshapesForFusion : OpRewritePattern<tensor::ExpandShapeOp> {
++  using Base::Base;
++
++  LogicalResult matchAndRewrite(tensor::ExpandShapeOp expand,
++                                PatternRewriter &rewriter) const override {
++    auto collapse = expand.getSrc().getDefiningOp<tensor::CollapseShapeOp>();
++    if (!collapse || !collapse->hasOneUse() ||
++        !IREE::Flow::isNonNullAndOutsideDispatch(expand)) {
++      return failure();
++    }
++    auto isCompute = [](Operation *op) {
++      return op && isa_and_nonnull<linalg::LinalgDialect,
++                                   IREE::LinalgExt::IREELinalgExtDialect>(
++                       op->getDialect());
++    };
++    if (!isCompute(collapse.getSrc().getDefiningOp()) ||
++        !llvm::any_of(expand->getUsers(), isCompute)) {
++      return failure();
++    }
++
++    auto srcType = collapse.getSrcType();
++    auto dstType = expand.getResultType();
++    auto positive = [](int64_t extent) { return extent > 0; };
++    if (srcType.getEncoding() || dstType.getEncoding() ||
++        collapse.getResultType().getEncoding() ||
++        !llvm::all_of(srcType.getShape(), positive) ||
++        !llvm::all_of(dstType.getShape(), positive)) {
++      return failure();
++    }
++    auto srcGroups = collapse.getReassociationIndices();
++    auto dstGroups = expand.getReassociationIndices();
++    SmallVector<int64_t> shape;
++    SmallVector<ReassociationIndices> expandGroups(srcType.getRank());
++    SmallVector<ReassociationIndices> collapseGroups(dstType.getRank());
++    bool hasOverlappingChange = false;
++    for (auto [src, dst] : llvm::zip_equal(srcGroups, dstGroups)) {
++      if (src.size() > 1 && dst.size() > 1 &&
++          srcType.getShape().slice(src.front(), src.size()) !=
++              dstType.getShape().slice(dst.front(), dst.size())) {
++        hasOverlappingChange = true;
++      }
++      if (failed(refineReassociationGroup(srcType.getShape(),
++                                          dstType.getShape(), src, dst, shape,
++                                          expandGroups, collapseGroups))) {
++        return failure();
++      }
++    }
++    // Leave pairs that compose into one reshape to tensor canonicalization.
++    if (!hasOverlappingChange || shape.size() == expandGroups.size() ||
++        shape.size() == collapseGroups.size()) {
++      return failure();
++    }
++    auto refined = tensor::ExpandShapeOp::create(
++        rewriter, expand.getLoc(), srcType.clone(shape), collapse.getSrc(),
++        expandGroups);
++    rewriter.replaceOpWithNewOp<tensor::CollapseShapeOp>(
++        expand, dstType, refined, collapseGroups);
++    return success();
++  }
++};
++
+ } // namespace
+ 
+ /// If the domain of the operation is being expanded by unit dimensions, check
+@@ -726,6 +827,7 @@ void BubbleUpExpandShapesPass::runOnOperation() {
+       bubbleExpandShapePatterns);
+ 
+   if (clPropagateCollapseAcrossExpands) {
++    bubbleExpandShapePatterns.add<RefineReshapesForFusion>(context);
+     tensor::populateBubbleUpExpandShapePatterns(bubbleExpandShapePatterns);
+   }
+ 
+diff --git a/compiler/src/iree/compiler/DispatchCreation/CollapseDimensions.cpp b/compiler/src/iree/compiler/DispatchCreation/CollapseDimensions.cpp
+index 79a8f066ad51..b0d96e0a92db 100644
+--- a/compiler/src/iree/compiler/DispatchCreation/CollapseDimensions.cpp
++++ b/compiler/src/iree/compiler/DispatchCreation/CollapseDimensions.cpp
+@@ -215,6 +215,32 @@ SmallVector<ReassociationIndices> getCollapsibleLoops(Operation *op) {
+   return contiguousLoops;
+ }
+ 
++// Collapsing e.g. 1x256 reconstructs the inner index as (i % 256).
++// The collapsed loop already bounds i to [0, 256). Keep the original index
++// in this case so that codegen sees the same gather addresses after reshaping.
++struct FoldBoundedIndexRemainder : OpRewritePattern<arith::RemSIOp> {
++  using Base::Base;
++
++  LogicalResult matchAndRewrite(arith::RemSIOp rem,
++                                PatternRewriter &rewriter) const override {
++    auto index = rem.getLhs().getDefiningOp<linalg::IndexOp>();
++    auto divisor = getConstantIntValue(rem.getRhs());
++    if (!index || !divisor || *divisor <= 0) {
++      return failure();
++    }
++    auto generic = dyn_cast<linalg::GenericOp>(index->getParentOp());
++    if (!generic || !generic.getShapesToLoopsMap()) {
++      return failure();
++    }
++    int64_t extent = generic.getStaticLoopRanges()[index.getDim()];
++    if (ShapedType::isDynamic(extent) || extent > *divisor) {
++      return failure();
++    }
++    rewriter.replaceOp(rem, index.getResult());
++    return success();
++  }
++};
++
+ /// Collapses the loops of `linalgOp` along `reassociation`. Upstream collapses
+ /// a named op by cloning it with collapsed operands, which is only valid when
+ /// the collapse keeps the op's structure (e.g. linalg.fill). A named
+@@ -1333,6 +1359,7 @@ void CollapseDimensionsPass::runOnOperation() {
+     assert(llvm::hasSingleElement(body) && "expected op with a single body");
+     Block &block = body.front();
+     RewritePatternSet moveReshapeOps(&getContext());
++    moveReshapeOps.add<FoldBoundedIndexRemainder>(context);
+     linalg::FillOp::getCanonicalizationPatterns(moveReshapeOps, context);
+     memref::populateResolveRankedShapedTypeResultDimsPatterns(moveReshapeOps);
+     tensor::populateFoldTensorEmptyPatterns(moveReshapeOps);
+diff --git a/compiler/src/iree/compiler/DispatchCreation/test/BUILD.bazel b/compiler/src/iree/compiler/DispatchCreation/test/BUILD.bazel
+index 6ffc00fe4f84..e24af148297a 100644
+--- a/compiler/src/iree/compiler/DispatchCreation/test/BUILD.bazel
++++ b/compiler/src/iree/compiler/DispatchCreation/test/BUILD.bazel
+@@ -64,6 +64,7 @@ iree_lit_test_suite(
+             "propagate_bitcast.mlir",
+             "propagate_encodings.mlir",
+             "propagate_encodings_through_generic_ops.mlir",
++            "refine_reshapes_for_fusion.mlir",
+             "remove_tensor_barriers.mlir",
+             "set_encoding.mlir",
+             "set_encoding_padding.mlir",
+diff --git a/compiler/src/iree/compiler/DispatchCreation/test/CMakeLists.txt b/compiler/src/iree/compiler/DispatchCreation/test/CMakeLists.txt
+index c40d4812bdc4..3a36cf57dfed 100644
+--- a/compiler/src/iree/compiler/DispatchCreation/test/CMakeLists.txt
++++ b/compiler/src/iree/compiler/DispatchCreation/test/CMakeLists.txt
+@@ -61,6 +61,7 @@ iree_lit_test_suite(
+     "propagate_bitcast.mlir"
+     "propagate_encodings.mlir"
+     "propagate_encodings_through_generic_ops.mlir"
++    "refine_reshapes_for_fusion.mlir"
+     "remove_tensor_barriers.mlir"
+     "set_encoding.mlir"
+     "set_encoding_padding.mlir"
+diff --git a/compiler/src/iree/compiler/DispatchCreation/test/collapse_dimensions.mlir b/compiler/src/iree/compiler/DispatchCreation/test/collapse_dimensions.mlir
+index ee4229ce03c5..32b48d98a66a 100644
+--- a/compiler/src/iree/compiler/DispatchCreation/test/collapse_dimensions.mlir
++++ b/compiler/src/iree/compiler/DispatchCreation/test/collapse_dimensions.mlir
+@@ -1365,3 +1365,30 @@ util.func public @do_not_collapse_unknown_encoding(%arg0: tensor<2x4xi1, #iree_e
+   }
+   util.return %0 : tensor<2x4xi1, #iree_encoding.unknown>
+ }
++
++// -----
++
++// Collapsing the leading unit dimension does not change the column index.
++// A smaller divisor still wraps within that column range.
++// CHECK-LABEL: @collapse_unit_index
++// CHECK:         flow.dispatch.region -> (tensor<256xindex>)
++// CHECK:           %[[COL:.+]] = linalg.index 0
++// CHECK-NEXT:      %[[REM:.+]] = arith.remsi %[[COL]], %c7
++// CHECK-NEXT:      linalg.yield %[[REM]]
++util.func public @collapse_unit_index() -> tensor<1x256xindex> {
++  %c7 = arith.constant 7 : index
++  %result = flow.dispatch.region -> (tensor<1x256xindex>) {
++    %empty = tensor.empty() : tensor<1x256xindex>
++    %values = linalg.generic {
++      indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>],
++      iterator_types = ["parallel", "parallel"]
++    } outs(%empty : tensor<1x256xindex>) {
++    ^bb0(%out: index):
++      %column = linalg.index 1 : index
++      %wrapped = arith.remsi %column, %c7 : index
++      linalg.yield %wrapped : index
++    } -> tensor<1x256xindex>
++    flow.return %values : tensor<1x256xindex>
++  }
++  util.return %result : tensor<1x256xindex>
++}
+diff --git a/compiler/src/iree/compiler/DispatchCreation/test/refine_reshapes_for_fusion.mlir b/compiler/src/iree/compiler/DispatchCreation/test/refine_reshapes_for_fusion.mlir
+new file mode 100644
+index 000000000000..fa216fb04bd1
+--- /dev/null
++++ b/compiler/src/iree/compiler/DispatchCreation/test/refine_reshapes_for_fusion.mlir
+@@ -0,0 +1,250 @@
++// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(iree-dispatch-creation-preprocessing-pipeline,util.func(iree-dispatch-creation-form-dispatch-regions))" %s | FileCheck %s
++// RUN: iree-opt --split-input-file --iree-dispatch-creation-propagate-collapse-across-expands=false --pass-pipeline="builtin.module(iree-dispatch-creation-preprocessing-pipeline,util.func(iree-dispatch-creation-form-dispatch-regions))" %s | FileCheck %s --check-prefix=OFF
++// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(util.func(iree-dispatch-creation-bubble-up-expand-shapes))" %s | FileCheck %s --check-prefix=GROUP
++// RUN: iree-opt --split-input-file --iree-dispatch-creation-propagate-collapse-across-expands=false --pass-pipeline="builtin.module(util.func(iree-dispatch-creation-bubble-up-expand-shapes))" %s | FileCheck %s --check-prefix=GROUP-OFF
++
++// A unit extent and a split of the same collapsed dimension used to strand
++// the truncation in its own dispatch.
++// CHECK-LABEL: util.func public @matmul_unit_epilogue
++// CHECK: flow.dispatch.region -> (tensor<1x1024xf16>)
++// CHECK: linalg.matmul
++// CHECK-NOT: flow.return
++// CHECK: arith.truncf
++// CHECK: arith.addf
++// CHECK: flow.return
++// CHECK-NOT: flow.dispatch.region
++// CHECK: util.return
++util.func public @matmul_unit_epilogue(
++    %lhs: tensor<1x256xf16>, %rhs: tensor<256x1024xf16>,
++    %residual: tensor<1024xf16>) -> tensor<4x256xf16> {
++  %zero = arith.constant 0.0 : f32
++  %empty = tensor.empty() : tensor<1x1024xf32>
++  %fill = linalg.fill ins(%zero : f32) outs(%empty : tensor<1x1024xf32>) -> tensor<1x1024xf32>
++  %matmul = linalg.matmul ins(%lhs, %rhs : tensor<1x256xf16>, tensor<256x1024xf16>)
++      outs(%fill : tensor<1x1024xf32>) -> tensor<1x1024xf32>
++  %collapsed = tensor.collapse_shape %matmul [[0, 1]] : tensor<1x1024xf32> into tensor<1024xf32>
++  %init = tensor.empty() : tensor<1024xf16>
++  %0 = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>], iterator_types = ["parallel"]}
++      ins(%collapsed, %residual : tensor<1024xf32>, tensor<1024xf16>) outs(%init : tensor<1024xf16>) {
++  ^bb0(%in: f32, %in_0: f16, %out: f16):
++    %1 = arith.truncf %in : f32 to f16
++    %2 = arith.addf %1, %in_0 : f16
++    linalg.yield %2 : f16
++  } -> tensor<1024xf16>
++  %expanded = tensor.expand_shape %0 [[0, 1]] output_shape [4, 256] : tensor<1024xf16> into tensor<4x256xf16>
++  util.return %expanded : tensor<4x256xf16>
++}
++
++// -----
++
++// Splitting 2x512 and 4x256 into 2x2x256 exposes the matmul epilogue.
++// CHECK-LABEL: util.func public @matmul_split_epilogue
++// CHECK: flow.dispatch.region -> (tensor<2x512xf16>)
++// CHECK: linalg.matmul
++// CHECK-NOT: flow.return
++// CHECK: arith.truncf
++// CHECK: flow.return
++// CHECK-NOT: flow.dispatch.region
++// CHECK: util.return
++// OFF-LABEL: util.func public @matmul_split_epilogue
++// OFF: flow.dispatch.region -> (tensor<2x512xf32>)
++// OFF: flow.dispatch.region -> (tensor<4x256xf16>)
++util.func public @matmul_split_epilogue(
++    %lhs: tensor<2x256xf16>, %rhs: tensor<256x512xf16>) -> tensor<4x256xf16> {
++  %zero = arith.constant 0.0 : f32
++  %empty = tensor.empty() : tensor<2x512xf32>
++  %fill = linalg.fill ins(%zero : f32) outs(%empty : tensor<2x512xf32>) -> tensor<2x512xf32>
++  %matmul = linalg.matmul ins(%lhs, %rhs : tensor<2x256xf16>, tensor<256x512xf16>)
++      outs(%fill : tensor<2x512xf32>) -> tensor<2x512xf32>
++  %collapsed = tensor.collapse_shape %matmul [[0, 1]] : tensor<2x512xf32> into tensor<1024xf32>
++  %init = tensor.empty() : tensor<1024xf16>
++  %0 = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>], iterator_types = ["parallel"]}
++      ins(%collapsed : tensor<1024xf32>) outs(%init : tensor<1024xf16>) {
++  ^bb0(%in: f32, %out: f16):
++    %1 = arith.truncf %in : f32 to f16
++    linalg.yield %1 : f16
++  } -> tensor<1024xf16>
++  %expanded = tensor.expand_shape %0 [[0, 1]] output_shape [4, 256] : tensor<1024xf16> into tensor<4x256xf16>
++  util.return %expanded : tensor<4x256xf16>
++}
++
++// -----
++
++// The returned matmul has another use. Both adds should share the second
++// dispatch whichever side of the first add the reshape ends up on.
++// CHECK-LABEL: util.func public @multi_use_matmul
++// CHECK: flow.dispatch.region -> (tensor<2x16xf32>)
++// CHECK: linalg.matmul
++// CHECK: flow.return
++// CHECK: flow.dispatch.region
++// CHECK: arith.addf
++// CHECK-NOT: flow.return
++// CHECK: arith.addf
++// CHECK: flow.return
++// CHECK-NOT: flow.dispatch.region
++// CHECK: util.return
++util.func public @multi_use_matmul(%lhs: tensor<2x32xf32>, %rhs: tensor<32x16xf32>, %bias: tensor<32xf32>, %res: tensor<4x8xf32>) -> (tensor<4x8xf32>, tensor<2x16xf32>) {
++  %z = arith.constant 0.0 : f32
++  %empty = tensor.empty() : tensor<2x16xf32>
++  %fill = linalg.fill ins(%z : f32) outs(%empty : tensor<2x16xf32>) -> tensor<2x16xf32>
++  %p = linalg.matmul ins(%lhs, %rhs : tensor<2x32xf32>, tensor<32x16xf32>) outs(%fill : tensor<2x16xf32>) -> tensor<2x16xf32>
++  %flat = tensor.collapse_shape %p [[0, 1]] : tensor<2x16xf32> into tensor<32xf32>
++  %init = tensor.empty() : tensor<32xf32>
++  %biased = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>], iterator_types = ["parallel"]}
++      ins(%flat, %bias : tensor<32xf32>, tensor<32xf32>) outs(%init : tensor<32xf32>) {
++  ^bb0(%x: f32, %y: f32, %o: f32):
++    %sum = arith.addf %x, %y : f32
++    linalg.yield %sum : f32
++  } -> tensor<32xf32>
++  %b = tensor.expand_shape %biased [[0, 1]] output_shape [4, 8] : tensor<32xf32> into tensor<4x8xf32>
++  %result_init = tensor.empty() : tensor<4x8xf32>
++  %result = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
++      ins(%b, %res : tensor<4x8xf32>, tensor<4x8xf32>) outs(%result_init : tensor<4x8xf32>) {
++  ^bb0(%v0: f32, %v1: f32, %v2: f32):
++    %v = arith.addf %v0, %v1 : f32
++    linalg.yield %v : f32
++  } -> tensor<4x8xf32>
++  util.return %result, %p : tensor<4x8xf32>, tensor<2x16xf32>
++}
++
++// -----
++
++// 2x3 and 3x2 have crossing boundaries. Keep the two existing dispatches.
++// CHECK-LABEL: util.func public @crossing
++// CHECK: flow.dispatch.region -> (tensor<2x3xf32>)
++// CHECK: linalg.matmul
++// CHECK: flow.return
++// CHECK: flow.dispatch.region -> (tensor<3x2xf16>)
++// CHECK: arith.truncf
++// CHECK: flow.return
++util.func public @crossing(%lhs: tensor<2x32xf16>, %rhs: tensor<32x3xf16>) -> (tensor<3x2xf16>) {
++  %z = arith.constant 0.0 : f32
++  %empty = tensor.empty() : tensor<2x3xf32>
++  %fill = linalg.fill ins(%z : f32) outs(%empty : tensor<2x3xf32>) -> tensor<2x3xf32>
++  %p = linalg.matmul ins(%lhs, %rhs : tensor<2x32xf16>, tensor<32x3xf16>) outs(%fill : tensor<2x3xf32>) -> tensor<2x3xf32>
++  %a = tensor.collapse_shape %p [[0, 1]] : tensor<2x3xf32> into tensor<6xf32>
++  %b = tensor.expand_shape %a [[0, 1]] output_shape [3, 2] : tensor<6xf32> into tensor<3x2xf32>
++  %result_init = tensor.empty() : tensor<3x2xf16>
++  %result = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
++      ins(%b : tensor<3x2xf32>) outs(%result_init : tensor<3x2xf16>) {
++  ^bb0(%v0: f32, %v1: f16):
++    %v = arith.truncf %v0 : f32 to f16
++    linalg.yield %v : f16
++  } -> tensor<3x2xf16>
++  util.return %result : tensor<3x2xf16>
++}
++
++// -----
++
++// Refine each reassociation group independently. The second group has a
++// leading unit on one side and a trailing unit on the other.
++// GROUP-LABEL: @refine_groups
++// GROUP: %[[EXP:.*]] = tensor.expand_shape {{.*}} {{\[}}[0], [1, 2], [3, 4], [5]] output_shape [2, 2, 3, 1, 5, 1]
++// GROUP: tensor.collapse_shape %[[EXP]] {{\[}}[0, 1], [2], [3], [4, 5]]
++util.func public @refine_groups(%arg0: tensor<2x6x5x1xf32>) -> tensor<4x3x1x5xf32> {
++  %p = linalg.copy ins(%arg0 : tensor<2x6x5x1xf32>) outs(%arg0 : tensor<2x6x5x1xf32>) -> tensor<2x6x5x1xf32>
++  %flat = tensor.collapse_shape %p [[0, 1], [2, 3]] : tensor<2x6x5x1xf32> into tensor<12x5xf32>
++  %e = tensor.expand_shape %flat [[0, 1], [2, 3]] output_shape [4, 3, 1, 5] : tensor<12x5xf32> into tensor<4x3x1x5xf32>
++  %q = linalg.copy ins(%e : tensor<4x3x1x5xf32>) outs(%e : tensor<4x3x1x5xf32>) -> tensor<4x3x1x5xf32>
++  util.return %q : tensor<4x3x1x5xf32>
++}
++
++// -----
++
++// If the reshapes already separate the two adds, recover the same grouping.
++// CHECK-LABEL: @multi_use_matmul_adjacent_reshapes
++// CHECK: flow.dispatch.region
++// CHECK: linalg.matmul
++// CHECK: flow.return
++// CHECK: flow.dispatch.region
++// CHECK: arith.addf
++// CHECK-NOT: flow.return
++// CHECK: arith.addf
++// CHECK: flow.return
++// CHECK-NOT: flow.dispatch.region
++// CHECK: util.return
++// OFF-LABEL: @multi_use_matmul_adjacent_reshapes
++// OFF-COUNT-3: flow.dispatch.region
++// OFF: util.return
++util.func public @multi_use_matmul_adjacent_reshapes(%lhs: tensor<2x32xf32>, %rhs: tensor<32x16xf32>, %bias: tensor<32xf32>, %res: tensor<4x8xf32>) -> (tensor<4x8xf32>, tensor<2x16xf32>) {
++  %z = arith.constant 0.0 : f32
++  %empty = tensor.empty() : tensor<2x16xf32>
++  %fill = linalg.fill ins(%z : f32) outs(%empty : tensor<2x16xf32>) -> tensor<2x16xf32>
++  %p = linalg.matmul ins(%lhs, %rhs : tensor<2x32xf32>, tensor<32x16xf32>) outs(%fill : tensor<2x16xf32>) -> tensor<2x16xf32>
++  %bias2 = tensor.expand_shape %bias [[0, 1]] output_shape [2, 16] : tensor<32xf32> into tensor<2x16xf32>
++  %biased_init = tensor.empty() : tensor<2x16xf32>
++  %biased = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
++      ins(%p, %bias2 : tensor<2x16xf32>, tensor<2x16xf32>) outs(%biased_init : tensor<2x16xf32>) {
++  ^bb0(%v0: f32, %v1: f32, %v2: f32):
++    %v = arith.addf %v0, %v1 : f32
++    linalg.yield %v : f32
++  } -> tensor<2x16xf32>
++  %a = tensor.collapse_shape %biased [[0, 1]] : tensor<2x16xf32> into tensor<32xf32>
++  %b = tensor.expand_shape %a [[0, 1]] output_shape [4, 8] : tensor<32xf32> into tensor<4x8xf32>
++  %result_init = tensor.empty() : tensor<4x8xf32>
++  %result = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
++      ins(%b, %res : tensor<4x8xf32>, tensor<4x8xf32>) outs(%result_init : tensor<4x8xf32>) {
++  ^bb0(%v0: f32, %v1: f32, %v2: f32):
++    %v = arith.addf %v0, %v1 : f32
++    linalg.yield %v : f32
++  } -> tensor<4x8xf32>
++  util.return %result, %p : tensor<4x8xf32>, tensor<2x16xf32>
++}
++
++// -----
++
++// Collapse the first pair and expand the last dimension. The same switch
++// controls the existing disjoint case and the overlapping cases above.
++// GROUP-LABEL: @disjoint_groups
++// GROUP: %[[E:.+]] = tensor.expand_shape %arg0
++// GROUP: tensor.collapse_shape %[[E]]
++// GROUP-OFF-LABEL: @disjoint_groups
++// GROUP-OFF: %[[C:.+]] = tensor.collapse_shape %arg0
++// GROUP-OFF: tensor.expand_shape %[[C]]
++util.func public @disjoint_groups(%arg0: tensor<2x3x12xf32>) -> tensor<6x3x4xf32> {
++  %c = tensor.collapse_shape %arg0 [[0, 1], [2]] : tensor<2x3x12xf32> into tensor<6x12xf32>
++  %e = tensor.expand_shape %c [[0], [1, 2]] output_shape [6, 3, 4] : tensor<6x12xf32> into tensor<6x3x4xf32>
++  util.return %e : tensor<6x3x4xf32>
++}
++
++// -----
++
++// A second use of the collapsed value keeps the overlapping pair in place.
++// GROUP-LABEL: @shared_collapse
++// GROUP: %[[P:.+]] = linalg.copy
++// GROUP: %[[C:.+]] = tensor.collapse_shape %[[P]]
++// GROUP: %[[E:.+]] = tensor.expand_shape %[[C]]
++// GROUP: util.return %[[C]],
++util.func public @shared_collapse(%arg0: tensor<2x6xf32>) -> (tensor<12xf32>, tensor<4x3xf32>) {
++  %p = linalg.copy ins(%arg0 : tensor<2x6xf32>) outs(%arg0 : tensor<2x6xf32>) -> tensor<2x6xf32>
++  %c = tensor.collapse_shape %p [[0, 1]] : tensor<2x6xf32> into tensor<12xf32>
++  %e = tensor.expand_shape %c [[0, 1]] output_shape [4, 3] : tensor<12xf32> into tensor<4x3xf32>
++  %q = linalg.copy ins(%e : tensor<4x3xf32>) outs(%e : tensor<4x3xf32>) -> tensor<4x3xf32>
++  util.return %c, %q : tensor<12xf32>, tensor<4x3xf32>
++}
++
++// -----
++
++// GROUP-LABEL: @zero_extent
++// GROUP: %[[C:.+]] = tensor.collapse_shape
++// GROUP: tensor.expand_shape %[[C]]
++util.func public @zero_extent(%arg0: tensor<2x0xf32>) -> tensor<4x0xf32> {
++  %p = linalg.copy ins(%arg0 : tensor<2x0xf32>) outs(%arg0 : tensor<2x0xf32>) -> tensor<2x0xf32>
++  %c = tensor.collapse_shape %p [[0, 1]] : tensor<2x0xf32> into tensor<0xf32>
++  %e = tensor.expand_shape %c [[0, 1]] output_shape [4, 0] : tensor<0xf32> into tensor<4x0xf32>
++  %q = linalg.copy ins(%e : tensor<4x0xf32>) outs(%e : tensor<4x0xf32>) -> tensor<4x0xf32>
++  util.return %q : tensor<4x0xf32>
++}
++
++// -----
++
++// GROUP-LABEL: @dynamic_extent
++// GROUP: %[[C:.+]] = tensor.collapse_shape
++// GROUP: tensor.expand_shape %[[C]]
++util.func public @dynamic_extent(%arg0: tensor<2x?xf32>, %n: index) -> tensor<?x4xf32> {
++  %p = linalg.copy ins(%arg0 : tensor<2x?xf32>) outs(%arg0 : tensor<2x?xf32>) -> tensor<2x?xf32>
++  %c = tensor.collapse_shape %p [[0, 1]] : tensor<2x?xf32> into tensor<?xf32>
++  %e = tensor.expand_shape %c [[0, 1]] output_shape [%n, 4] : tensor<?xf32> into tensor<?x4xf32>
++  %q = linalg.copy ins(%e : tensor<?x4xf32>) outs(%e : tensor<?x4xf32>) -> tensor<?x4xf32>
++  util.return %q : tensor<?x4xf32>
++}

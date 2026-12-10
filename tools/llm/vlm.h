@@ -50,25 +50,21 @@ iree_status_t iree_llm_vision_create(iree_vm_context_t *context,
 // Frees |vision|. NULL is a no-op.
 void iree_llm_vision_free(iree_llm_vision_t *vision);
 
-// Returns the calling convention of the vision function's arguments (e.g. "r"
-// for one tensor), as iree_tooling_parse_variants takes it. Valid as long as
-// |vision| is.
-iree_status_t iree_llm_vision_arguments_cconv(const iree_llm_vision_t *vision,
-                                              iree_string_view_t *out_cconv);
-
-// Runs the vision function on |inputs| and waits until it is done on the
-// device. |inputs| is not modified; an async function gets its fences on a
-// copy.
+// Uploads the dense row-major host tensor |data| of |shape| and
+// |element_type| to the device and runs the vision function on it, as its
+// only argument, until it is done on the device.
 //
-// |out_results| receives the function's results as it returned them: in
-// device memory, usable as iree_llm_model_prefill's |extra_inputs| (to copy
-// them to the host, use e.g. iree_tooling_transfer_variants). The caller
-// releases them. If |out_duration| is not NULL, it receives the time the
-// function took, from its invocation until the device finished.
-iree_status_t iree_llm_vision_run(iree_llm_vision_t *vision,
-                                  iree_vm_list_t *inputs,
-                                  iree_vm_list_t **out_results,
-                                  iree_duration_t *out_duration);
+// |out_results| receives the function's results in device memory, usable as
+// iree_llm_model_prefill's |extra_inputs|; the caller releases them.
+// |out_token_count| receives the number of embeddings: the elements of the
+// first result over its last dimension (e.g. N of [N, hidden] or
+// [1, N, hidden]). If |out_duration| is not NULL, it receives the time from
+// the invocation until the device finished, without the upload.
+iree_status_t iree_llm_vision_encode(
+    iree_llm_vision_t *vision, iree_hal_element_type_t element_type,
+    iree_host_size_t rank, const iree_hal_dim_t *shape, const void *data,
+    iree_host_size_t byte_length, iree_vm_list_t **out_results,
+    iree_host_size_t *out_token_count, iree_duration_t *out_duration);
 
 #ifdef __cplusplus
 } // extern "C"

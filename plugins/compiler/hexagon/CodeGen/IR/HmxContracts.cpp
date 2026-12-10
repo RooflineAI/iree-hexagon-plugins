@@ -87,6 +87,24 @@ FailureOr<int64_t> getSubViewByteOffsetModulo(memref::SubViewOp subviewOp,
 
 } // namespace
 
+bool isHmxInPlaceGrid(MemRefType type, int64_t rows, int64_t cols) {
+  constexpr int64_t limit = IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES;
+  if (!type.getElementType().isF16() || !hasStaticHmxTileSuffix(type) ||
+      !type.hasStaticShape() || !type.getLayout().isIdentity() || rows <= 0 ||
+      cols <= 0 || rows > limit * kHmxLogicalTileSize ||
+      cols > limit * kHmxLogicalTileSize)
+    return false;
+  int64_t rt = getHmxTileCount(rows), ct = getHmxTileCount(cols);
+  if (rt * ct > limit)
+    return false;
+  ArrayRef<int64_t> shape = type.getShape().drop_back(kHmxTileRank);
+  if (shape.empty())
+    return rt == 1 && ct == 1;
+  if (shape.size() == 3 && shape.front() == 1)
+    shape = shape.drop_front();
+  return shape.size() == 2 && shape[0] == rt && shape[1] == ct;
+}
+
 bool hasStaticHmxTileSuffix(ShapedType type) {
   if (!type || type.getRank() < kHmxTileRank) {
     return false;

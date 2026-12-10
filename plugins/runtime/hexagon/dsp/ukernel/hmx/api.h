@@ -50,6 +50,17 @@ void iree_hexagon_hmx_pack_tile_transposed_in_place_f16(_Float16 *slot,
                                                         uint32_t rows,
                                                         uint32_t cols);
 
+// Destructively transform a compact f16 matrix and its minimal padded tile
+// grid in one 2048-byte aligned VTCM allocation. Rows and cols must both
+// be positive. The grid holds at most
+// IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES tiles. Pack accepts the same orientation
+// flags as disjoint pack. Unpack overwrites the compact row-major prefix;
+// the remaining padding in the owned allocation is unspecified.
+void iree_hexagon_hmx_pack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
+                                             uint32_t cols, uint32_t flags);
+void iree_hexagon_hmx_unpack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
+                                               uint32_t cols);
+
 // Aligned pack loads can fetch 64 extra bytes from the following row.
 // Packs a batch of f16 matrices, zero-filling padding. SOURCE_TRANSPOSED
 // selects a source stored as [cols][rows]. A single transposed tile can

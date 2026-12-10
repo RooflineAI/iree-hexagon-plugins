@@ -410,8 +410,8 @@ func.func @invalid_readout(%grid: tensor<4x2x2x16x32x2xf16>, %dest: tensor<4x64x
 
 // -----
 
-func.func @in_place_requires_one_physical_tile(%grid: memref<2x1x16x32x2xf16, 1>) {
-  // expected-error @+1 {{requires one contiguous f16 HMX tile}}
+func.func @in_place_requires_exact_grid(%grid: memref<2x1x16x32x2xf16, 1>) {
+  // expected-error @+1 {{requires a contiguous f16 HMX grid matching the logical extents within the in-place kernel limit}}
   iree_hexagon.hmx.pack_in_place %grid <cols = 31, rows = 31> : memref<2x1x16x32x2xf16, 1>
   return
 }
@@ -421,5 +421,13 @@ func.func @in_place_requires_one_physical_tile(%grid: memref<2x1x16x32x2xf16, 1>
 func.func @in_place_requires_vtcm(%grid: memref<1x1x16x32x2xf16>) {
   // expected-error @+1 {{tile must be in VTCM}}
   iree_hexagon.hmx.unpack_in_place %grid <cols = 32, rows = 32> : memref<1x1x16x32x2xf16>
+  return
+}
+
+// -----
+
+func.func @in_place_over_kernel_capacity(%grid: memref<5x13x16x32x2xf16, 1>) {
+  // expected-error @+1 {{requires a contiguous f16 HMX grid matching the logical extents within the in-place kernel limit}}
+  iree_hexagon.hmx.unpack_in_place %grid <cols = 416, rows = 160> : memref<5x13x16x32x2xf16, 1>
   return
 }

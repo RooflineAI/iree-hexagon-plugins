@@ -270,22 +270,22 @@ def IREEHexagon_HmxUnpackOp :
   let hasVerifier = 1;
 }
 
-// These buffer-only transforms mutate one complete physical tile. Its logical
-// extents can be smaller than its capacity, so the two sizes are independent.
-class IREEHexagon_HmxInPlaceTileOp<string mnemonic> : IREEHexagon_Op<mnemonic> {
-  let arguments = (ins Arg<AnyMemRef, "aligned tile storage", [MemRead, MemWrite]>:$tile,
-      ConfinedAttr<I64Attr, [IntPositive, IntMaxValue<32>]>:$rows,
-      ConfinedAttr<I64Attr, [IntPositive, IntMaxValue<32>]>:$cols);
+// Destructive buffer-level layouts share one physical tile grid. Logical
+// matrix extents can be smaller than its padded capacity.
+class IREEHexagon_HmxInPlaceTileOp<string mnemonic, dag extra = (ins)> : IREEHexagon_Op<mnemonic> {
+  let arguments = !con((ins Arg<AnyMemRef, "aligned tile storage", [MemRead, MemWrite]>:$tile,
+      ConfinedAttr<I64Attr, [IntPositive]>:$rows,
+      ConfinedAttr<I64Attr, [IntPositive]>:$cols), extra);
   let assemblyFormat = "$tile prop-dict attr-dict `:` type($tile)";
   let hasVerifier = 1;
 }
 
-def IREEHexagon_HmxPackInPlaceOp : IREEHexagon_HmxInPlaceTileOp<"hmx.pack_in_place"> {
-  let summary = "Pack the compact f16 matrix at the start of one tile, padding with zero";
+def IREEHexagon_HmxPackInPlaceOp : IREEHexagon_HmxInPlaceTileOp<"hmx.pack_in_place", (ins UnitAttr:$transposed)> {
+  let summary = "Pack the compact f16 matrix at the start of the tile grid, padding with zero";
 }
 
 def IREEHexagon_HmxUnpackInPlaceOp : IREEHexagon_HmxInPlaceTileOp<"hmx.unpack_in_place"> {
-  let summary = "Unpack one readout tile into its compact row-major f16 prefix";
+  let summary = "Unpack a readout grid into its compact row-major f16 prefix";
 }
 
 def IREEHexagon_TensorHmxMatmulOp :

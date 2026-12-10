@@ -103,22 +103,17 @@ LogicalResult HmxPackOp::verify() {
       &checkHmxPackKernelCall);
 }
 
-static LogicalResult verifyInPlaceTile(Operation *op, Value tile) {
-  auto type = cast<MemRefType>(tile.getType());
-  if (!type.getElementType().isF16() || !hasStaticHmxTileSuffix(type) ||
-      !type.hasStaticShape() || !type.getLayout().isIdentity() ||
-      type.getNumElements() != kHmxLogicalTileSize * kHmxLogicalTileSize)
-    return op->emitOpError("requires one contiguous f16 HMX tile");
-  return verifyHmxBufferInVTCM(op, tile, "tile");
+template <typename InPlaceOp>
+static LogicalResult verifyInPlaceGrid(InPlaceOp op) {
+  auto type = cast<MemRefType>(op.getTile().getType());
+  if (!isHmxInPlaceGrid(type, op.getRows(), op.getCols()))
+    return op.emitOpError("requires a contiguous f16 HMX grid matching the "
+                          "logical extents within the in-place kernel limit");
+  return verifyHmxBufferInVTCM(op.getOperation(), op.getTile(), "tile");
 }
 
-LogicalResult HmxPackInPlaceOp::verify() {
-  return verifyInPlaceTile(getOperation(), getTile());
-}
-
-LogicalResult HmxUnpackInPlaceOp::verify() {
-  return verifyInPlaceTile(getOperation(), getTile());
-}
+LogicalResult HmxPackInPlaceOp::verify() { return verifyInPlaceGrid(*this); }
+LogicalResult HmxUnpackInPlaceOp::verify() { return verifyInPlaceGrid(*this); }
 
 LogicalResult TensorHmxPackOp::verify() {
   return verifyHmxPackContract(getOperation(), getSource().getType(),

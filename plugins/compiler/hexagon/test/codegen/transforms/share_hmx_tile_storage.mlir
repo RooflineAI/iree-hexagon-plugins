@@ -1,4 +1,5 @@
 // RUN: iree-opt --mlir-print-assume-verified --pass-pipeline='builtin.module(func.func(iree-hexagon-share-hmx-tile-storage))' %s | FileCheck %s
+// RUN: iree-opt --mlir-print-assume-verified --pass-pipeline='builtin.module(func.func(iree-hexagon-share-hmx-tile-storage{include-general-grids}))' %s | FileCheck %s --check-prefix=CAPACITY
 
 // Local aliases for ordinary VTCM memrefs: a compact logical matrix and
 // one physical HMX tile (1x1 tile grid, with adjacent rows interleaved).
@@ -49,7 +50,7 @@ func.func @live_source(%src: !rows, %dst: !rows) {
 
 // The RHS transpose uses another shuffle.
 // CHECK-LABEL: func.func @transposed(
-// CHECK-NOT: memref.collapse_shape
+// CHECK: iree_hexagon.hmx.pack_in_place {{.*}}transposed
 // CHECK: return
 func.func @transposed(%src: !rows) {
   %a = memref.alloc() : !rows
@@ -90,7 +91,7 @@ func.func @repeated_pack(%src: !rows, %n: index) {
 
 // More than one column tile introduces cross-tile dependencies.
 // CHECK-LABEL: func.func @two_tiles(
-// CHECK-NOT: memref.collapse_shape
+// CHECK: iree_hexagon.hmx.pack_in_place {{.*}}<rows = 32, cols = 64>
 // CHECK: return
 func.func @two_tiles(%src: memref<32x64xf16, 1>) {
   %a = memref.alloc() : memref<32x64xf16, 1>
@@ -124,5 +125,56 @@ func.func @ragged(%src: memref<31x31xf16, 1>) {
   memref.copy %src, %a : memref<31x31xf16, 1> to memref<31x31xf16, 1>
   %ap = memref.alloc() alignment = 2048 : !grid
   iree_hexagon.hmx.pack ins(%a : memref<31x31xf16, 1>) outs(%ap : !grid) <dim = 0>
+  return
+}
+
+!panel = memref<1x2x16x32x2xf16, 1>
+!panelRows = memref<32x64xf16, 1>
+
+// Two full-width readouts in a sequential loop are followed by one overwrite.
+// CHECK-LABEL: func.func @loop_then_unpack(
+// CHECK: scf.for
+// CHECK: iree_hexagon.hmx.matmul
+// CHECK: iree_hexagon.hmx.unpack_in_place {{.*}} <rows = 32, cols = 64>
+func.func @loop_then_unpack(%src: !grid, %dst: !panelRows) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c = memref.alloc() : !panelRows
+  %cp = memref.alloc() alignment = 2048 : !panel
+  scf.for %i = %c0 to %c2 step %c1 {
+    %tile = memref.subview %cp[0, %i, 0, 0, 0] [1, 1, 16, 32, 2] [1, 1, 1, 1, 1] : !panel to memref<1x1x16x32x2xf16, strided<[2048,1024,64,2,1], offset: ?>, 1>
+    iree_hexagon.hmx.matmul ins(%src, %src : !grid, !grid) outs(%tile : memref<1x1x16x32x2xf16, strided<[2048,1024,64,2,1], offset: ?>, 1>)
+  }
+  iree_hexagon.hmx.unpack ins(%cp : !panel) outs(%c : !panelRows) <mode = overwrite>
+  memref.copy %c, %dst : !panelRows to !panelRows
+  return
+}
+
+// A later reader through a packed subview must still see packed tile order.
+// CHECK-LABEL: func.func @escaping_grid(
+// CHECK-NOT: hmx.unpack_in_place
+// CHECK: return
+func.func @escaping_grid(%src: !panel, %out: !panelRows, %keep: !grid) {
+  %c = memref.alloc() : !panelRows
+  %cp = memref.alloc() alignment = 2048 : !panel
+  %a = memref.alloc() alignment = 2048 : !grid
+  iree_hexagon.hmx.matmul ins(%a, %src : !grid, !panel) outs(%cp : !panel)
+  iree_hexagon.hmx.unpack ins(%cp : !panel) outs(%c : !panelRows) <mode = overwrite>
+  %tile = memref.subview %cp[0, 0, 0, 0, 0] [1, 1, 16, 32, 2] [1, 1, 1, 1, 1] : !panel to memref<1x1x16x32x2xf16, strided<[2048,1024,64,2,1]>, 1>
+  memref.copy %tile, %keep : memref<1x1x16x32x2xf16, strided<[2048,1024,64,2,1]>, 1> to !grid
+  memref.copy %c, %out : !panelRows to !panelRows
+  return
+}
+
+// CHECK-LABEL: func.func @general_grid(
+// CHECK: iree_hexagon.hmx.pack ins
+// CAPACITY-LABEL: func.func @general_grid(
+// CAPACITY: iree_hexagon.hmx.pack_in_place {{.*}} <rows = 65, cols = 97>
+func.func @general_grid(%src: memref<65x97xf16, 1>) {
+  %a = memref.alloc() : memref<65x97xf16, 1>
+  memref.copy %src, %a : memref<65x97xf16, 1> to memref<65x97xf16, 1>
+  %ap = memref.alloc() alignment = 2048 : memref<3x4x16x32x2xf16, 1>
+  iree_hexagon.hmx.pack ins(%a : memref<65x97xf16, 1>) outs(%ap : memref<3x4x16x32x2xf16, 1>) <dim = 0>
   return
 }

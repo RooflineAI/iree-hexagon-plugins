@@ -785,6 +785,183 @@ void iree_hexagon_hmx_unpack_f16_to_f16(
   }
 }
 
+// A fragment is one aligned half of an HVX vector. Rotate its payload into
+// the low lanes on load, then use a masked store to preserve its neighbour.
+static inline HVX_Vector iree_hexagon_hmx_load_fragment(const HVX_Vector *v,
+                                                        uint32_t i) {
+  return Q6_V_vror_VR(v[i / 2], (i & 1u) * 64);
+}
+static inline void iree_hexagon_hmx_store_fragment(HVX_Vector *v, uint32_t i,
+                                                   HVX_Vector data) {
+  HVX_VectorPred low = iree_hexagon_hmx_lanes_below(64);
+  if (i & 1u)
+    Q6_vmem_QnRIV(low, v + i / 2, Q6_V_vror_VR(data, 64));
+  else
+    Q6_vmem_QRIV(low, v + i / 2, data);
+}
+
+_Static_assert(IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES <= 64 &&
+                   IREE_HEXAGON_HMX_TILE == 32,
+               "Recheck the fragment-division precision and visited mask");
+
+// Move 64-byte fragments between padded matrix order and contiguous tiles.
+// For both source orientations, a fragment is a physical row of one tile.
+// Rotate each cycle with one held fragment; the visited bits prevent a cycle
+// from being applied twice. Direction changes the moves, not the index map.
+// Keep the visited bitmap off the stack of the panel fast paths.
+static __attribute__((noinline)) void
+iree_hexagon_hmx_permute_grid(_Float16 *buffer, uint32_t row_tiles,
+                              uint32_t col_tiles, bool transposed,
+                              bool inverse) {
+  uint32_t stride = transposed ? row_tiles : col_tiles;
+  uint32_t visited[IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES] = {0};
+  HVX_Vector *base = (HVX_Vector *)buffer;
+  uint32_t count = row_tiles * col_tiles * HMX_TILE;
+  // floor(i/stride) = (i*ceil(2^18/stride)) >> 18: i < 2048 and
+  // stride <= 64, so the rounding error is strictly smaller than 1/stride.
+  // Compute one reciprocal per layout change instead of dividing per move.
+  uint32_t reciprocal = ((1u << 18) + stride - 1) / stride;
+  for (uint32_t start = 0; start < count; ++start) {
+    if (visited[start / 32] & (1u << (start % 32)))
+      continue;
+    uint32_t i = start;
+    HVX_Vector held = iree_hexagon_hmx_load_fragment(base, i);
+    do {
+      visited[i / 32] |= 1u << (i % 32);
+      uint32_t row = (i * reciprocal) >> 18;
+      uint32_t column = i - row * stride;
+      uint32_t tile = transposed ? column * col_tiles + row / HMX_TILE
+                                 : (row / HMX_TILE) * col_tiles + column;
+      uint32_t next = tile * HMX_TILE + row % HMX_TILE;
+      if (next == start) {
+        iree_hexagon_hmx_store_fragment(base, inverse ? i : next, held);
+        break;
+      }
+      HVX_Vector data = iree_hexagon_hmx_load_fragment(base, next);
+      if (inverse) {
+        iree_hexagon_hmx_store_fragment(base, i, data);
+      } else {
+        iree_hexagon_hmx_store_fragment(base, next, held);
+        held = data;
+      }
+      i = next;
+    } while (true);
+  }
+}
+
+// A complete two-column panel has one vector per row. Shuffle each pair,
+// then rotate alternating left/right vectors into two contiguous tiles.
+// The index map rotates five bits right. Besides the fixed indices 0 and
+// 31, its cycles have length five and the six representatives listed here.
+static inline void iree_hexagon_hmx_permute_two_columns(HVX_Vector *v,
+                                                        bool inverse) {
+  static const uint8_t leaders[] = {1, 3, 5, 7, 11, 15};
+  for (uint32_t n = 0; n < sizeof(leaders); ++n) {
+    uint32_t i = leaders[n];
+    HVX_Vector held = v[i];
+    for (uint32_t step = 0; step < 5; ++step) {
+      uint32_t next =
+          inverse ? ((i << 1) & 31u) | (i >> 4) : (i >> 1) | ((i & 1) << 4);
+      HVX_Vector data = v[next];
+      v[next] = held;
+      held = data;
+      i = next;
+    }
+  }
+}
+
+static void iree_hexagon_hmx_pack_two_columns(HVX_Vector *v) {
+  HVX_VectorPred lo = iree_hexagon_hmx_lanes_below(64);
+  for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p) {
+    HVX_Vector even = v[2 * p], odd = v[2 * p + 1];
+    HVX_Vector left = Q6_V_vmux_QVV(lo, even, Q6_V_vror_VR(odd, 64));
+    HVX_Vector right = Q6_V_vmux_QVV(lo, Q6_V_vror_VR(even, 64), odd);
+    v[2 * p] = Q6_Vh_vshuff_Vh(left);
+    v[2 * p + 1] = Q6_Vh_vshuff_Vh(right);
+  }
+  iree_hexagon_hmx_permute_two_columns(v, false);
+}
+
+static void iree_hexagon_hmx_unpack_two_columns(HVX_Vector *v) {
+  iree_hexagon_hmx_permute_two_columns(v, true);
+  HVX_VectorPred lo = iree_hexagon_hmx_lanes_below(64);
+  for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p) {
+    HVX_Vector left = Q6_Vh_vdeal_Vh(v[2 * p]);
+    HVX_Vector right = Q6_Vh_vdeal_Vh(v[2 * p + 1]);
+    v[2 * p] = Q6_V_vmux_QVV(lo, left, Q6_V_vror_VR(right, 64));
+    v[2 * p + 1] = Q6_V_vmux_QVV(lo, Q6_V_vror_VR(left, 64), right);
+  }
+}
+
+void iree_hexagon_hmx_pack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
+                                             uint32_t cols, uint32_t flags) {
+  assert(rows && cols &&
+         rows <= HMX_TILE * IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES &&
+         cols <= HMX_TILE * IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES);
+  assert(!(flags & ~IREE_HEXAGON_HMX_PACK_VALID_FLAGS));
+  uint32_t row_tiles = (rows + HMX_TILE - 1) / HMX_TILE;
+  uint32_t col_tiles = (cols + HMX_TILE - 1) / HMX_TILE;
+  assert(row_tiles * col_tiles <= IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES);
+  bool transposed = flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED;
+  uint32_t physical_rows = transposed ? cols : rows;
+  uint32_t physical_cols = transposed ? rows : cols;
+  uint32_t stride = (transposed ? row_tiles : col_tiles) * HMX_TILE;
+  uint32_t padded_rows = (transposed ? col_tiles : row_tiles) * HMX_TILE;
+
+  // Expand backwards before applying any permutation. A row is fully read
+  // before its new padding is written, including when its old/new ranges
+  // overlap.
+  if (stride != physical_cols) {
+    for (uint32_t r = physical_rows; r-- > 0;) {
+      _Float16 *dst = buffer + r * stride;
+      memmove(dst, buffer + r * physical_cols, physical_cols * sizeof(*dst));
+      memset(dst + physical_cols, 0, (stride - physical_cols) * sizeof(*dst));
+    }
+  }
+  memset(buffer + physical_rows * stride, 0,
+         (padded_rows - physical_rows) * stride * sizeof(*buffer));
+  if (!transposed && col_tiles == 2) {
+    for (uint32_t r = 0; r < row_tiles; ++r)
+      iree_hexagon_hmx_pack_two_columns((HVX_Vector *)buffer + 32 * r);
+    return;
+  }
+  if ((transposed ? row_tiles : col_tiles) > 1)
+    iree_hexagon_hmx_permute_grid(buffer, row_tiles, col_tiles, transposed,
+                                  false);
+  for (uint32_t i = 0; i < row_tiles * col_tiles; ++i) {
+    _Float16 *tile = buffer + i * IREE_HEXAGON_HMX_TILE_ELEMENTS;
+    if (transposed)
+      iree_hexagon_hmx_pack_tile_transposed_in_place_f16(tile, HMX_TILE,
+                                                         HMX_TILE);
+    else
+      iree_hexagon_hmx_pack_tile_in_place_f16(tile, HMX_TILE, HMX_TILE);
+  }
+}
+
+void iree_hexagon_hmx_unpack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
+                                               uint32_t cols) {
+  assert(rows && cols &&
+         rows <= HMX_TILE * IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES &&
+         cols <= HMX_TILE * IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES);
+  uint32_t row_tiles = (rows + HMX_TILE - 1) / HMX_TILE;
+  uint32_t col_tiles = (cols + HMX_TILE - 1) / HMX_TILE;
+  assert(row_tiles * col_tiles <= IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES);
+  if (col_tiles == 2) {
+    for (uint32_t r = 0; r < row_tiles; ++r)
+      iree_hexagon_hmx_unpack_two_columns((HVX_Vector *)buffer + 32 * r);
+  } else {
+    for (uint32_t i = 0; i < row_tiles * col_tiles; ++i)
+      iree_hexagon_hmx_unpack_tile_in_place_f16(
+          buffer + i * IREE_HEXAGON_HMX_TILE_ELEMENTS, HMX_TILE, HMX_TILE);
+    if (col_tiles > 1)
+      iree_hexagon_hmx_permute_grid(buffer, row_tiles, col_tiles, false, true);
+  }
+  uint32_t stride = col_tiles * HMX_TILE;
+  if (stride != cols)
+    for (uint32_t r = 1; r < rows; ++r)
+      memmove(buffer + r * cols, buffer + r * stride, cols * sizeof(*buffer));
+}
+
 void iree_hexagon_hmx_mma_f16(const _Float16 *activation,
                               const _Float16 *weight) {
   // Unlike the bias and read-out intrinsics, the activation and weight loads

@@ -377,3 +377,18 @@ func.func private @lower_in_place_tile(%storage: memref<1x1x16x32x2xf16, 1>) {
   iree_hexagon.hmx.unpack_in_place %tile <cols = 31, rows = 17> : memref<1x1x16x32x2xf16, 1>
   return
 }
+
+// -----
+
+// CHECK-LABEL: llvm.func internal @lower_in_place_grid(
+// CHECK: llvm.call @iree_hexagon_hmx_pack_grid_in_place_f16
+// CHECK: llvm.call @iree_hexagon_hmx_unpack_grid_in_place_f16
+// CHECK: llvm.call @iree_hexagon_hmx_pack_tile_transposed_in_place_f16
+func.func private @lower_in_place_grid(%arg0: memref<2x3x16x32x2xf16, 1>, %arg1: memref<16x32x2xf16, 1>) {
+  %grid = memref.assume_alignment %arg0, 2048 : memref<2x3x16x32x2xf16, 1>
+  %tile = memref.assume_alignment %arg1, 2048 : memref<16x32x2xf16, 1>
+  iree_hexagon.hmx.pack_in_place %grid <cols = 95, rows = 60, transposed> : memref<2x3x16x32x2xf16, 1>
+  iree_hexagon.hmx.unpack_in_place %grid <cols = 95, rows = 60> : memref<2x3x16x32x2xf16, 1>
+  iree_hexagon.hmx.pack_in_place %tile <cols = 32, rows = 32, transposed> : memref<16x32x2xf16, 1>
+  return
+}

@@ -22,10 +22,21 @@
 namespace mlir::iree_compiler::hexagon::codegen {
 namespace {
 
-static llvm::cl::opt<bool> clShareHmxTileStorage(
-    "iree-hexagon-experimental-share-hmx-tile-storage",
-    llvm::cl::desc("Share storage for supported in-place HMX tile transforms"),
-    llvm::cl::init(false));
+enum class HmxTileStorage { Off, Fast, Capacity };
+
+static llvm::cl::opt<HmxTileStorage> clHmxTileStorage(
+    "iree-hexagon-hmx-tile-storage",
+    llvm::cl::desc(
+        "Select storage sharing for eligible HMX pack and unpack operations"),
+    llvm::cl::values(clEnumValN(HmxTileStorage::Off, "off",
+                                "Retain disjoint staging buffers"),
+                     clEnumValN(HmxTileStorage::Fast, "fast",
+                                "Share storage for single tiles and full "
+                                "panels with specialized kernels"),
+                     clEnumValN(HmxTileStorage::Capacity, "capacity",
+                                "Share every supported grid, including slower "
+                                "layout permutations")),
+    llvm::cl::init(HmxTileStorage::Off));
 
 mlir::LogicalResult memrefCopyFn(mlir::OpBuilder &builder, mlir::Location loc,
                                  mlir::Value from, mlir::Value to) {
@@ -45,8 +56,11 @@ void addHexagonBufferizePasses(mlir::OpPassManager &funcPassManager,
   mlir::iree_compiler::addIREEComprehensiveBufferizePasses(
       funcPassManager, /*allocationFn*/ {}, memrefCopyFn,
       mlir::iree_compiler::LoopAllocationMode::CallerManagesLifetime);
-  if (clShareHmxTileStorage)
-    funcPassManager.addPass(createHexagonShareHmxTileStoragePass());
+  if (clHmxTileStorage != HmxTileStorage::Off) {
+    HexagonShareHmxTileStoragePassOptions options;
+    options.includeGeneralGrids = clHmxTileStorage == HmxTileStorage::Capacity;
+    funcPassManager.addPass(createHexagonShareHmxTileStoragePass(options));
+  }
   // Convert dynamic memref.alloc ops to static ones before
   // ConvertToHexagonmemPass, which only accepts fully static VTCM memrefs.
   // Remainder/partial tiles produce dynamic-sized allocs after bufferization;

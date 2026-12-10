@@ -160,3 +160,19 @@ func.func @reject_unpack_bound_beyond_grid(
       <mode = overwrite>
   return
 }
+
+// -----
+
+// The row extent of a ragged permuted read-out is bounded by the rows of its
+// source view. ASR and vision attention preserve this bound across a transpose.
+func.func @transposed_dynamic_rows(%rows: index) {
+  %grid = memref.alloc() alignment = 2048 : memref<1x1x1x16x32x2xf16, 1>
+  %storage = memref.alloc() alignment = 128 : memref<32x16x32xf16, 1>
+  %tile = memref.subview %storage[0, 0, 0] [%rows, 1, 32] [1, 1, 1]
+      : memref<32x16x32xf16, 1> to memref<?x1x32xf16, strided<[512, 32, 1]>, 1>
+  %dest = memref.transpose %tile (d0, d1, d2) -> (d1, d0, d2)
+      : memref<?x1x32xf16, strided<[512, 32, 1]>, 1> to memref<1x?x32xf16, strided<[32, 512, 1]>, 1>
+  iree_hexagon.hmx.unpack ins(%grid : memref<1x1x1x16x32x2xf16, 1>)
+      outs(%dest : memref<1x?x32xf16, strided<[32, 512, 1]>, 1>) <mode = overwrite>
+  return
+}

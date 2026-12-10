@@ -188,32 +188,6 @@ func.func @reject_undersized_unpack_grid(
 
 // -----
 
-// Overwrite widens the read-out: an f16 destination takes narrow mode.
-func.func @reject_overwrite_f16_destination(
-    %source: tensor<1x1x16x32x2xf16>, %dest: tensor<32x32xf16>) {
-  // expected-error @+1 {{overwrite mode requires an f32 destination; an f16 destination takes narrow mode}}
-  %result = iree_hexagon.hmx.tensor_unpack
-      ins(%source : tensor<1x1x16x32x2xf16>)
-      outs(%dest : tensor<32x32xf16>) <mode = overwrite>
-      -> tensor<32x32xf16>
-  return
-}
-
-// -----
-
-// Narrow stores the f16 read-out as is.
-func.func @reject_narrow_f32_destination(
-    %source: tensor<1x1x16x32x2xf16>, %dest: tensor<32x32xf32>) {
-  // expected-error @+1 {{narrow mode requires an f16 destination}}
-  %result = iree_hexagon.hmx.tensor_unpack
-      ins(%source : tensor<1x1x16x32x2xf16>)
-      outs(%dest : tensor<32x32xf32>) <mode = narrow>
-      -> tensor<32x32xf32>
-  return
-}
-
-// -----
-
 func.func @reject_unpack_destination_type(
     %source: tensor<1x1x16x32x2xf16>, %dest: tensor<32x32xi32>) {
   // expected-error @+1 {{destination must be a rank-2 f16 or f32 value}}
@@ -406,6 +380,30 @@ func.func @reject_unpack_overlapping_rows(
     %dest: memref<32x32xf16, strided<[16, 1]>, 1>) {
   // expected-error @+1 {{violates the HMX kernel contract: destination stride (16) is smaller than the columns (32); destination rows would overlap}}
   iree_hexagon.hmx.unpack ins(%source : memref<1x1x16x32x2xf16, 1>)
-      outs(%dest : memref<32x32xf16, strided<[16, 1]>, 1>) <mode = narrow>
+      outs(%dest : memref<32x32xf16, strided<[16, 1]>, 1>) <mode = overwrite>
+  return
+}
+
+// -----
+
+func.func @invalid_readout(%grid: tensor<4x2x2x16x32x2xf16>, %dest: tensor<4x64x64xf16>) {
+  // expected-error @+1 {{permutation must preserve the innermost dimension}}
+  %r = iree_hexagon.hmx.tensor_unpack ins(%grid : tensor<4x2x2x16x32x2xf16>) outs(%dest : tensor<4x64x64xf16>) <mode = overwrite, permutation = [0, 2, 1]> -> tensor<4x64x64xf16>
+  return
+}
+
+// -----
+
+func.func @invalid_readout(%grid: tensor<4x2x2x16x32x2xf16>, %dest: tensor<4x64x64xf16>) {
+  // expected-error @+1 {{permutation must contain every destination axis once}}
+  %r = iree_hexagon.hmx.tensor_unpack ins(%grid : tensor<4x2x2x16x32x2xf16>) outs(%dest : tensor<4x64x64xf16>) <mode = overwrite, permutation = [1, 1, 2]> -> tensor<4x64x64xf16>
+  return
+}
+
+// -----
+
+func.func @invalid_readout(%grid: tensor<4x2x2x16x32x2xf16>, %dest: tensor<4x64x64xf16>) {
+  // expected-error @+1 {{permutation must match the destination rank}}
+  %r = iree_hexagon.hmx.tensor_unpack ins(%grid : tensor<4x2x2x16x32x2xf16>) outs(%dest : tensor<4x64x64xf16>) <mode = overwrite, permutation = [1, 0]> -> tensor<4x64x64xf16>
   return
 }

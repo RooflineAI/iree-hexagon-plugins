@@ -34,7 +34,9 @@
 #include "mlir/Dialect/Linalg/IR/LinalgInterfaces.h"
 #include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/AffineMap.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
@@ -83,7 +85,134 @@ struct HmxMatmulInfo {
   int64_t mUpperBound;
   int64_t nUpperBound;
   int64_t kUpperBound;
+  // A +0.0 fill permits overwrite. Record it for removal after conversion.
+  linalg::FillOp zeroFill;
+  // The uses of the f32 result whose payload only rounds it to f16.
+  SmallVector<OpOperand *> truncfUses;
+  // A consumer that only rounds the result, elementwise, into a VTCM
+  // destination. The read-out then writes that destination directly.
+  linalg::GenericOp truncfCopy;
 };
+
+//===----------------------------------------------------------------------===//
+// Read-out mode selection.
+//
+// An HMX matmul accumulates its whole K in the HMX accumulator and reads it
+// out once, as f16 (TensorHmxMatmulOp). The unpack then either adds that
+// read-out into the matmul's init (accumulate), or stores it in the
+// destination element type, leaving the init unread. Storing is exact only when
+// the init is +0.0: x + 0.0 == x except that -0.0 + 0.0 is +0.0, a zero-sign
+// difference we accept. Rounding the widened read-out back to f16 returns the
+// original value under default (to-nearest-even) rounding.
+//
+// The conditions are local to this matmul, so they hold whatever K this op
+// covers, including one chunk of a split K:
+// - overwrite needs a +0.0 fill init used only by this matmul. Overwriting
+//   that init equals accumulating into it, for any K.
+// - truncation folding requires every use to round the result to f16. A K
+//   chunk consumed by another chunk or a combining add cannot qualify.
+//===----------------------------------------------------------------------===//
+
+// The init when it is a `linalg.fill` of +0.0 whose only use is the matmul.
+static linalg::FillOp getPositiveZeroFill(Value init) {
+  auto fill = init.getDefiningOp<linalg::FillOp>();
+  if (!fill || !fill->hasOneUse()) {
+    return {};
+  }
+  FloatAttr value;
+  if (!matchPattern(fill.getInputs().front(), m_Constant(&value)) ||
+      !value.getValue().isPosZero()) {
+    return {};
+  }
+  return fill;
+}
+
+// The uses of `result` if every one is an input of a linalg.generic whose
+// payload only rounds it to f16 with default rounding; empty otherwise.
+static SmallVector<OpOperand *> getTruncfOnlyUses(Value result) {
+  SmallVector<OpOperand *> uses;
+  for (OpOperand &use : result.getUses()) {
+    auto generic = dyn_cast<linalg::GenericOp>(use.getOwner());
+    if (!generic || !generic.isDpsInput(&use)) {
+      return {};
+    }
+    for (Operation *user : generic.getMatchingBlockArgument(&use).getUsers()) {
+      auto truncf = dyn_cast<arith::TruncFOp>(user);
+      if (!truncf || !truncf.getType().isF16() ||
+          truncf.getRoundingmodeAttr()) {
+        return {};
+      }
+    }
+    uses.push_back(&use);
+  }
+  return uses;
+}
+
+// `generic` when it is nothing but an elementwise truncf of its one input into
+// a VTCM destination of the same shape whose rows are contiguous (unit inner
+// stride, as the unpack kernel writes them), so that the read-out can write
+// that destination itself. Otherwise the f16 read-out goes to contiguous
+// storage and the consumer stays, as a copy.
+static AffineMap getReadoutPermutation(linalg::GenericOp generic) {
+  auto maps = generic.getIndexingMapsArray();
+  if (!maps.front().isPermutation() || !maps.back().isPermutation())
+    return {};
+  return maps.back().compose(inversePermutation(maps.front()));
+}
+
+static linalg::GenericOp getTruncfCopy(linalg::GenericOp generic) {
+  if (generic.getNumDpsInputs() != 1 || generic.getNumDpsInits() != 1 ||
+      generic.getNumReductionLoops() != 0) {
+    return {};
+  }
+  Value input = generic.getDpsInputOperand(0)->get();
+  Value init = generic.getDpsInitOperand(0)->get();
+  auto initType = cast<ShapedType>(init.getType());
+  AffineMap perm = getReadoutPermutation(generic);
+  auto inputType = cast<ShapedType>(input.getType());
+  if (!perm || perm.getNumResults() != initType.getRank() ||
+      perm.getDimPosition(initType.getRank() - 1) != initType.getRank() - 1 ||
+      !llvm::all_of(llvm::seq<unsigned>(0, perm.getNumResults()),
+                    [&](unsigned axis) {
+                      return initType.getDimSize(axis) ==
+                             inputType.getDimSize(perm.getDimPosition(axis));
+                    }) ||
+      !IREE::Hexagon::isVTCMTensor(init) ||
+      !IREE::Hexagon::hasUnitElementStride(init, initType.getRank() - 1)) {
+    return {};
+  }
+  Block *body = generic.getBody();
+  if (body->getOperations().size() != 2) {
+    return {};
+  }
+  auto truncf = dyn_cast<arith::TruncFOp>(body->front());
+  auto yield = cast<linalg::YieldOp>(body->getTerminator());
+  if (!truncf || truncf.getIn() != body->getArgument(0) ||
+      yield.getValues().front() != truncf.getResult()) {
+    return {};
+  }
+  return generic;
+}
+
+// Identify a removable fill and any consumers that can use the f16 read-out.
+static void selectReadout(HmxMatmulInfo &info) {
+  linalg::LinalgOp op = info.op;
+  linalg::FillOp zeroFill = getPositiveZeroFill(op.getDpsInitOperand(0)->get());
+  if (!zeroFill) {
+    return;
+  }
+  info.zeroFill = zeroFill;
+  Value result = op->getResult(0);
+  // An f16 result is the f16 read-out itself.
+  if (cast<ShapedType>(result.getType()).getElementType().isF16()) {
+    return;
+  }
+  info.truncfUses = getTruncfOnlyUses(result);
+  if (info.truncfUses.size() == 1) {
+    info.truncfCopy = getTruncfCopy(
+        cast<linalg::GenericOp>(info.truncfUses.front()->getOwner()));
+  }
+}
 
 // Analyzes a named (batch) matmul. An empty optional means that the operation
 // is not an HMX candidate. A failure means that an HMX candidate violates a
@@ -106,6 +235,7 @@ analyzeHmxMatmul(linalg::LinalgOp linalgOp) {
                      tile->mUpperBound,
                      tile->nUpperBound,
                      tile->kUpperBound};
+  selectReadout(info);
   return std::optional<HmxMatmulInfo>{info};
 }
 
@@ -191,16 +321,94 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
       rewriter, loc, accumulatorRead.getType(), packedLhs, packedRhs,
       accumulatorRead);
 
+  // The destination of the read-out. Accumulate adds into the init. Overwrite
+  // writes where the init's
+  // +0.0 fill wrote, or, for a narrowed f32 result, where the consumer that
+  // only rounds it writes; otherwise into a new (unfilled) f16 VTCM value of
+  // the init's shape. The consumer's permutation is carried by the unpack.
+  linalg::FillOp zeroFill = info.zeroFill;
+  linalg::GenericOp truncfCopy = info.truncfCopy;
+  Value destination = output;
+  if (zeroFill) {
+    destination = zeroFill.getDpsInitOperand(0)->get();
+  }
+  if (truncfCopy) {
+    destination = truncfCopy.getDpsInitOperand(0)->get();
+  } else if (!info.truncfUses.empty()) {
+    SmallVector<Value> dynamicSizes;
+    if (auto empty = destination.getDefiningOp<IREE::Hexagon::VTCMEmptyOp>()) {
+      dynamicSizes = llvm::to_vector(empty.getDynamicSizes());
+    } else {
+      for (OpFoldResult size :
+           tensor::getMixedSizes(rewriter, loc, destination)) {
+        if (auto value = dyn_cast<Value>(size)) {
+          dynamicSizes.push_back(value);
+        }
+      }
+    }
+    auto type = cast<RankedTensorType>(destination.getType())
+                    .clone(rewriter.getF16Type());
+    destination =
+        IREE::Hexagon::VTCMEmptyOp::create(rewriter, loc, type, dynamicSizes);
+  }
+
   // Preserve the logical output extent while the physical HMX grid remains
   // padded. TensorHmxUnpackOp clips boundary destination slices, and runtime
   // lowering passes those logical row and column counts to the unpack kernel.
+  // A read-out into the consumer's destination replaces the consumer, where
+  // that destination is defined.
+  if (truncfCopy) {
+    rewriter.setInsertionPoint(truncfCopy);
+  }
+  DenseI64ArrayAttr permutation;
+  if (truncfCopy) {
+    auto map = getReadoutPermutation(truncfCopy);
+    if (!map.isIdentity()) {
+      SmallVector<int64_t> dims;
+      for (unsigned i = 0; i < map.getNumResults(); ++i)
+        dims.push_back(map.getDimPosition(i));
+      permutation = rewriter.getDenseI64ArrayAttr(dims);
+    }
+  }
+  auto mode = zeroFill ? IREE::Hexagon::HmxReadoutMode::Overwrite
+                       : IREE::Hexagon::HmxReadoutMode::Accumulate;
   auto unpack = IREE::Hexagon::TensorHmxUnpackOp::create(
-      rewriter, loc, TypeRange{output.getType()}, hmxMatmul.getResult(), output,
-      IREE::Hexagon::HmxReadoutMode::Accumulate);
+      rewriter, loc, TypeRange{destination.getType()}, hmxMatmul.getResult(),
+      destination, mode, permutation);
   setLoweringConfig(unpack,
                     getHmxUnpackLoweringConfig(matmulOp, info.batchRank));
 
-  rewriter.replaceOp(matmulOp, unpack.getResult());
+  if (truncfCopy) {
+    // The consumer's result is the read-out.
+    rewriter.replaceOp(truncfCopy, unpack.getResult());
+    rewriter.eraseOp(matmulOp);
+  } else if (!info.truncfUses.empty()) {
+    // Each consumer takes the f16 read-out, and its truncf goes away.
+    Value readout = unpack.getResult();
+    for (OpOperand *use : info.truncfUses) {
+      auto generic = cast<linalg::GenericOp>(use->getOwner());
+      BlockArgument argument = generic.getMatchingBlockArgument(use);
+      rewriter.modifyOpInPlace(generic, [&] {
+        use->set(readout);
+        argument.setType(rewriter.getF16Type());
+      });
+      for (Operation *user : llvm::make_early_inc_range(argument.getUsers())) {
+        rewriter.replaceOp(user, argument);
+      }
+    }
+    rewriter.eraseOp(matmulOp);
+  } else {
+    rewriter.replaceOp(matmulOp, unpack.getResult());
+  }
+  if (zeroFill) {
+    // Its destination goes too when only the fill wrote it.
+    Value filled = zeroFill.getDpsInitOperand(0)->get();
+    rewriter.eraseOp(zeroFill);
+    if (auto empty = filled.getDefiningOp<IREE::Hexagon::VTCMEmptyOp>();
+        empty && empty->use_empty()) {
+      rewriter.eraseOp(empty);
+    }
+  }
 }
 
 struct HexagonConvertMatmulToHmxPass final

@@ -591,35 +591,46 @@ bool isSingleUnbatchedTile(int64_t batchRank, ArrayRef<OpFoldResult> sizes) {
 /// The destination range for the iteration tile `offsets` / `sizes` of an
 /// unpack: the batch tile, and the logical rows and columns of the output
 /// tiles, clipped to the destination.
-void getUnpackDestRange(OpBuilder &builder, Location loc, Value dest,
+void getUnpackDestRange(OpBuilder &builder, Location loc, TensorHmxUnpackOp op,
                         int64_t batchRank, int64_t mTiles, int64_t nTiles,
                         ArrayRef<OpFoldResult> offsets,
                         ArrayRef<OpFoldResult> sizes,
                         SmallVector<OpFoldResult> &destOffsets,
                         SmallVector<OpFoldResult> &destSizes) {
+  Value dest = op.getDest();
   destOffsets.assign(offsets.begin(), offsets.begin() + batchRank);
   destSizes.assign(sizes.begin(), sizes.begin() + batchRank);
   // A grid may have more tiles than a dynamic destination needs (it is sized
   // by an upper bound), so tiles past the destination's end take an empty,
   // in-bounds slice.
-  auto rows = getClippedLogicalRange(builder, loc, dest, batchRank, mTiles,
-                                     offsets[batchRank], sizes[batchRank]);
+  auto rows =
+      getClippedLogicalRange(builder, loc, dest, op.getDestDim(batchRank),
+                             mTiles, offsets[batchRank], sizes[batchRank]);
   auto cols =
       getClippedLogicalRange(builder, loc, dest, batchRank + 1, nTiles,
                              offsets[batchRank + 1], sizes[batchRank + 1]);
   destOffsets.append({rows.first, cols.first});
   destSizes.append({rows.second, cols.second});
+  if (auto perm = op.getPermutation()) {
+    SmallVector<OpFoldResult> logicalOffsets = destOffsets,
+                              logicalSizes = destSizes;
+    for (auto [axis, logical] : llvm::enumerate(*perm)) {
+      destOffsets[axis] = logicalOffsets[logical];
+      destSizes[axis] = logicalSizes[logical];
+    }
+  }
 }
 
-Value extractUnpackDestSlice(OpBuilder &builder, Location loc, Value dest,
-                             int64_t batchRank, int64_t mTiles, int64_t nTiles,
+Value extractUnpackDestSlice(OpBuilder &builder, Location loc,
+                             TensorHmxUnpackOp op, int64_t batchRank,
+                             int64_t mTiles, int64_t nTiles,
                              ArrayRef<OpFoldResult> offsets,
                              ArrayRef<OpFoldResult> sizes) {
   SmallVector<OpFoldResult> destOffsets, destSizes;
-  getUnpackDestRange(builder, loc, dest, batchRank, mTiles, nTiles, offsets,
+  getUnpackDestRange(builder, loc, op, batchRank, mTiles, nTiles, offsets,
                      sizes, destOffsets, destSizes);
   return tensor::ExtractSliceOp::create(
-             builder, loc, dest, destOffsets, destSizes,
+             builder, loc, op.getDest(), destOffsets, destSizes,
              SmallVector<OpFoldResult>(batchRank + 2, builder.getIndexAttr(1)))
       .getResult();
 }
@@ -645,7 +656,7 @@ bool TensorHmxUnpackOp::isOpFusableWithProducerSlices(
     return false;
   }
   int64_t batchRank = getGridBatchRank(getSource());
-  auto destType = cast<RankedTensorType>(getDest().getType());
+  auto destType = getLogicalDestType();
   if (!hasTileAlignedLogicalDest(destType, batchRank)) {
     return false;
   }
@@ -686,10 +697,11 @@ TensorHmxUnpackOp::getTiledImplementation(OpBuilder &builder,
     sourceSlice = extractGridSlice(builder, loc, getSource(), offsets, sizes);
   }
   Value destSlice = extractUnpackDestSlice(
-      builder, loc, getDest(), batchRank, sourceType.getDimSize(batchRank),
+      builder, loc, *this, batchRank, sourceType.getDimSize(batchRank),
       sourceType.getDimSize(batchRank + 1), offsets, sizes);
-  auto tiledOp = TensorHmxUnpackOp::create(builder, loc, destSlice.getType(),
-                                           sourceSlice, destSlice, getMode());
+  auto tiledOp =
+      TensorHmxUnpackOp::create(builder, loc, destSlice.getType(), sourceSlice,
+                                destSlice, getMode(), getPermutationAttr());
   return TilingResult{
       {tiledOp},
       SmallVector<Value>(tiledOp->getResults()),
@@ -712,14 +724,14 @@ TensorHmxUnpackOp::getTiledImplementationFromOperandTiles(
   auto sourceType = cast<RankedTensorType>(getSource().getType());
   int64_t batchRank = getGridBatchRank(getSource());
   Value destSlice = extractUnpackDestSlice(
-      builder, getLoc(), getDest(), batchRank, sourceType.getDimSize(batchRank),
+      builder, getLoc(), *this, batchRank, sourceType.getDimSize(batchRank),
       sourceType.getDimSize(batchRank + 1), iterOffsets, iterSizes);
   // Keep the original source operand here. The SCF consumer-fusion utility
   // replaces this operand with the already-computed producer tile after this
   // hook returns.
-  auto tiledOp =
-      TensorHmxUnpackOp::create(builder, getLoc(), destSlice.getType(),
-                                getSource(), destSlice, getMode());
+  auto tiledOp = TensorHmxUnpackOp::create(
+      builder, getLoc(), destSlice.getType(), getSource(), destSlice, getMode(),
+      getPermutationAttr());
   return TilingResult{
       {tiledOp},
       SmallVector<Value>(tiledOp->getResults()),
@@ -759,7 +771,7 @@ LogicalResult TensorHmxUnpackOp::getResultTilePosition(
   }
   // The verifier ties the result to the destination, so the extents are read
   // from the `dest` operand rather than from this op's own result.
-  getUnpackDestRange(builder, getLoc(), getDest(), batchRank,
+  getUnpackDestRange(builder, getLoc(), *this, batchRank,
                      sourceType.getDimSize(batchRank),
                      sourceType.getDimSize(batchRank + 1), offsets, sizes,
                      resultOffsets, resultSizes);
@@ -776,10 +788,18 @@ FailureOr<TilingResult> TensorHmxUnpackOp::generateResultTileValue(
     return failure();
   }
   int64_t batchRank = getGridBatchRank(getSource());
-  auto resultType = cast<RankedTensorType>(getResult().getType());
+  auto resultType = getLogicalDestType();
+  SmallVector<OpFoldResult> logicalOffsets, logicalSizes;
   if (offsets.size() != static_cast<size_t>(batchRank + 2) ||
-      sizes.size() != offsets.size() ||
-      !isSingleLogicalHmxResultTile(resultType, batchRank,
+      offsets.size() != sizes.size())
+    return failure();
+  for (int64_t dim = 0; dim < batchRank + 2; ++dim) {
+    logicalOffsets.push_back(offsets[getDestDim(dim)]);
+    logicalSizes.push_back(sizes[getDestDim(dim)]);
+  }
+  offsets = logicalOffsets;
+  sizes = logicalSizes;
+  if (!isSingleLogicalHmxResultTile(resultType, batchRank,
                                     offsets.drop_front(batchRank),
                                     sizes.drop_front(batchRank))) {
     return failure();

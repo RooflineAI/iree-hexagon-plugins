@@ -9,6 +9,7 @@
 #include "hexagon/CodeGen/IR/HexagonDialect.h"
 #include "hexagon/CodeGen/IR/HmxContracts.h"
 
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -132,8 +133,7 @@ LogicalResult TensorHmxMatmulOp::verify() {
 LogicalResult HmxUnpackOp::verify() {
   auto sourceType = cast<MemRefType>(getSource().getType());
   auto destType = cast<MemRefType>(getDest().getType());
-  if (failed(verifyHmxUnpackContract(getOperation(), sourceType, destType,
-                                     getMode())) ||
+  if (failed(verifyHmxUnpackContract(getOperation(), sourceType, destType)) ||
       failed(verifyHmxBufferInVTCM(getOperation(), getSource(), "source")) ||
       failed(verifyHmxBufferInVTCM(getOperation(), getDest(), "destination"))) {
     return failure();
@@ -143,9 +143,38 @@ LogicalResult HmxUnpackOp::verify() {
       &checkHmxUnpackKernelCall);
 }
 
+unsigned TensorHmxUnpackOp::getDestDim(unsigned logicalDim) {
+  auto permutation = getPermutation();
+  if (!permutation)
+    return logicalDim;
+  return llvm::find(*permutation, logicalDim) - permutation->begin();
+}
+
+RankedTensorType TensorHmxUnpackOp::getLogicalDestType() {
+  auto dest = getDest().getType();
+  SmallVector<int64_t> shape;
+  for (int64_t dim = 0; dim < dest.getRank(); ++dim)
+    shape.push_back(dest.getDimSize(getDestDim(dim)));
+  return dest.clone(shape);
+}
+
 LogicalResult TensorHmxUnpackOp::verify() {
+  if (auto perm = getPermutation()) {
+    int64_t rank = getDest().getType().getRank();
+    llvm::SmallBitVector seen(rank);
+    if (rank == 0 || static_cast<int64_t>(perm->size()) != rank)
+      return emitOpError("permutation must match the destination rank");
+    for (int64_t dim : *perm) {
+      if (dim < 0 || dim >= rank || seen.test(dim))
+        return emitOpError(
+            "permutation must contain every destination axis once");
+      seen.set(dim);
+    }
+    if (perm->back() != rank - 1)
+      return emitOpError("permutation must preserve the innermost dimension");
+  }
   return verifyHmxUnpackContract(getOperation(), getSource().getType(),
-                                 getDest().getType(), getMode());
+                                 getLogicalDestType());
 }
 
 LogicalResult HmxAccSetupReadOp::verify() {
@@ -265,6 +294,66 @@ struct EmptyInitFromSliceOfVTCMEmpty final : OpRewritePattern<OpTy> {
 };
 
 } // namespace
+
+bool isVTCMTensor(Value value) {
+  while (true) {
+    if (auto slice = value.getDefiningOp<tensor::ExtractSliceOp>()) {
+      value = slice.getSource();
+      continue;
+    }
+    if (auto argument = dyn_cast<BlockArgument>(value)) {
+      auto loop =
+          dyn_cast<LoopLikeOpInterface>(argument.getOwner()->getParentOp());
+      OpOperand *init = loop ? loop.getTiedLoopInit(argument) : nullptr;
+      if (!init) {
+        return false;
+      }
+      value = init->get();
+      continue;
+    }
+    return value.getDefiningOp<VTCMEmptyOp>() ||
+           value.getDefiningOp<StageToVTCMOp>();
+  }
+}
+
+bool hasUnitElementStride(Value value, int64_t dim) {
+  while (true) {
+    if (auto slice = value.getDefiningOp<tensor::ExtractSliceOp>()) {
+      // The source dimension that `dim` of the slice takes.
+      llvm::SmallBitVector dropped = slice.getDroppedDims();
+      int64_t sourceDim = -1;
+      for (int64_t resultDim = -1; resultDim < dim;) {
+        if (!dropped.test(++sourceDim)) {
+          ++resultDim;
+        }
+      }
+      if (!isOneInteger(slice.getMixedStrides()[sourceDim])) {
+        return false;
+      }
+      value = slice.getSource();
+      dim = sourceDim;
+      continue;
+    }
+    if (auto argument = dyn_cast<BlockArgument>(value)) {
+      auto loop =
+          dyn_cast<LoopLikeOpInterface>(argument.getOwner()->getParentOp());
+      OpOperand *init = loop ? loop.getTiedLoopInit(argument) : nullptr;
+      if (!init) {
+        return false;
+      }
+      value = init->get();
+      continue;
+    }
+    if (!value.getDefiningOp<VTCMEmptyOp>() &&
+        !value.getDefiningOp<StageToVTCMOp>()) {
+      return false;
+    }
+    ArrayRef<int64_t> shape =
+        cast<RankedTensorType>(value.getType()).getShape();
+    return llvm::all_of(shape.drop_front(dim + 1),
+                        [](int64_t size) { return size == 1; });
+  }
+}
 
 void TensorHmxPackOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                                   MLIRContext *context) {

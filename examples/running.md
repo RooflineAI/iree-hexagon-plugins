@@ -187,53 +187,36 @@ printf ' The capital of Germany is\n' | adb shell "... $REMOTE_DIR/bin/iree-run-
 
 ### Image + text (VLM)
 
-A VLM's language model takes image features in `prefill`, after the prompt
-(`Qwen3VLKvCacheLM` in
-[integration_tests/models/qwen3_vl.py](../integration_tests/models/qwen3_vl.py)).
-With image features, `iree-run-llm` takes one prompt only, for now, and no
-`--interactive`.
-The prompt must already hold the image's tokens: for Qwen3-VL, the chat
-template with its one `<|image_pad|>` repeated once per image embedding (64
-for a 256x256 image). The features come either from files, in
-`iree-run-module`'s `--input` syntax, in prefill's argument order:
+`iree-run-vlm` runs a VLM (e.g. `Qwen3VLKvCacheLM` in
+[integration_tests/models/qwen3_vl.py](../integration_tests/models/qwen3_vl.py)),
+whose module exports a vision function next to `prefill` and `decode`. It is
+`iree-run-llm` plus images: `--image` attaches an image file (PNG, JPEG or
+BMP) to the next prompt. `iree-run-vlm` preprocesses the image on the host,
+runs the vision function on it on the device, and passes its results to the
+image prefill function, with the prompt in the chat template and the image's
+token repeated once per image embedding. The stats also give the
+preprocessing's and the encoder's times (`preprocess:`, `vision:`).
+
+The preprocessing, the image token and the stop tokens can come from the
+model's HuggingFace files (`--hf_dir`), with `--image_*` flags overriding
+them, e.g. for an export that takes one fixed image size. A model entry
+instead commits them as flags, with the chat template
+(`integration_tests/models/Qwen/Qwen3-VL-2B-Instruct-kv-cache/`, written by
+`dev_tools/vlm_config.py`), so only the tokenizer comes from HF:
 
 ```sh
-  $REMOTE_DIR/bin/iree-run-llm --module=$REMOTE_DIR/model.vmfb ... \
-    --prefill_input=@image_embeds.npy --prefill_input=@deepstack0.npy \
-    --prefill_input=@deepstack1.npy --prefill_input=@deepstack2.npy \
-    --prefill_input=2xi64=8,8
+ENTRY=integration_tests/models/Qwen/Qwen3-VL-2B-Instruct-kv-cache
+TOKENIZER=$(.venv/bin/python -c "from huggingface_hub import hf_hub_download; \
+  print(hf_hub_download('Qwen/Qwen3-VL-2B-Instruct', 'tokenizer.json', \
+  revision='89644892e4d85e24eaac8bacfd4f463576704203'))")
+adb push $TOKENIZER $ENTRY/chat_template.txt $ENTRY/vlm.flags photo.png $REMOTE_DIR/
+adb shell "cd $REMOTE_DIR && DSP_LIBRARY_PATH=$REMOTE_DIR/lib/hexagon \
+  ./bin/iree-run-vlm --device=hexagon --module=model.vmfb --flagfile=vlm.flags \
+  --tokenizer=tokenizer.json --image=photo.png \
+  --prompt='Describe this image in one short sentence.'"
 ```
 
-or from the vision encoder, run on the device first. It is a function of the
-model's module, exported as `vision` next to `prefill` and `decode`. Its
-results stay on the device and go to `prefill` as they are:
-
-```sh
-  $REMOTE_DIR/bin/iree-run-llm --module=$REMOTE_DIR/model.vmfb ... \
-    --vision_function=vision --vision_input=@image.npy
-```
-
-`image.npy` is the image as the encoder takes it: for Qwen3-VL `[1, 3, 256,
-256]` f16, RGB in 0..1. The stats then also give the encoder's time
-(`vision:`). `--vision_output=@vision_output0.npy`, once per result, also
-writes the encoder's results to files, e.g. to compare them with the
-reference.
-
-`iree-run-llm` knows nothing about the model, so `image.npy` and the prompt
-are prepared on the host, by the model entry's processor
-([integration_tests/models/vlm_preprocessor.py](../integration_tests/models/vlm_preprocessor.py)),
-the same one the integration tests use. It fits the image to the encoder's
-size (`--fit=pad` keeps the aspect ratio, `--fit=stretch` distorts it)
-and puts the prompt into the chat template with the image's tokens
-expanded:
-
-```sh
-.venv/bin/python -m integration_tests.tools.preprocess_vlm \
-  --model=Qwen/Qwen3-VL-2B-Instruct-kv-cache --image=photo.jpg \
-  --prompt="Describe this image in one short sentence." -o out/
-adb push out/image.npy out/prompt.txt $REMOTE_DIR/
-# then iree-run-llm ... --vision_input=@image.npy --prompt_file=prompt.txt
-```
+See [tools/README.md](../tools/README.md) for all flags.
 
 ## DSP-side debug logging
 

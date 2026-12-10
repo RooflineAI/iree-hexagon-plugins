@@ -7,7 +7,7 @@
 """Qwen3-VL as a `KvCacheVLM` (see vlm.py): vision, prefill and decode.
 
 * `vision_encoder`: the vision tower on one image size, `pixel_values` in
-  (Qwen2VLImageProcessor's, prepared on the host by vlm_preprocessor.py),
+  (Qwen2VLImageProcessor's, prepared by iree-run-vlm's preprocessing),
   the four tensors the language model consumes out, plus the merged image
   grid.
 * `Qwen3VLKvCacheLM`: the language model, whose `prefill` takes the

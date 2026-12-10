@@ -11,8 +11,8 @@ derives its shapes from the image through Python code), so the vision encoder
 and the language model are separate functions of one module, a `KvCacheVLM`:
 
   * `vision(pixel_values) -> image_features`: the encoder on one image, as
-    the model's image processor prepares it on the host (see
-    vlm_preprocessor.py). Its outputs are what `prefill` takes after
+    iree-run-vlm preprocesses it (with the entry's vlm.flags, see
+    tools/vlm_chat.py). Its outputs are what `prefill` takes after
     `input_length`; the first is the image embeddings, one row per image
     token.
   * `prefill(input_ids, cache_position, input_length, *image_features)`: as
@@ -20,10 +20,10 @@ and the language model are separate functions of one module, a `KvCacheVLM`:
     image tokens.
   * `decode(input_ids, cache_position)`: as `KvCacheLM.decode`, text only.
 
-iree-run-llm runs `vision` on the device before prefill
-(`--vision_function=vision`), or takes the encoder's outputs from files
-(`--prefill_input`). The suite exports all three (see `stages/importing.py`)
-and checks them together against `generate_greedy`.
+iree-run-vlm preprocesses an image and runs `vision` on it on the device
+before prefill (with `--prefill_image_function=prefill` for this export). The
+suite exports all three (see `stages/importing.py`) and checks them together
+against `generate_greedy`.
 
 A model adds what is its own through the hooks below: its position ids, the
 extra language model arguments the image features feed (e.g. Qwen3-VL's

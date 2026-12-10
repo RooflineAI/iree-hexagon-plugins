@@ -93,7 +93,8 @@ iree_status_t iree_llm_image_load_file(iree_string_view_t path,
 // integration tests' references resize with Pillow. Libraries may compute
 // differently. stb_image_resize2 (in third-party/stb) gives different values
 // for 10-22% of the pixels, by up to 14 of 255 when upscaling, and stb has
-// deprecated it. integration_tests/tools/test_vlm_config.py checks the match.
+// deprecated it. integration_tests/tools/test_vlm_preprocessing.py checks the
+// match.
 
 // Fractional bits of the fixed-point weights.
 #define IREE_LLM_RESAMPLE_PRECISION_BITS (32 - 8 - 2)
@@ -685,8 +686,8 @@ static iree_status_t iree_llm_image_apply_geometry(
     height = options->height;
     break;
   case IREE_LLM_IMAGE_RESIZE_FIT: {
-    // As integration_tests/models/vlm_preprocessor.py's fit_square: the scale
-    // of the side that fits first, sizes rounded half to even.
+    // The scale of the side that fits first, sizes rounded half to even (as
+    // Python's round(), which the integration tests' reference uses).
     const double scale = iree_min((double)options->width / image->width,
                                   (double)options->height / image->height);
     width = (iree_host_size_t)iree_max(1.0, nearbyint(image->width * scale));

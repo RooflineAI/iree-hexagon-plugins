@@ -7,8 +7,8 @@
 """Locating the artifacts these tests drive.
 
 The device suite runs under plain pytest, so the normal path is that each of
-`iree-compile`, `iree-encode-parameters`, the runtime zip, the device-tools zip
-and `ld.lld` arrives as a command-line option and this module only checks that
+`iree-compile`, `iree-encode-parameters`, the host `iree-run-vlm`, the runtime
+zip, the device-tools zip and `ld.lld` arrives as a command-line option and this module only checks that
 it exists.
 
 When an option is omitted the path is resolved with
@@ -27,6 +27,8 @@ IREE_ENCODE_PARAMETERS_TARGET = "@iree//tools:iree-encode-parameters"
 RUNTIME_ZIP_TARGET = "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android"
 LLD_TARGET = "@llvm-project//lld:ld.lld"
 DEVICE_TOOLS_TARGET = "//integration_tests/device/tools:device_tools_aarch64_android"
+# Built for the host: preprocesses a VLM's images for the reference.
+IREE_RUN_VLM_TARGET = "//tools:iree-run-vlm"
 RUNTIME_ZIP_TRACY_TARGET = (
     "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android_tracy"
 )

@@ -1,4 +1,4 @@
-// RUN: iree-opt \
+// RUN: iree-opt --mlir-print-assume-verified \
 // RUN:   --split-input-file --verify-diagnostics %s
 
 // expected-error @+1 {{expected the fixed HMX accumulator type 32x32xf32}}
@@ -429,5 +429,21 @@ func.func @in_place_requires_vtcm(%grid: memref<1x1x16x32x2xf16>) {
 func.func @in_place_over_kernel_capacity(%grid: memref<5x13x16x32x2xf16, 1>) {
   // expected-error @+1 {{requires a contiguous f16 HMX grid matching the logical extents within the in-place kernel limit}}
   iree_hexagon.hmx.unpack_in_place %grid <cols = 416, rows = 160> : memref<5x13x16x32x2xf16, 1>
+  return
+}
+
+// -----
+
+func.func @dynamic_stage_pack(%src: tensor<?x32x32xf16>) {
+  // expected-error @+1 {{requires a static logical matrix and its exact padded in-place grid}}
+  %grid = iree_hexagon.hmx.tensor_stage_pack %src <dim = 0> : tensor<?x32x32xf16> -> tensor<1x1x1x16x32x2xf16>
+  return
+}
+
+// -----
+
+func.func @conflicting_pack_placement() attributes {
+  // expected-error @+1 {{an input cannot be both staged and packed as one grid and packed at the HMX loop}}
+  lowering_config = #iree_hexagon.lowering_config<pack_at_hmx = [0], stage_and_pack = [0]>} {
   return
 }

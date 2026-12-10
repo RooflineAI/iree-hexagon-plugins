@@ -350,6 +350,23 @@ def IREEHexagon_TensorHmxMatmulOp :
   let hasCanonicalizer = 1;
 }
 
+def IREEHexagon_TensorHmxStagePackOp :
+    IREEHexagon_Op<"hmx.tensor_stage_pack", [Pure]> {
+  let summary = "Stage and pack an input into one private padded VTCM grid";
+  let description = [{
+    The result has the values and layout of tensor_pack. Bufferization
+    allocates one aligned grid, copies the static logical matrix into its
+    compact prefix, and changes the layout there. The source remains readable.
+    Like stage_to_vtcm this operation forms a fusion boundary: the entire
+    input tile is staged once before the packed grid is sliced by consumers.
+  }];
+  let arguments = (ins AnyRankedTensor:$source, I64Attr:$dim);
+  let results = (outs AnyRankedTensor:$result);
+  let assemblyFormat = "$source prop-dict attr-dict `:` type($source) `->` type($result)";
+  let extraClassDeclaration = [{ MemRefType getStorageType(); }];
+  let hasVerifier = 1;
+}
+
 def IREEHexagon_TensorHmxPackOp :
     IREEHexagon_Op<"hmx.tensor_pack",
                    [AllTypesMatch<["dest", "result"]>,

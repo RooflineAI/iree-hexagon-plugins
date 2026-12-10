@@ -41,16 +41,24 @@ StringRef getTilingLevelName(TilingLevel level) {
 LogicalResult
 LoweringConfigAttr::verify(function_ref<InFlightDiagnostic()> emitError,
                            DictionaryAttr config) {
+  auto inner = config.getAs<DenseI64ArrayAttr>(kPackAtHmx);
+  auto shared = config.getAs<DenseI64ArrayAttr>(kStageAndPack);
+  if (inner && shared && llvm::any_of(shared.asArrayRef(), [&](int64_t index) {
+        return llvm::is_contained(inner.asArrayRef(), index);
+      }))
+    return emitError() << "an input cannot be both staged and packed as one "
+                          "grid and packed at the HMX loop";
   std::optional<size_t> rank;
   for (NamedAttribute item : config) {
-    if (item.getName() == kPackAtHmx) {
+    if (item.getName() == kPackAtHmx || item.getName() == kStageAndPack) {
       auto inputs = dyn_cast<DenseI64ArrayAttr>(item.getValue());
       if (!inputs || inputs.empty() || !llvm::is_sorted(inputs.asArrayRef()) ||
           std::adjacent_find(inputs.asArrayRef().begin(),
                              inputs.asArrayRef().end()) !=
               inputs.asArrayRef().end() ||
           inputs.asArrayRef().front() < 0 || inputs.asArrayRef().back() > 1)
-        return emitError() << "pack_at_hmx expects a sorted list of distinct "
+        return emitError() << item.getName().getValue()
+                           << " expects a sorted list of distinct "
                               "input indices 0 or 1";
       continue;
     }
@@ -111,7 +119,7 @@ Attribute LoweringConfigAttr::parse(AsmParser &parser, Type) {
               return failure();
             items.emplace_back(
                 StringAttr::get(parser.getContext(), key),
-                key == kPackAtHmx
+                (key == kPackAtHmx || key == kStageAndPack)
                     ? Attribute(
                           DenseI64ArrayAttr::get(parser.getContext(), sizes))
                     : getTilingLevelAttr(parser.getContext(), sizes));
@@ -129,7 +137,7 @@ void LoweringConfigAttr::print(AsmPrinter &printer) const {
     if (item.getName() == kUnpackAfterHmx)
       return;
     printer << " = [";
-    if (item.getName() == kPackAtHmx) {
+    if (item.getName() == kPackAtHmx || item.getName() == kStageAndPack) {
       llvm::interleaveComma(
           cast<DenseI64ArrayAttr>(item.getValue()).asArrayRef(), printer);
       printer << "]";
@@ -142,6 +150,10 @@ void LoweringConfigAttr::print(AsmPrinter &printer) const {
     printer << "]";
   });
   printer << ">";
+}
+
+DenseI64ArrayAttr LoweringConfigAttr::getStageAndPack() const {
+  return getConfig().getAs<DenseI64ArrayAttr>(kStageAndPack);
 }
 
 DenseI64ArrayAttr LoweringConfigAttr::getPackAtHmx() const {

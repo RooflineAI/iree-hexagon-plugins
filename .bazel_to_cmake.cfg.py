@@ -856,6 +856,8 @@ class CustomTargetConverter(bazel_to_cmake_targets.TargetConverter):
                 # upstream, not something the base converter's generic
                 # "MLIR" + name fallback can get right on its own.
                 "@llvm-project//mlir:ConvertToLLVM": ["MLIRConvertToLLVMPass"],
+                # MLIR uses different Bazel and CMake names for the call interface.
+                "@llvm-project//mlir:CallOpInterfaces": ["MLIRCallInterfaces"],
                 # Hexagon SDK (fetched/exposed by cmake/HexagonSDK.cmake).
                 "@hexagon_sdk//:qaic": ["hexagon_sdk::qaic"],
                 "@hexagon_sdk//:incs_tree": [],  # consumed via HEXAGON_SDK_INCS_TREE_DIR, not a link dep

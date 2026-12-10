@@ -250,6 +250,7 @@ iree_cc_library(
     MLIRAsyncToLLVM
     MLIRAsyncTransforms
     MLIRBufferizationDialect
+    MLIRCallInterfaces
     MLIRComplexToStandard
     MLIRControlFlowDialect
     MLIRControlFlowTransforms

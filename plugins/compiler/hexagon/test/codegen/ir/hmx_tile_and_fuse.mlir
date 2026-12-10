@@ -6,7 +6,7 @@
 // CHECK: iree_hexagon.hmx.tensor_pack
 // CHECK: iree_hexagon.hmx.tensor_pack
 // CHECK: scf.forall
-// CHECK: %[[INIT:.+]] = tensor.extract_slice {{.*}} to tensor<1x1x16x32x2xf16>
+// CHECK: %[[INIT:.+]] = iree_hexagon.vtcm_empty() : tensor<1x1x16x32x2xf16>
 // CHECK: iree_hexagon.hmx.tensor_matmul {{.*}} outs(%[[INIT]]
 // CHECK: iree_hexagon.hmx.tensor_unpack
 // CHECK: tensor.parallel_insert_slice
@@ -39,7 +39,7 @@ func.func @tile_and_fuse_chain(
 // CHECK: iree_hexagon.hmx.tensor_pack
 // CHECK: iree_hexagon.hmx.tensor_pack
 // CHECK: scf.forall
-// CHECK: %[[INIT:.+]] = tensor.extract_slice {{.*}} to tensor<1x1x1x16x32x2xf16>
+// CHECK: %[[INIT:.+]] = iree_hexagon.vtcm_empty() : tensor<1x1x1x16x32x2xf16>
 // CHECK: iree_hexagon.hmx.tensor_matmul {{.*}} outs(%[[INIT]]
 // CHECK: iree_hexagon.hmx.tensor_unpack
 // CHECK: tensor.parallel_insert_slice

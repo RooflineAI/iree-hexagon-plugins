@@ -29,13 +29,10 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/IR/LinalgInterfaces.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/AffineMap.h"
 #include "mlir/IR/PatternMatch.h"
-#include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
-#include "llvm/ADT/SmallPtrSet.h"
 
 #include <optional>
 
@@ -47,27 +44,6 @@ namespace mlir::iree_compiler::hexagon::codegen {
 namespace {
 
 namespace linalg = mlir::linalg;
-
-// Rounds `dim` up to the next multiple of the 32x32x32 HMX tile size.
-static int64_t alignToHmxTile(int64_t dim) {
-  return IREE::Hexagon::getHmxElementCapacity(
-      IREE::Hexagon::getHmxTileCount(dim));
-}
-
-// Static upper bound of `value`'s dimension `dim`, rounded up to a whole HMX
-// tile. For a static dim this is just the dim rounded up; for a dynamic dim
-// (e.g. a VTCM boundary tile bounded by an affine.min) it uses the analyzable
-// upper bound. This is the physical size of the padded tile-major buffer; the
-// runtime only ever fills the valid `value`-sized region of it.
-static FailureOr<int64_t> alignedUpperBound(Value value, int64_t dim) {
-  FailureOr<int64_t> ub = ValueBoundsConstraintSet::computeConstantBound(
-      presburger::BoundType::UB, {value, dim}, /*stopCondition=*/nullptr,
-      ValueBoundsOptions{/*closedUB=*/true});
-  if (failed(ub)) {
-    return failure();
-  }
-  return alignToHmxTile(*ub);
-}
 
 // Matches the element types and contraction structure that the HMX path can
 // handle, independent of how many batch dimensions are present: two f16 inputs,
@@ -104,134 +80,6 @@ static int64_t operandDimForIterator(linalg::LinalgOp linalgOp,
   return -1;
 }
 
-enum class VtcmProvenance { StagedValue, EmptyDestination };
-
-struct VtcmProvenanceResult {
-  std::optional<VtcmProvenance> provenance;
-  Operation *unsupportedCarrier = nullptr;
-};
-
-/// Conservatively proves the VTCM marker that owns a tensor value. Every
-/// terminal path must resolve to the same marker. Loop recurrences are allowed
-/// only through operations whose result is tied to the same destination. This
-/// is stricter than a generic reverse alias walk because both a loop's initial
-/// value and every yielded recurrence must preserve the marker.
-class VtcmProvenanceAnalysis {
-public:
-  VtcmProvenanceResult get(Value value) {
-    Summary summary = trace(value);
-    VtcmProvenanceResult result;
-    result.unsupportedCarrier = summary.unsupportedCarrier;
-    // Exactly one marker kind must reach every terminal path. Seeing both
-    // stage_to_vtcm and vtcm_empty is conflicting provenance.
-    if (!summary.unknown && summary.sawStaged != summary.sawEmpty) {
-      result.provenance = summary.sawStaged ? VtcmProvenance::StagedValue
-                                            : VtcmProvenance::EmptyDestination;
-    }
-    return result;
-  }
-
-private:
-  struct Summary {
-    bool sawStaged = false;
-    bool sawEmpty = false;
-    bool unknown = false;
-    Operation *unsupportedCarrier = nullptr;
-  };
-
-  static Summary unknown(Operation *carrier = nullptr) {
-    return {.unknown = true, .unsupportedCarrier = carrier};
-  }
-
-  static void merge(Summary &into, const Summary &other) {
-    into.sawStaged |= other.sawStaged;
-    into.sawEmpty |= other.sawEmpty;
-    into.unknown |= other.unknown;
-    if (!into.unsupportedCarrier) {
-      into.unsupportedCarrier = other.unsupportedCarrier;
-    }
-  }
-
-  Summary traceForCarriedValue(scf::ForOp forOp, unsigned index) {
-    Summary summary = trace(forOp.getInitArgs()[index]);
-    auto yield = cast<scf::YieldOp>(forOp.getBody()->getTerminator());
-    merge(summary, trace(yield.getResults()[index]));
-    return summary;
-  }
-
-  Summary trace(Value value) {
-    if (!value) {
-      return unknown();
-    }
-    if (!active.insert(value).second) {
-      // A recurrence edge contributes no new terminal. Its initialization path
-      // must still provide a marker before the overall proof can succeed.
-      return {};
-    }
-    Summary result = traceImpl(value);
-    active.erase(value);
-    return result;
-  }
-
-  Summary traceImpl(Value value) {
-    if (value.getDefiningOp<IREE::Hexagon::StageToVTCMOp>()) {
-      return {.sawStaged = true};
-    }
-    if (value.getDefiningOp<IREE::Hexagon::VTCMEmptyOp>()) {
-      return {.sawEmpty = true};
-    }
-    if (auto collapse = value.getDefiningOp<tensor::CollapseShapeOp>()) {
-      return trace(collapse.getSrc());
-    }
-    if (auto expand = value.getDefiningOp<tensor::ExpandShapeOp>()) {
-      return trace(expand.getSrc());
-    }
-    if (auto slice = value.getDefiningOp<tensor::ExtractSliceOp>()) {
-      return trace(slice.getSource());
-    }
-    if (auto castOp = value.getDefiningOp<tensor::CastOp>()) {
-      return trace(castOp.getSource());
-    }
-
-    if (auto result = dyn_cast<OpResult>(value)) {
-      if (auto dps = dyn_cast<DestinationStyleOpInterface>(result.getOwner())) {
-        OpOperand *tied = dps.getTiedOpOperand(result);
-        return tied ? trace(tied->get()) : unknown(result.getOwner());
-      }
-      if (auto forOp = dyn_cast<scf::ForOp>(result.getOwner())) {
-        return traceForCarriedValue(forOp, result.getResultNumber());
-      }
-      if (auto forallOp = dyn_cast<scf::ForallOp>(result.getOwner())) {
-        OpOperand *tied = forallOp.getTiedOpOperand(result);
-        return tied ? trace(tied->get()) : unknown(result.getOwner());
-      }
-      return unknown(result.getOwner());
-    }
-
-    auto blockArg = dyn_cast<BlockArgument>(value);
-    if (!blockArg) {
-      return unknown();
-    }
-    Operation *parentOp = blockArg.getOwner()->getParentOp();
-    if (auto forOp = dyn_cast_or_null<scf::ForOp>(parentOp)) {
-      auto iterArgs = forOp.getRegionIterArgs();
-      auto it = llvm::find(iterArgs, blockArg);
-      if (it == iterArgs.end()) {
-        return unknown(parentOp);
-      }
-      unsigned index = it - iterArgs.begin();
-      return traceForCarriedValue(forOp, index);
-    }
-    if (auto forallOp = dyn_cast_or_null<scf::ForallOp>(parentOp)) {
-      OpOperand *tied = forallOp.getTiedOpOperand(blockArg);
-      return tied ? trace(tied->get()) : unknown(parentOp);
-    }
-    return unknown(parentOp);
-  }
-
-  llvm::SmallPtrSet<Value, 16> active;
-};
-
 struct HmxMatmulInfo {
   linalg::MatmulOp op;
   int64_t lhsInterleaveDim;
@@ -252,85 +100,12 @@ analyzeHmxMatmul(linalg::MatmulOp matmulOp) {
     return std::optional<HmxMatmulInfo>{};
   }
 
-  auto outputType = dyn_cast<RankedTensorType>(
-      matmulOp.getDpsInitOperand(0)->get().getType());
-  if (!outputType || outputType.getRank() != 2) {
-    return std::optional<HmxMatmulInfo>{};
-  }
-
-  unsigned mDim = contractionDims->m.front();
-  unsigned kDim = contractionDims->k.front();
-  OpOperand *lhsOperand = matmulOp.getDpsInputOperand(0);
-  OpOperand *rhsOperand = matmulOp.getDpsInputOperand(1);
-  OpOperand *outputOperand = matmulOp.getDpsInitOperand(0);
-  int64_t lhsInterleaveDim = operandDimForIterator(matmulOp, lhsOperand, mDim);
-  int64_t rhsInterleaveDim = operandDimForIterator(matmulOp, rhsOperand, kDim);
-  if (!planning::isHmxLowerableMatmul(matmulOp)) {
-    matmulOp.emitWarning("unsupported HMX matmul operand layout (rank-2 "
-                         "operands with a canonical MxN output required)");
+  auto tile = planning::getHmxMatmulTile(matmulOp);
+  if (failed(tile))
     return failure();
-  }
-  assert(lhsInterleaveDim >= 0 && lhsInterleaveDim <= 1 &&
-         rhsInterleaveDim >= 0 && rhsInterleaveDim <= 1 &&
-         "isHmxLowerableMatmul implies rank-2 operands holding M and K");
-
-  // HMX layout conversion and its runtime kernels require every operand to be
-  // VTCM-resident. This is an early tensor-level pipeline check: rewrite only
-  // values whose VTCM staging marker is preserved through supported tensor and
-  // loop carriers. HexagonVerifyHmxRuntimeABI separately validates the concrete
-  // memref memory space, layout, and alignment after bufferization at the
-  // runtime ABI boundary. Inputs must originate at stage_to_vtcm; the
-  // destination may pass through destination-style operations, but must
-  // originate at vtcm_empty.
-  VtcmProvenanceAnalysis provenanceAnalysis;
-  auto checkProvenance = [&](Value value, VtcmProvenance expected,
-                             StringRef role) -> LogicalResult {
-    VtcmProvenanceResult result = provenanceAnalysis.get(value);
-    if (result.provenance == expected) {
-      return success();
-    }
-    InFlightDiagnostic diagnostic = matmulOp.emitError()
-                                    << "could not prove " << role
-                                    << " has the required VTCM provenance";
-    if (result.unsupportedCarrier) {
-      diagnostic.attachNote(result.unsupportedCarrier->getLoc())
-          << "provenance stopped at unsupported carrier operation '"
-          << result.unsupportedCarrier->getName() << "'";
-    } else {
-      diagnostic << "; all provenance paths must resolve to "
-                 << (expected == VtcmProvenance::StagedValue
-                         ? "iree_hexagon.stage_to_vtcm"
-                         : "iree_hexagon.vtcm_empty");
-    }
-    return failure();
-  };
-  if (failed(checkProvenance(lhsOperand->get(), VtcmProvenance::StagedValue,
-                             "lhs")) ||
-      failed(checkProvenance(rhsOperand->get(), VtcmProvenance::StagedValue,
-                             "rhs")) ||
-      failed(checkProvenance(outputOperand->get(),
-                             VtcmProvenance::EmptyDestination,
-                             "output initializer"))) {
-    return failure();
-  }
-
-  Value lhs = lhsOperand->get();
-  Value rhs = rhsOperand->get();
-  FailureOr<int64_t> mUpperBound = alignedUpperBound(lhs, lhsInterleaveDim);
-  FailureOr<int64_t> kUpperBound = alignedUpperBound(lhs, 1 - lhsInterleaveDim);
-  FailureOr<int64_t> nUpperBound = alignedUpperBound(rhs, 1 - rhsInterleaveDim);
-  if (failed(mUpperBound) || failed(kUpperBound) || failed(nUpperBound)) {
-    matmulOp.emitWarning("could not bound HMX matmul shapes for packing");
-    return failure();
-  }
-  if (*mUpperBound <= 0 || *nUpperBound <= 0 || *kUpperBound <= 0) {
-    matmulOp.emitError("HMX matmul requires positive bounded M, N, and K");
-    return failure();
-  }
-
   return std::optional<HmxMatmulInfo>{
-      HmxMatmulInfo{matmulOp, lhsInterleaveDim, rhsInterleaveDim, *mUpperBound,
-                    *nUpperBound, *kUpperBound}};
+      HmxMatmulInfo{matmulOp, tile->lhsInterleaveDim, tile->rhsInterleaveDim,
+                    tile->mUpperBound, tile->nUpperBound, tile->kUpperBound}};
 }
 
 // True for a named f16 batch matmul that would be HMX-eligible after removing
@@ -670,6 +445,14 @@ struct HexagonConvertMatmulToHmxPass final
     for (const HmxMatmulInfo &info : eligibleMatmuls) {
       rewriteMatmulToHmx(rewriter, info);
     }
+    WalkResult result = funcOp.walk([&](linalg::LinalgOp op) {
+      if (!isa<linalg::MatmulOp, linalg::BatchMatmulOp>(op))
+        return WalkResult::advance();
+      op.emitOpError("unconverted matmul in the HMX pipeline");
+      return WalkResult::interrupt();
+    });
+    if (result.wasInterrupted())
+      signalPassFailure();
   }
 };
 

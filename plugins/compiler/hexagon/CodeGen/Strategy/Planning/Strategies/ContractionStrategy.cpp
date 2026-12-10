@@ -8,6 +8,8 @@
 #include "StrategySupport.h"
 
 #include "../DecisionTrace.h"
+#include "hexagon/CodeGen/IR/HmxContracts.h"
+#include "mlir/Interfaces/ValueBoundsOpInterface.h"
 
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/IR/LinalgInterfaces.h"
@@ -165,6 +167,72 @@ bool isHmxLowerableMatmul(linalg::LinalgOp op) {
   std::optional<unsigned> n = outputMap.getResultPosition(
       getAffineDimExpr(dimensions->n.front(), context));
   return m && n && *m < *n;
+}
+
+FailureOr<HmxMatmulTile> getHmxMatmulTile(linalg::LinalgOp op,
+                                          ArrayRef<int64_t> plannedSizes) {
+  if (!isHmxLowerableMatmul(op) || !op.hasPureTensorSemantics() ||
+      op.getNumDpsInputs() != 2)
+    return op.emitError("unsupported HMX matmul operand layout (operands with "
+                        "a canonical MxN output required)");
+  auto dims = *analyzeSupportedContraction(op);
+  int64_t batchRank = dims.batch.size();
+  for (Value operand : op->getOperands()) {
+    auto type = dyn_cast<RankedTensorType>(operand.getType());
+    if (!type || type.getRank() != batchRank + 2)
+      return op.emitError("unsupported HMX matmul operand layout");
+  }
+  auto matrixAxis = [&](unsigned operand, unsigned loop) {
+    auto map = op.getMatchingIndexingMap(op.getDpsInputOperand(operand));
+    auto axis = map.getResultPosition(getAffineDimExpr(loop, op.getContext()));
+    return axis ? static_cast<int64_t>(*axis) : int64_t{-1};
+  };
+  int64_t lhsM = matrixAxis(0, dims.m.front());
+  int64_t rhsK = matrixAxis(1, dims.k.front());
+  int64_t lhsK = matrixAxis(0, dims.k.front());
+  int64_t rhsN = matrixAxis(1, dims.n.front());
+  if (batchRank > 1 || lhsM < batchRank || lhsK < batchRank ||
+      rhsK < batchRank || rhsN < batchRank)
+    return op.emitError("unsupported HMX matmul operand layout");
+  int64_t batch = 1;
+  if (batchRank) {
+    auto source =
+        cast<RankedTensorType>(op.getDpsInputOperand(0)->get().getType());
+    batch = plannedSizes.empty() ? source.getDimSize(0)
+                                 : plannedSizes[dims.batch.front()];
+    if (batch <= 0 || llvm::any_of(op->getOperands(), [&](Value v) {
+          int64_t extent = cast<RankedTensorType>(v.getType()).getDimSize(0);
+          if (plannedSizes.empty())
+            return extent != batch;
+          return ShapedType::isDynamic(extent) ? batch != 1
+                                               : extent % batch != 0;
+        }))
+      return op.emitError(
+          "HMX batch matmul needs a static batch extent in its VTCM tile");
+  }
+  auto bound = [&](unsigned operand, int64_t axis,
+                   unsigned loop) -> FailureOr<int64_t> {
+    if (!plannedSizes.empty())
+      return plannedSizes[loop];
+    return ValueBoundsConstraintSet::computeConstantBound(
+        presburger::BoundType::UB,
+        {op.getDpsInputOperand(operand)->get(), axis},
+        /*stopCondition=*/nullptr, ValueBoundsOptions{/*closedUB=*/true});
+  };
+  auto m = bound(0, lhsM, dims.m.front());
+  auto n = bound(1, rhsN, dims.n.front());
+  auto k = bound(0, lhsK, dims.k.front());
+  if (failed(m) || failed(n) || failed(k))
+    return op.emitError("could not bound HMX matmul shapes for packing");
+  if (*m <= 0 || *n <= 0 || *k <= 0)
+    return op.emitError("HMX matmul requires positive bounded M, N, and K");
+  auto padded = [](int64_t extent) {
+    return IREE::Hexagon::getHmxElementCapacity(
+        IREE::Hexagon::getHmxTileCount(extent));
+  };
+  return HmxMatmulTile{batchRank,        batch,      lhsM - batchRank,
+                       rhsK - batchRank, padded(*m), padded(*n),
+                       padded(*k)};
 }
 
 FailureOr<std::optional<DispatchStrategy>>

@@ -65,8 +65,8 @@ def HexagonConvertMatmulToHmxPass :
                   "mlir::FunctionOpInterface"> {
   let summary = [{
       Convert eligible f16 linalg.matmul operations into tensor-level HMX ops.
-      Runs after VTCM tiling and before HMX tile-grid tiling. Inputs and output
-      must originate from Hexagon VTCM staging operations. Static, ragged, and
+      Runs after VTCM tiling, inside its loop nest, and before HMX tile-grid
+      tiling, so operands are slices of values staged into VTCM. Static, ragged, and
       bounded dynamic dimensions are padded to complete HMX tiles by the pack
       kernels. Results may be f16 or f32.
   }];

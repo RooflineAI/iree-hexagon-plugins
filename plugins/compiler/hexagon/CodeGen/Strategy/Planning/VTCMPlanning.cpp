@@ -7,6 +7,7 @@
 #include "VTCMPlanning.h"
 
 #include "DecisionTrace.h"
+#include "Strategies/Strategy.h"
 #include "Strategies/StrategySupport.h"
 
 #include "hexagon/Conversion/LinalgToLLVM/Common.h"
@@ -279,6 +280,9 @@ LogicalResult planVTCMTiling(const PlanningContext &context,
   // Dynamic loops are sized by their upper bounds, both to check that a
   // reduction staged whole fits and to search the tiles of the others.
   SmallVector<int64_t> loopUpperBounds = getLoopUpperBounds(linalgOp);
+  if (contract.hmx != LoopTilingScope::Unused &&
+      llvm::is_contained(loopUpperBounds, 0))
+    return linalgOp.emitError("HMX matmul requires positive iteration bounds");
   if (std::optional<StringRef> reason =
           getUnboundedFootprintReason(linalgOp, loopUpperBounds)) {
     return handleUnavailableVTCM(
@@ -305,6 +309,11 @@ LogicalResult planVTCMTiling(const PlanningContext &context,
   }
 
   VTCMPlan vtcm;
+  if (contract.hmx != LoopTilingScope::Unused &&
+      isa<linalg::MatmulOp, linalg::BatchMatmulOp>(linalgOp) &&
+      failed(getHmxMatmulTile(linalgOp, *tileSizes)))
+    return failure();
+
   for (int64_t tile : *tileSizes)
     vtcm.tileSizes.push_back(TileDecision{tile});
   strategy.rootTiling.vtcm = std::move(vtcm);

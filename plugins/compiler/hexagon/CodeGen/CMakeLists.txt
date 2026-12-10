@@ -20,6 +20,7 @@ iree_cc_library(
   DEPS
     MLIRBufferizationDialect
     MLIRBufferizationTransforms
+    MLIRMemRefDialect
     MLIRIR
     iree_hexagon_plugins::plugins::compiler::hexagon::CodeGen::IR::HexagonIR
   ALWAYSLINK

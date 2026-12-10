@@ -467,13 +467,6 @@ Value getHmxMemRefViewSource(Value value) {
   return {};
 }
 
-Value getHmxAllocationBase(Value value) {
-  while (Value source = getHmxMemRefViewSource(value)) {
-    value = source;
-  }
-  return value;
-}
-
 std::optional<int64_t> getDeclaredHmxAlignment(Value value) {
   if (auto assumeOp = value.getDefiningOp<memref::AssumeAlignmentOp>()) {
     return static_cast<int64_t>(assumeOp.getAlignment());

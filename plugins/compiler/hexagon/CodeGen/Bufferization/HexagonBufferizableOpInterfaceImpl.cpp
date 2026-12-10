@@ -9,7 +9,9 @@
 #include "hexagon/CodeGen/IR/HexagonDialect.h"
 #include "hexagon/CodeGen/IR/HexagonOps.h"
 
+#include "hexagon/CodeGen/IR/HmxContracts.h"
 #include "mlir/Dialect/Bufferization/IR/DstBufferizableOpInterfaceImpl.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 
 using namespace mlir;
 using namespace mlir::bufferization;
@@ -17,6 +19,20 @@ using namespace mlir::bufferization;
 namespace mlir::iree_compiler::IREE::Hexagon {
 
 namespace {
+
+// Pack destinations, unpack sources and every matmul operand are physical
+// HMX tiles. Only a local allocation can be strengthened here. The runtime
+// ABI verifier also checks offsets on individual views and external buffers.
+static void alignTileAllocation(RewriterBase &rewriter, Value value) {
+  while (Value source = getHmxMemRefViewSource(value))
+    value = source;
+  if (auto alloc = value.getDefiningOp<memref::AllocOp>()) {
+    if (alloc.getAlignment().value_or(0) < kHmxAlignment)
+      rewriter.modifyOpInPlace(alloc, [&] {
+        alloc.setAlignmentAttr(rewriter.getI64IntegerAttr(kHmxAlignment));
+      });
+  }
+}
 
 // Generic bufferization for tensor-level HMX ops. These ops are pure tensor
 // destination-passing-style operations; bufferization materializes the matching
@@ -26,7 +42,7 @@ struct HmxDpsOpInterface
     : public DstBufferizableOpInterfaceExternalModel<
           HmxDpsOpInterface<TensorOpTy, BufferOpTy>, TensorOpTy> {
   bool bufferizesToMemoryRead(Operation *op, OpOperand &opOperand,
-                              const AnalysisState &state) const {
+                              const bufferization::AnalysisState &state) const {
     auto dpsOp = cast<DestinationStyleOpInterface>(op);
     if (!dpsOp.isDpsInit(&opOperand)) {
       return true;
@@ -62,6 +78,15 @@ struct HmxDpsOpInterface
       } else {
         bufferOperands.push_back(operand);
       }
+    }
+
+    if constexpr (std::is_same_v<TensorOpTy, TensorHmxMatmulOp>) {
+      for (Value grid : bufferOperands)
+        alignTileAllocation(rewriter, grid);
+    } else if constexpr (std::is_same_v<TensorOpTy, TensorHmxPackOp>) {
+      alignTileAllocation(rewriter, bufferOperands.back());
+    } else {
+      alignTileAllocation(rewriter, bufferOperands.front());
     }
 
     // The init is the last operand; the tensor result aliases its buffer.

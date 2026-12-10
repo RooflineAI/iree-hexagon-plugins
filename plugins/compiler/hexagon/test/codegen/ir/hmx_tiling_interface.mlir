@@ -191,3 +191,37 @@ func.func @tile_batched_unpack(
       -> tensor<3x64x64xf16>
   return %result : tensor<3x64x64xf16>
 }
+
+// -----
+
+#tile_config = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1]>
+
+// The grid's 4 row tiles are an upper bound on a dynamic number of rows, so a
+// tile past the end must not get a negative size. Its size is 0, and its start
+// is clamped to the last multiple of 32 within the extent: the slice stays in
+// bounds, its start stays a provable multiple of 32 (the kernels need aligned
+// rows), and its size stays a min with 32 (the 32-row bound of the op).
+// CHECK-DAG:   #[[$REMAINING:.+]] = affine_map<(d0)[s0] -> (d0 * -32 + s0, 0)>
+// CHECK-DAG:   #[[$START:.+]] = affine_map<(d0)[s0] -> (d0 * 32, (s0 floordiv 32) * 32)>
+// CHECK-DAG:   #[[$SIZE:.+]] = affine_map<(d0) -> (32, d0)>
+// CHECK-LABEL: func.func @tile_unpack_grid_larger_than_dynamic_dest(
+// CHECK-SAME:    %[[SOURCE:[^:]+]]: tensor<4x1x16x32x2xf16>
+// CHECK-SAME:    %[[DEST:[^:]+]]: tensor<?x32xf32>
+// CHECK:       scf.for %[[R:[a-z0-9_]+]] =
+// CHECK:         %[[EXTENT:.+]] = tensor.dim %[[DEST]]
+// CHECK:         %[[REST:.+]] = affine.max #[[$REMAINING]](%[[R]])[%[[EXTENT]]]
+// CHECK:         %[[OFFSET:.+]] = affine.min #[[$START]](%[[R]])[%[[EXTENT]]]
+// CHECK:         %[[SIZE_V:.+]] = affine.min #[[$SIZE]](%[[REST]])
+// CHECK:         %[[DEST_TILE:.+]] = tensor.extract_slice %{{.+}}[%[[OFFSET]], 0] [%[[SIZE_V]], 32] [1, 1]
+// CHECK:         iree_hexagon.hmx.tensor_unpack
+// CHECK-SAME:      outs(%[[DEST_TILE]] : tensor<?x32xf32>)
+func.func @tile_unpack_grid_larger_than_dynamic_dest(
+    %source: tensor<4x1x16x32x2xf16>,
+    %dest: tensor<?x32xf32>) -> tensor<?x32xf32> {
+  %result = iree_hexagon.hmx.tensor_unpack
+      ins(%source : tensor<4x1x16x32x2xf16>)
+      outs(%dest : tensor<?x32xf32>)
+      <mode = accumulate> {lowering_config = #tile_config}
+      -> tensor<?x32xf32>
+  return %result : tensor<?x32xf32>
+}

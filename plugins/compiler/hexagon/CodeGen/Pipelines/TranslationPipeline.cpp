@@ -28,6 +28,20 @@ static llvm::cl::opt<int64_t> clHexagonVTCMTileBudgetBytes(
         "asynchronous dispatches"),
     llvm::cl::init(2 * 1024 * 1024));
 
+static llvm::cl::opt<HmxTileStorage> clHmxTileStorage(
+    "iree-hexagon-hmx-tile-storage",
+    llvm::cl::desc(
+        "Select storage sharing for eligible HMX pack and unpack operations"),
+    llvm::cl::values(clEnumValN(HmxTileStorage::Off, "off",
+                                "Retain disjoint staging buffers"),
+                     clEnumValN(HmxTileStorage::Fast, "fast",
+                                "Share storage for single tiles and full "
+                                "panels with specialized kernels"),
+                     clEnumValN(HmxTileStorage::Capacity, "capacity",
+                                "Share every supported grid, including slower "
+                                "layout permutations")),
+    llvm::cl::init(HmxTileStorage::Off));
+
 static llvm::cl::opt<int64_t> clHexagonHmxVTCMTileBudgetBytes(
     "iree-hexagon-hmx-vtcm-tile-budget-bytes",
     llvm::cl::desc(
@@ -69,6 +83,8 @@ static llvm::cl::opt<bool> clHexagonDoubleBufferOuterTileLoops(
     llvm::cl::init(true));
 
 int64_t getHexagonVTCMTileBudgetBytes() { return clHexagonVTCMTileBudgetBytes; }
+
+HmxTileStorage getHmxTileStorage() { return clHmxTileStorage; }
 
 int64_t getHexagonHmxVTCMTileBudgetBytes() {
   return clHexagonHmxVTCMTileBudgetBytes;

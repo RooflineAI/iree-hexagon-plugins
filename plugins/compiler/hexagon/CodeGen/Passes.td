@@ -78,6 +78,10 @@ def HexagonConvertMatmulToHmxPass :
       and before HMX tile-grid tiling, so operands are slices of values staged
       into VTCM. Static, ragged, and bounded dynamic dimensions are padded to
       complete HMX tiles by the pack kernels. Results may be f16 or f32.
+      Consumes stage_and_pack on the original matmul. Each listed input must
+      have a private staging copy. Its source feeds one tensor_stage_pack
+      outside the HMX loop; the result owns a padded VTCM grid. Bufferization
+      copies into the grid's compact prefix and packs there in place.
       Decides each read-out's mode: with a +0.0 fill init and K whole, an f32
       result is overwritten and a result only rounded to f16 is narrowed (its
       truncf absorbed), the fill erased; otherwise it accumulates.
@@ -132,33 +136,12 @@ def HexagonExpandHmxMatmulPass :
 def HexagonShareHmxTileStoragePass :
     InterfacePass<"iree-hexagon-share-hmx-tile-storage",
                   "mlir::FunctionOpInterface"> {
-  let summary = "Reuse a packed VTCM tile for compact f16 staging or readout";
+  let summary = "Reuse the accumulator readout grid for compact f16 overwrite-unpack";
   let description = [{
-    Runs after bufferization, while staging transfers are still memref.copy
-    operations and before deallocation and DMA pipelining. Matches a compact
-    f16 matrix, optionally with a unit batch, and an owned contiguous VTCM
-    allocation of the exact padded tile grid. The grid holds up to 64 tiles
-    of 2048 bytes each. The pass retains that allocation with at least
-    2048-byte alignment, collapses it, takes a zero-offset prefix as needed,
-    and expands the prefix to the original compact matrix shape and strides.
-
-    For normal or transposed pack, a staging copy initializes the compact
-    prefix before its last use. The pack may then overwrite the entire grid.
-    For f16 overwrite-unpack, matmuls write the grid and the unpack transforms
-    it in place. Subsequent output copies read its compact prefix. For example,
-    a 33x63 matrix copies 2079 elements into the 4096-element 2x2 grid.
-
-    The `--iree-hexagon-hmx-tile-storage=fast` option chooses single tiles and full
-    panels. Normal panels have one or two tile columns. Transposed panels have
-    one tile row. The `capacity` setting additionally permits
-    partial multi-tile panels and the general permutation for capacity-limited
-    workloads, where extra cycles may buy a smaller VTCM allocation. The
-    default `off` retains separate allocations.
-
-    The layout change is in a straight-line function block. Matmuls may
-    read packed subviews in subsequent sequential loops or write readout
-    subviews in preceding loops. Escapes, asynchronous transfers, live inputs
-    and accumulating destinations retain their original two-buffer operations.
+    After bufferization, match a private compact output and an owned padded
+    grid. All matmul writes to the grid must precede unpack, including writes
+    through subviews in sequential loops. Only subsequent output copies may
+    observe the compact alias. Accumulating destinations retain both buffers.
   }];
   let options = [
     Option<"includeGeneralGrids", "include-general-grids", "bool", "false",

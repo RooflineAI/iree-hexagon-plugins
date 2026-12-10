@@ -8,6 +8,7 @@
 #define IREE_HEXAGON_CODEGEN_PLANNING_DISPATCHPLANTYPES_H_
 
 #include "hexagon/CodeGen/IR/HexagonAttrs.h"
+#include "hexagon/CodeGen/TargetConfig.h"
 #include "mlir/Dialect/Utils/StructuredOpsUtils.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
@@ -111,6 +112,7 @@ struct TargetInfo {
 struct PlanningOptions {
   /// VTCM bytes the root VTCM tile search may use.
   int64_t vtcmTileBudgetBytes;
+  HmxTileStorage hmxTileStorage = HmxTileStorage::Off;
   /// Whether VTCM tile loops are double-buffered. `vtcmTileBudgetBytes` is
   /// then already halved.
   bool doubleBuffering = false;
@@ -136,6 +138,7 @@ struct PlanningContext {
 /// root's lowering config and applied before the other stages by the VTCM
 /// tiling pass.
 struct VTCMPlan {
+  llvm::SmallVector<int64_t, 2> stageAndPack;
   llvm::SmallVector<int64_t, 2> packAtHmx;
   llvm::SmallVector<TileDecision> tileSizes;
 };

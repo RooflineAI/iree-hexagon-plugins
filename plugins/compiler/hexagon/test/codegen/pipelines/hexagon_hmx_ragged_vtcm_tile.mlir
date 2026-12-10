@@ -6,12 +6,11 @@
 // line goes through the whole translation, including that verifier.
 
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-expand-hmx-matmul \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 
-// RUN: iree-opt --iree-hexagon-enable-hmx-matmul --iree-hexagon-defer-hmx-unpack \
+// RUN: iree-opt --iree-hexagon-defer-hmx-unpack \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-expand-hmx-matmul \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=DEFERRED

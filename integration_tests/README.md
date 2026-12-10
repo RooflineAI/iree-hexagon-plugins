@@ -40,8 +40,8 @@ Both runtimes are deployed once per session, each in its own run directory; the
 profile run cases (see [Profiling](#profiling)) use the Tracy one, all others
 the plain one.
 
-Options, all in `conftest.py`: `--model`, `--compile-case`, `--run-case` and
-`--weights` (all repeatable filters), `--run-skipped`, `--keep-device-dir`,
+Options, all in `conftest.py`: `--model`, `--run-case` and `--weights` (all
+repeatable filters), `--run-skipped`, `--keep-device-dir`,
 `--device-root`, `--tracy-port` (default 8086), and the six artifact paths.
 
 ## Requirements
@@ -76,7 +76,7 @@ Options, all in `conftest.py`: `--model`, `--compile-case`, `--run-case` and
         bin/    iree-run-module, iree-benchmark-module, iree-run-llm,
                 limit_lifetime
         lib/    the DSP skel and libc++_shared
-        cases/  one directory per (model, compile case)
+        cases/  one directory per test
     parameters/<sha256>.irpa  external weights, kept across runs
 ```
 
@@ -115,17 +115,8 @@ _MODEL_ID = "HuggingFaceTB/SmolLM2-135M"
 _REVISION = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
 ```
 
-With no `compile_cases`, a model runs `hexagon-vtcm-hmx`, the only compile case:
-the Hexagon launch configuration with VTCM tiling and HMX enabled.
-
-```yaml
-compile_cases: [hexagon-vtcm-hmx]
-```
-
-Use `--compile-case=hexagon-vtcm-hmx` to filter a test invocation to one of a
-model's configured cases.
-
-Each compile case is run on the device once per run case, a runtime
+Each model is compiled once (with VTCM tiling and HMX, which are always on) and
+run on the device once per run case, a runtime
 configuration passed as flags to `iree-benchmark-module`. With no `run_cases`, a model
 runs only `parallel`:
 
@@ -151,7 +142,8 @@ run_cases: [parallel, sequential]
 ```
 
 `--run-case=sequential` filters a test invocation the same way.
-`expected_outcomes` entries are matched against the compile case only, since they shuld never differ, regardless of sequential or parallel execution
+A model's `expected_outcome` applies to all its run cases, since the outcome
+should not differ between sequential and parallel execution.
 
 For a classifier on a real photograph, `generator: image` plus a
 `semantic_check`:
@@ -287,7 +279,7 @@ column for the DSP thread a zone ran on, so checks only see names and times.
 
 `profile_checks` says what a model's profile has to show. Each entry names a
 check from `stages/profile_checks.py`, its `args`, and optionally the profile
-run case and compile case it applies to (default `"*"`, every one):
+run case it applies to (default `"*"`, every one):
 
 ```yaml
 run_cases: [parallel, sequential, parallel-profile, sequential-profile]
@@ -360,15 +352,14 @@ python -m integration_tests.perf_compare --current pytest-output.log \
 
 ## Known failures
 
-A model may record known failures:
+A model may record a known failure:
 
 ```yaml
-expected_outcomes:
-  - case: hexagon-vtcm-hmx   # or "*" for every case
-    status: ACCURACY_FAILURE # or COMPILE_FAILURE, RUNTIME_FAILURE, PROFILE_FAILURE,
-                             #    CAPTURE_PROFILE_FAILURE
-    reason: "relative L2 error 2.9"
-    comment: "measured 2026-08-27"
+expected_outcome:
+  status: ACCURACY_FAILURE # or COMPILE_FAILURE, RUNTIME_FAILURE, PROFILE_FAILURE,
+                           #    CAPTURE_PROFILE_FAILURE
+  reason: "relative L2 error 2.9"
+  comment: "measured 2026-08-27"
 ```
 
 `reason` is a substring that **must appear in the log the failure produces**.
@@ -384,7 +375,7 @@ skip: "known COMPILE_FAILURE; tracked by micro/conv-gelu-4x32x8x50-f16"
 
 Its tests are reported as skipped with that reason, before any fixture runs,
 so the model is not even imported. `--run-skipped` runs them anyway, e.g.
-`--model=Qwen/Qwen3-ASR-0.6B --run-skipped`. Keep its `expected_outcomes`
+`--model=Qwen/Qwen3-ASR-0.6B --run-skipped`. Keep its `expected_outcome`
 current, so that a run with `--run-skipped` still checks the failure.
 
 ## Marks
@@ -406,8 +397,8 @@ The device stage (push, run, pull) is serial, one test at a time. The host
 stages are not: at the start of the session, the imports and compiles of all
 collected tests are queued, in test order, to one background thread
 (`prefetch.py`), which runs ahead of the device. It does one import or compile
-at a time. Each model is imported once, and each (model, compile case) compiled
-once, shared by its run cases.
+at a time. Each model is imported once, and compiled once per weights mode,
+shared by its run cases.
 
 The imports run in one long-lived child process, so torch loads and warms up
 once per session. Each import's whole output (warnings, progress bars, C++

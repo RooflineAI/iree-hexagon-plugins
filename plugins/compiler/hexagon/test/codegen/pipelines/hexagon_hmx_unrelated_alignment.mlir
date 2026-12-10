@@ -1,6 +1,6 @@
 // The ordinary f16 operand and result end in the physical tile shape.
 // Neither is a tile operand of an HMX kernel. Both use the default alignment.
-// RUN: iree-opt --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
+// RUN: iree-opt \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-promote-dma-tag-alloc-to-stack --mlir-print-assume-verified \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s

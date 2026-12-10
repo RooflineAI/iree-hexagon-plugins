@@ -256,12 +256,13 @@ func.func @bufferize_overwrite_unpack_in_place(
 // CHECK: %[[PREFIX:.+]] = memref.subview %[[FLAT]][0] [1023] [1]
 // CHECK: %[[COMPACT:.+]] = memref.expand_shape %[[PREFIX]]
 // CHECK: memref.copy %arg0, %[[COMPACT]]
-// CHECK: iree_hexagon.hmx.pack_in_place %[[GRID]] <rows = 33, cols = 31, transposed>
+// CHECK: iree_hexagon.hmx.pack ins(%[[GRID]] : {{.*}}) <dim = 1, rows = 33, cols = 31>
 // CHECK-NOT: memref.alloc
 // CHECK: return
 func.func @stage_transposed(%input: memref<31x33xf16>, %out: memref<2x1x16x32x2xf16, 1>) {
   %src = bufferization.to_tensor %input restrict : memref<31x33xf16> to tensor<31x33xf16>
-  %packed = iree_hexagon.hmx.tensor_stage_pack %src <dim = 1> : tensor<31x33xf16> -> tensor<2x1x16x32x2xf16>
+  %dest = bufferization.alloc_tensor() <{memory_space = 1 : i64}> : tensor<2x1x16x32x2xf16>
+  %packed = iree_hexagon.hmx.tensor_pack ins(%src : tensor<31x33xf16>) outs(%dest : tensor<2x1x16x32x2xf16>) <dim = 1, stage_in_place> -> tensor<2x1x16x32x2xf16>
   bufferization.materialize_in_destination %packed in writable %out : (tensor<2x1x16x32x2xf16>, memref<2x1x16x32x2xf16, 1>) -> ()
   return
 }

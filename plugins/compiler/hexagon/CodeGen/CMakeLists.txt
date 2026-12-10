@@ -218,7 +218,6 @@ iree_cc_library(
     "Transforms/HexagonPeel.cpp"
     "Transforms/HexagonPipelineVTCMTransfers.cpp"
     "Transforms/HexagonPrivatizeThreadAllocations.cpp"
-    "Transforms/HexagonShareHmxTileStorage.cpp"
     "Transforms/HexagonSpecializeHmxContractions.cpp"
     "Transforms/HexagonSplitReduction.cpp"
     "Transforms/HexagonSynchronizeSymbolVisibility.cpp"

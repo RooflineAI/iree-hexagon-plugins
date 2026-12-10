@@ -410,9 +410,25 @@ func.func @invalid_readout(%grid: tensor<4x2x2x16x32x2xf16>, %dest: tensor<4x64x
 
 // -----
 
+func.func @one_buffer_pack_needs_cols(%grid: memref<1x1x16x32x2xf16, 1>) {
+  // expected-error @+1 {{in-place packing requires logical rows and cols}}
+  iree_hexagon.hmx.pack ins(%grid : memref<1x1x16x32x2xf16, 1>) <dim = 0, rows = 31>
+  return
+}
+
+// -----
+
+func.func @two_buffer_pack_infers_extents(%src: memref<31x31xf16, 1>, %grid: memref<1x1x16x32x2xf16, 1>) {
+  // expected-error @+1 {{packing into a separate destination derives rows and cols from the source}}
+  iree_hexagon.hmx.pack ins(%src : memref<31x31xf16, 1>) outs(%grid : memref<1x1x16x32x2xf16, 1>) <dim = 0, rows = 31, cols = 31>
+  return
+}
+
+// -----
+
 func.func @in_place_requires_exact_grid(%grid: memref<2x1x16x32x2xf16, 1>) {
   // expected-error @+1 {{requires a contiguous f16 HMX grid matching the logical extents within the in-place kernel limit}}
-  iree_hexagon.hmx.pack_in_place %grid <cols = 31, rows = 31> : memref<2x1x16x32x2xf16, 1>
+  iree_hexagon.hmx.pack ins(%grid : memref<2x1x16x32x2xf16, 1>) <dim = 0, rows = 31, cols = 31>
   return
 }
 
@@ -435,8 +451,9 @@ func.func @in_place_over_kernel_capacity(%grid: memref<5x13x16x32x2xf16, 1>) {
 // -----
 
 func.func @dynamic_stage_pack(%src: tensor<?x32x32xf16>) {
-  // expected-error @+1 {{requires a static logical matrix and its exact padded in-place grid}}
-  %grid = iree_hexagon.hmx.tensor_stage_pack %src <dim = 0> : tensor<?x32x32xf16> -> tensor<1x1x1x16x32x2xf16>
+  %dest = iree_hexagon.vtcm_empty() : tensor<1x1x1x16x32x2xf16>
+  // expected-error @+1 {{stage_in_place requires a static logical matrix and its exact padded in-place grid}}
+  %grid = iree_hexagon.hmx.tensor_pack ins(%src : tensor<?x32x32xf16>) outs(%dest : tensor<1x1x1x16x32x2xf16>) <dim = 0, stage_in_place> -> tensor<1x1x1x16x32x2xf16>
   return
 }
 

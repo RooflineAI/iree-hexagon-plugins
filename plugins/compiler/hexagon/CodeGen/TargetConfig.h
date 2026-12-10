@@ -17,8 +17,6 @@
 
 namespace mlir::iree_compiler::hexagon::codegen {
 
-enum class HmxTileStorage { Off, Fast, Capacity };
-
 // Executable target configuration keys, written by the Hexagon target backend.
 inline constexpr llvm::StringLiteral kNativeVectorSizeAttrName =
     "native_vector_size";

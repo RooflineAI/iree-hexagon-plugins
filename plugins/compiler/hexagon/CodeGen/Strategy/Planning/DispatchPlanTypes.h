@@ -8,7 +8,6 @@
 #define IREE_HEXAGON_CODEGEN_PLANNING_DISPATCHPLANTYPES_H_
 
 #include "hexagon/CodeGen/IR/HexagonAttrs.h"
-#include "hexagon/CodeGen/TargetConfig.h"
 #include "mlir/Dialect/Utils/StructuredOpsUtils.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
@@ -112,7 +111,7 @@ struct TargetInfo {
 struct PlanningOptions {
   /// VTCM bytes the root VTCM tile search may use.
   int64_t vtcmTileBudgetBytes;
-  HmxTileStorage hmxTileStorage = HmxTileStorage::Off;
+  bool enableHmxInPlace = false;
   /// Whether VTCM tile loops are double-buffered. `vtcmTileBudgetBytes` is
   /// then already halved.
   bool doubleBuffering = false;

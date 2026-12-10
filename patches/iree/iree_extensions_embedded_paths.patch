@@ -1,17 +1,17 @@
 diff --git a/build_tools/bazel/extensions.bzl b/build_tools/bazel/extensions.bzl
-index 1e1f403f01..7e820a1823 100644
+index a594aaaa53..88c5176a37 100644
 --- a/build_tools/bazel/extensions.bzl
 +++ b/build_tools/bazel/extensions.bzl
-@@ -13,6 +13,8 @@ load("//build_tools/bazel:amdgpu_device_toolchain_repo.bzl", "amdgpu_device_tool
- load("//build_tools/bazel:external_hal_drivers.bzl", "external_hal_driver_tag", "iree_external_hal_drivers_repo")
+@@ -15,6 +15,8 @@ load("//build_tools/bazel:hexagon_sdk_repo.bzl", "hexagon_sdk_repo")
  load("//build_tools/bazel:workspace.bzl", "cuda_auto_configure")
+ load("//build_tools/bazel/android:android_ndk_repo.bzl", "android_ndk_repo")
  load("//build_tools/wasm:wasi_sdk_repo.bzl", "wasi_sdk_repo")
 +load("@llvm-raw//utils/bazel:configure.bzl", "llvm_configure")
 +load("@torch-mlir-raw//utils/bazel:configure.bzl", "torch_mlir_configure")
  
  def _iree_extension_impl(module_ctx):
      """Implementation of the IREE module extension."""
-@@ -30,16 +32,47 @@ def _iree_extension_impl(module_ctx):
+@@ -32,16 +34,47 @@ def _iree_extension_impl(module_ctx):
              build_file_content = "# empty",
              path = iree_root + "/third_party/llvm-project",
          )

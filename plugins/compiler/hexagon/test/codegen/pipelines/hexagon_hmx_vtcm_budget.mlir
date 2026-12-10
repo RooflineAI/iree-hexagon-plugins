@@ -2,12 +2,10 @@
 // for all 4096 batches. Allocating both whole grids used 16 MiB.
 
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --iree-hexagon-hmx-vtcm-tile-budget-bytes=2097152 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline)))' \
 // RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-select-lowering-strategy \
@@ -18,7 +16,6 @@
 // the capacity; with an 8 KB capacity no HMX tile fits, and the fallback
 // search, which does not count the packed grids, picks 2048 batches.
 // RUN: not iree-opt \
-// RUN:   --iree-hexagon-enable-vtcm-tiling --iree-hexagon-enable-hmx-matmul \
 // RUN:   --iree-hexagon-vtcm-capacity-bytes=8192 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=CAPACITY

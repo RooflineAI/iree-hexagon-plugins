@@ -15,13 +15,10 @@ tolerances:
   atol: 2.0e-1
   rtol: 5.0e-2
   relative_l2_percent: 0.5
-compile_cases: [hexagon-vtcm-hmx]
-expected_outcomes:
-  - case: hexagon-vtcm-hmx
-    status: ACCURACY_FAILURE
-    reason: "output0.npy: relative L2 error"
-    comment: >-
-      Tracked by ROO-2494. On device (2026-12-01), output0 (logits [1, 70, 151936]) is 1.79% relative L2, max abs diff 1.28; the error is spread over all 70 positions (median 0.99% per position, worst 6.05% at position 15), and the argmax agrees at all 70 positions. Before the attention batch matmuls stayed in f16 it was 1.50% relative L2, argmax also agreeing everywhere (2026-11-24).
+expected_outcome:
+  status: ACCURACY_FAILURE
+  reason: "output0.npy: relative L2 error"
+  comment: Ragged attention compiles, but the logits exceed the relative L2 tolerance.
 # The weights go to a parameter archive kept on the phone, so a run only
 # pushes them when they change.
 weights: [external]

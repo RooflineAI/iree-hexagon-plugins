@@ -26,12 +26,7 @@ from integration_tests.device.deploy import (
 from integration_tests.modeltree import discover
 from integration_tests.modeltree.spec import MARKS, ModelSpec
 from integration_tests.prefetch import TEST_FAILED
-from integration_tests.stages.compiling import (
-    COMPILE_CASE_NAMES,
-    COMPILE_CASES_BY_NAME,
-    WEIGHTS_MODES,
-    CompileCase,
-)
+from integration_tests.stages.compiling import WEIGHTS_MODES
 from integration_tests.stages.running import (
     RUN_CASE_NAMES,
     RUN_CASES_BY_NAME,
@@ -168,14 +163,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="also run the models whose model.yaml sets 'skip'.",
     )
     group.addoption(
-        "--compile-case",
-        action="append",
-        default=[],
-        choices=COMPILE_CASE_NAMES,
-        metavar="NAME",
-        help=("filter: keep only the tests of this compile case"),
-    )
-    group.addoption(
         "--weights",
         action="append",
         default=[],
@@ -215,49 +202,39 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     if "model_spec" not in metafunc.fixturenames:
         return
     specs = _selected_specs(metafunc.config)
-    if "compile_case" in metafunc.fixturenames:
-        requested_compile = set(metafunc.config.getoption("--compile-case"))
+    if "run_case" in metafunc.fixturenames:
         requested_run = set(metafunc.config.getoption("--run-case"))
         requested_weights = set(metafunc.config.getoption("--weights"))
-        combinations: list[tuple[ModelSpec, CompileCase, RunCase, str]] = []
+        combinations: list[tuple[ModelSpec, RunCase, str]] = []
         for spec in specs:
-            for compile_name in spec.compile_cases:
-                if requested_compile and compile_name not in requested_compile:
+            for weights in spec.weights:
+                if requested_weights and weights not in requested_weights:
                     continue
-                for weights in spec.weights:
-                    if requested_weights and weights not in requested_weights:
-                        continue
-                    for run_name in spec.run_cases:
-                        if not requested_run or run_name in requested_run:
-                            combinations.append(
-                                (
-                                    spec,
-                                    COMPILE_CASES_BY_NAME[compile_name],
-                                    RUN_CASES_BY_NAME[run_name],
-                                    weights,
-                                )
-                            )
+                for run_name in spec.run_cases:
+                    if not requested_run or run_name in requested_run:
+                        combinations.append(
+                            (spec, RUN_CASES_BY_NAME[run_name], weights)
+                        )
         if not combinations:
             raise pytest.UsageError(
-                "no model/compile-case/run-case/weights combinations match "
-                "--model, --compile-case, --run-case and --weights"
+                "no model/run-case/weights combinations match "
+                "--model, --run-case and --weights"
             )
         metafunc.parametrize(
-            ("model_spec", "compile_case", "run_case", "weights"),
+            ("model_spec", "run_case", "weights"),
             [
                 _param(
                     metafunc.config,
                     spec,
                     spec,
-                    case,
                     run,
                     weights,
                     # Embedded weights keep the ids tests had before the
                     # weights modes existed, so their history carries on.
-                    id=f"{spec.name}-{case.name}-{run.name}"
+                    id=f"{spec.name}-{run.name}"
                     + ("-external" if weights == "external" else ""),
                 )
-                for spec, case, run, weights in combinations
+                for spec, run, weights in combinations
             ],
             scope="session",
         )

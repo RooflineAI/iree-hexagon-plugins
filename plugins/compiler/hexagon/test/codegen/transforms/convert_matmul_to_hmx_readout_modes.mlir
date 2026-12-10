@@ -5,7 +5,7 @@
 // The read-out mode of each HMX matmul is decided at conversion. With a +0.0
 // fill as init used only by the matmul, the read-out does not need the init:
 // an f32 result is overwritten into the fill's destination (overwrite), and a
-// result whose uses only round it to f16 is read out as f16 (narrow), its
+// result whose uses only round it to f16 is read out as f16, its
 // truncf absorbed.
 // Every other case stays accumulate. No mode leaves a fill behind, and the
 // destinations are the fill's or the consumer's.
@@ -38,7 +38,7 @@ func.func @overwrite_zero_fill(
 // CHECK-LABEL: func.func @narrow_into_consumer_destination(
 // CHECK-NOT:   xf32>
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
-// CHECK:       %[[RESULT:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<32x32xf16>) <mode = narrow>
+// CHECK:       %[[RESULT:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<32x32xf16>) <mode = overwrite>
 // CHECK-NOT:   linalg.generic
 // CHECK-NOT:   linalg.fill
 // CHECK:       return %[[RESULT]]
@@ -73,7 +73,7 @@ func.func @narrow_into_consumer_destination(
 // CHECK-LABEL: func.func @narrow_batch_matmul(
 // CHECK-NOT:   xf32>
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<8x32x32xf16>
-// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<8x32x32xf16>) <mode = narrow>
+// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<8x32x32xf16>) <mode = overwrite>
 // CHECK-NOT:   linalg.generic
 func.func @narrow_batch_matmul(
     %lhs: tensor<8x32x64xf16>, %rhs: tensor<8x64x32xf16>)
@@ -104,13 +104,13 @@ func.func @narrow_batch_matmul(
 
 // The truncf may be fused with other f16 work in the consumer, here a residual
 // add as in an LLM projection. The read-out goes into a new f16 VTCM value
-// (not filled: narrow does not read it), and the consumer takes it as f16.
+// (unfilled for overwrite), and the consumer takes it as f16.
 
 // CHECK-LABEL: func.func @narrow_fused_epilogue(
 // CHECK-SAME:    %{{[^:]+}}: tensor<32x64xf16>, %{{[^:]+}}: tensor<64x32xf16>, %[[RESIDUAL:[^:]+]]: tensor<32x32xf16>
 // CHECK-NOT:   xf32>
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
-// CHECK:       %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<32x32xf16>) <mode = narrow>
+// CHECK:       %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<32x32xf16>) <mode = overwrite>
 // CHECK:       linalg.generic {{.*}} ins(%[[READ]], %[[RESIDUAL]] : tensor<32x32xf16>, tensor<32x32xf16>)
 // CHECK-NEXT:  ^bb0(%[[IN:.+]]: f16, %[[RES:.+]]: f16, %{{.+}}: f16):
 // CHECK-NEXT:    %[[SUM:.+]] = arith.addf %[[IN]], %[[RES]] : f16
@@ -151,7 +151,7 @@ func.func @narrow_fused_epilogue(
 
 // CHECK-LABEL: func.func @narrow_multiple_consumers(
 // CHECK-NOT:   xf32>
-// CHECK:       %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} <mode = narrow> {{.*}} -> tensor<32x32xf16>
+// CHECK:       %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} <mode = overwrite> {{.*}} -> tensor<32x32xf16>
 // CHECK:       linalg.generic {{.*}} ins(%[[READ]] : tensor<32x32xf16>)
 // CHECK:       linalg.generic {{.*}} ins(%[[READ]] : tensor<32x32xf16>)
 // CHECK-NEXT:  ^bb0(%[[IN:.+]]: f16, %{{.+}}: f16):
@@ -200,7 +200,7 @@ func.func @narrow_multiple_consumers(
 // CHECK-LABEL: func.func @narrow_bounded_dynamic_boundary(
 // CHECK:       %[[N:.+]] = affine.min
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty(%[[N]]) : tensor<64x?xf16>
-// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<64x?xf16>) <mode = narrow>
+// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<64x?xf16>) <mode = overwrite>
 // CHECK-NOT:   arith.truncf
 func.func @narrow_bounded_dynamic_boundary(
     %lhs: tensor<64x64xf16>, %rhs: tensor<64x128xf16>, %bias: tensor<64x?xf16>,
@@ -235,14 +235,14 @@ func.func @narrow_bounded_dynamic_boundary(
 
 // -----
 
-// An f16 result with a +0.0 init is the f16 read-out itself: narrow, into the
+// An f16 result with a +0.0 init is the f16 read-out itself: overwrite into the
 // fill's destination. It equals accumulate on that +0.0-filled f16
 // destination up to the sign of zero (+0.0 + -0.0 is +0.0).
 
 // CHECK-LABEL: func.func @narrow_f16_result(
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
 // CHECK-NOT:   linalg.fill
-// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<32x32xf16>) <mode = narrow>
+// CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<32x32xf16>) <mode = overwrite>
 func.func @narrow_f16_result(
     %lhs: tensor<32x64xf16>, %rhs: tensor<64x32xf16>) -> tensor<32x32xf16> {
   %zero = arith.constant 0.0 : f16
@@ -302,7 +302,7 @@ func.func @overwrite_into_loop_output(
 // CHECK-LABEL: func.func @narrow_consumer_outside_vtcm(
 // CHECK-NOT:   xf32>
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
-// CHECK:       %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<32x32xf16>) <mode = narrow>
+// CHECK:       %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<32x32xf16>) <mode = overwrite>
 // CHECK:       linalg.generic {{.*}} ins(%[[READ]] : tensor<32x32xf16>)
 // CHECK-NEXT:  ^bb0(%[[IN:.+]]: f16, %{{.+}}: f16):
 // CHECK-NEXT:    linalg.yield %[[IN]] : f16
@@ -340,7 +340,7 @@ func.func @narrow_consumer_outside_vtcm(
 // CHECK-LABEL: func.func @narrow_into_loop_output_slice(
 // CHECK:       scf.forall (%[[B:.+]]) in (4) shared_outs(%[[SHARED:.+]] = %{{.+}})
 // CHECK:         %[[SLICE:.+]] = tensor.extract_slice %[[SHARED]][%[[B]], 0, 0] [1, 32, 32]
-// CHECK:         %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[SLICE]] : tensor<1x32x32xf16>) <mode = narrow>
+// CHECK:         %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[SLICE]] : tensor<1x32x32xf16>) <mode = overwrite>
 // CHECK-NOT:     linalg.generic
 // CHECK:         tensor.parallel_insert_slice %[[READ]] into %[[SHARED]][%[[B]], 0, 0] [1, 32, 32]
 // CHECK-NOT:   xf32>
@@ -393,7 +393,7 @@ func.func @narrow_into_loop_output_slice(
 
 // CHECK-LABEL: func.func @narrow_transposing_consumer(
 // CHECK:       scf.forall
-// CHECK:         iree_hexagon.hmx.tensor_unpack {{.*}} outs(%{{.*}} : tensor<32x1x32xf16>) <mode = narrow, permutation = [1, 0, 2]>
+// CHECK:         iree_hexagon.hmx.tensor_unpack {{.*}} outs(%{{.*}} : tensor<32x1x32xf16>) <mode = overwrite, permutation = [1, 0, 2]>
 // CHECK-NOT:     linalg.generic
 // CHECK-NOT:     arith.truncf
 // CHECK-NOT:   xf32>
@@ -609,7 +609,7 @@ func.func @accumulate_split_k(
 // CHECK:       %[[FIRST:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[INIT]] : tensor<32x32xf32>) <mode = overwrite>
 // CHECK:       %[[SECOND:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[FIRST]] : tensor<32x32xf32>) <mode = accumulate>
 // CHECK:       arith.truncf
-// CHECK-NOT:   <mode = narrow>
+// CHECK-NOT:   iree_hexagon.hmx.tensor_unpack {{.*}} -> tensor<32x32xf16>
 func.func @split_k_selected_order(
     %lhs: tensor<32x128xf16>, %rhs: tensor<128x32xf16>, %low_first: i1)
     -> tensor<32x32xf16> {

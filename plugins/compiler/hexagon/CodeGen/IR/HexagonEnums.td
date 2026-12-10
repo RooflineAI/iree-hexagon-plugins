@@ -95,20 +95,16 @@ def IREEHexagon_HmxReadoutAccumulate :
     I32EnumAttrCase<"Accumulate", 0, "accumulate">;
 def IREEHexagon_HmxReadoutOverwrite :
     I32EnumAttrCase<"Overwrite", 1, "overwrite">;
-def IREEHexagon_HmxReadoutNarrow :
-    I32EnumAttrCase<"Narrow", 2, "narrow">;
 
 def IREEHexagon_HmxReadoutMode :
     IREEHexagon_I32EnumAttr<"HmxReadoutMode",
                             "How an HMX unpack writes its destination", [
-      IREEHexagon_HmxReadoutAccumulate, IREEHexagon_HmxReadoutOverwrite,
-      IREEHexagon_HmxReadoutNarrow
+      IREEHexagon_HmxReadoutAccumulate, IREEHexagon_HmxReadoutOverwrite
     ]> {
   let description = [{
     `accumulate`: destination += read-out, the read-out widened to an f32
     destination or added in f16 to an f16 one. The destination is read.
-    `overwrite`: f32 destination = widened read-out. Not read.
-    `narrow`: f16 destination = read-out, stored without conversion. Not read.
+    `overwrite`: store the read-out in the destination element type.
   }];
 }
 

@@ -214,3 +214,27 @@ func.func @mixed_readout_bias() {
       outs(%acc : memref<16x32x2xf16, 1>)
   return
 }
+
+// -----
+
+// Both matmuls request the same bias. The call may reprogram the hardware.
+// CHECK-LABEL: func.func @call_clobbers_uniform_bias(
+// CHECK: iree_hexagon.hmx.acc.setup_read %[[CFG:[^ ]+]] <bias = -1.000000e+00>
+// CHECK: iree_hexagon.hmx.acc.read
+// CHECK: call @clobber
+// CHECK: iree_hexagon.hmx.acc.setup_read %[[CFG]] <bias = -1.000000e+00>
+// CHECK: iree_hexagon.hmx.acc.read
+func.func private @clobber()
+func.func @call_clobbers_uniform_bias() {
+  %lhs = hexagonmem.alloc() <alignment = 2048> : memref<1x1x16x32x2xf16, 1>
+  %rhs = hexagonmem.alloc() <alignment = 2048> : memref<1x1x16x32x2xf16, 1>
+  %acc = hexagonmem.alloc() <alignment = 2048> : memref<16x32x2xf16, 1>
+  iree_hexagon.hmx.matmul
+      ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <bias = -1.0>
+  func.call @clobber() : () -> ()
+  iree_hexagon.hmx.matmul
+      ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <bias = -1.0>
+  return
+}

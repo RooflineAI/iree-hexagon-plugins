@@ -16,3 +16,16 @@ func.func @reject_untiled_output_grid(
       outs(%acc : memref<2x3x16x32x2xf16, 1>)
   return
 }
+
+// -----
+
+func.func @reject_mixed_accumulator_levels(
+    %config: memref<2048xi8, 1>,
+    %tile: memref<1x1x16x32x2xf16, 1>) {
+  // expected-error @+1 {{cannot mix HMX accumulator primitives with hmx.matmul before expansion}}
+  iree_hexagon.hmx.acc.setup_read %config <bias = 1.0> : memref<2048xi8, 1>
+  iree_hexagon.hmx.matmul
+      ins(%tile, %tile : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>)
+      outs(%tile : memref<1x1x16x32x2xf16, 1>) <bias = -1.0>
+  return
+}

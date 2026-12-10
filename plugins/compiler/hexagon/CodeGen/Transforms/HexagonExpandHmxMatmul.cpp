@@ -6,7 +6,7 @@
 
 // Expands the bufferized `iree_hexagon.hmx.matmul` into the HMX primitives.
 // Runs after bufferization and only expands: every data buffer (packed grids,
-// the read-out tile) was allocated, and aligned, before bufferization.
+// the read-out grid) already has storage.
 //
 // The op covers one 32x32 output tile, all of K:
 //
@@ -176,8 +176,19 @@ struct HexagonExpandHmxMatmulPass final
     rewriter.setInsertionPoint(op);
     // The read-out goes straight into the accumulator buffer, which exists
     // since bufferization: the one-tile grid's tile, or the rank-3 tile itself.
-    // Its alignment was set where it was allocated, and is proven by
-    // HexagonVerifyHmxRuntimeABIPass.
+    // Bufferization can expose the grid only after folding loop-carried
+    // buffers. Request its instruction alignment on the concrete allocation.
+    // The ABI verifier independently proves the alignment of the tile view.
+    Value base = originalAcc;
+    while (Value source = IREE::Hexagon::getHmxMemRefViewSource(base))
+      base = source;
+    if (auto alloc = base.getDefiningOp<hexagonmem::AllocOp>()) {
+      if (alloc.getAlignment() < IREE::Hexagon::kHmxAlignment)
+        rewriter.modifyOpInPlace(alloc, [&] {
+          alloc.setAlignmentAttr(
+              rewriter.getI64IntegerAttr(IREE::Hexagon::kHmxAlignment));
+        });
+    }
     Value acc = accTy.getRank() >= IREE::Hexagon::kHmxTileGridRank
                     ? createAccumulatorReadSubview(rewriter, loc, originalAcc,
                                                    batchRank)

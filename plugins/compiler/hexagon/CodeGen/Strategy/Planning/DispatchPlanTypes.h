@@ -122,6 +122,7 @@ struct PlanningOptions {
   /// VTCM bytes of the target. No HMX tile the search counts exceeds it.
   int64_t vtcmCapacityBytes;
   bool enableHmxMatmul;
+  bool deferHmxUnpack = false;
 };
 
 class DecisionTrace;
@@ -138,6 +139,7 @@ struct PlanningContext {
 /// root's lowering config and applied before the other stages by the VTCM
 /// tiling pass.
 struct VTCMPlan {
+  bool unpackAfterHmx = false;
   llvm::SmallVector<int64_t, 2> packAtHmx;
   llvm::SmallVector<TileDecision> tileSizes;
 };

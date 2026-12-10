@@ -217,13 +217,15 @@ static FailureOr<Operation *> tileRootAndFuseProducerConsumer(
       FrozenRewritePatternSet(std::move(cleanupPatterns));
 
   llvm::SmallDenseSet<Value, 2> packsToFuse;
+  bool tileMatmulRoot = false;
   if (tilingLevel == IREE::Hexagon::TilingLevel::HmxTiles) {
-    auto unpack =
-        dyn_cast<IREE::Hexagon::TensorHmxUnpackOp>(rootOp.getOperation());
-    auto matmul = unpack
-                      ? unpack.getSource()
-                            .getDefiningOp<IREE::Hexagon::TensorHmxMatmulOp>()
-                      : nullptr;
+    auto matmul =
+        dyn_cast<IREE::Hexagon::TensorHmxMatmulOp>(rootOp.getOperation());
+    tileMatmulRoot = bool(matmul);
+    if (auto unpack =
+            dyn_cast<IREE::Hexagon::TensorHmxUnpackOp>(rootOp.getOperation()))
+      matmul =
+          unpack.getSource().getDefiningOp<IREE::Hexagon::TensorHmxMatmulOp>();
     auto config = getLoweringConfig<IREE::Hexagon::LoweringConfigAttr>(rootOp);
     if (matmul && config && config.getPackAtHmx())
       for (int64_t index : config.getPackAtHmx().asArrayRef())
@@ -275,7 +277,9 @@ static FailureOr<Operation *> tileRootAndFuseProducerConsumer(
   }
   SmallVector<LoopLikeOpInterface> tilingLoops = tiledResults->loops;
 
-  if (!onlyFuseProducerInputOperands) {
+  // A configured HMX matmul yields packed tiles for a deferred unpack.
+  // Fusing its consumer here would undo that scheduling decision.
+  if (!onlyFuseProducerInputOperands && !tileMatmulRoot) {
     FailureOr<std::queue<Operation *>> newFusionOpportunities =
         fuseConsumersIntoForall(
             rewriter, *rootTiledOp, tilingLoops,

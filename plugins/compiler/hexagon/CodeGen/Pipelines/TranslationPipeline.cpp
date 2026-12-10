@@ -81,6 +81,14 @@ static llvm::cl::opt<bool> clHexagonEnableHmxMatmul(
                    "the HMX (tensor unit) expert pipeline."),
     llvm::cl::init(false));
 
+static llvm::cl::opt<bool> clHexagonDeferHmxUnpack(
+    "iree-hexagon-defer-hmx-unpack",
+    llvm::cl::desc("Experimentally unpack an unbatched HMX output grid after "
+                   "the HMX tile loop when the packed grid fits in VTCM"),
+    llvm::cl::init(false));
+
+bool isHexagonDeferredHmxUnpackEnabled() { return clHexagonDeferHmxUnpack; }
+
 bool isHexagonVTCMTilingEnabled() { return clHexagonEnableVTCMTiling; }
 
 int64_t getHexagonVTCMTileBudgetBytes() { return clHexagonVTCMTileBudgetBytes; }

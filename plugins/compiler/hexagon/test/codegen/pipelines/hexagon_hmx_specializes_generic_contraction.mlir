@@ -12,6 +12,18 @@
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, builtin.module(func.func(iree-hexagon-lower-executable-target)))))' \
 // RUN:   %s | FileCheck %s --check-prefix=LOWERED
 
+// RUN: iree-opt --iree-hexagon-enable-hmx-matmul --iree-hexagon-defer-hmx-unpack \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
+// RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-expand-hmx-matmul \
+// RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=DEFERRED
+//
+// The readout grid is a single aligned allocation. Each completed matmul
+// writes one tile. The unpack consumes the whole grid in one call.
+// DEFERRED-LABEL: IR Dump After HexagonExpandHmxMatmulPass
+// DEFERRED: %[[GRID:[a-z0-9_]+]] = hexagonmem.alloc() <alignment = 2048> : memref<8x4x16x32x2xf16, 1>
+// DEFERRED: iree_hexagon.hmx.acc.read
+// DEFERRED: iree_hexagon.hmx.unpack ins(%[[GRID]] : memref<8x4x16x32x2xf16, 1>)
+
 // K stays whole in the VTCM stage and untiled in the vector stage: HMX packing
 // consumes it. Within the 4 MiB HMX budget, which counts the packed grids, N
 // is tiled to 128.

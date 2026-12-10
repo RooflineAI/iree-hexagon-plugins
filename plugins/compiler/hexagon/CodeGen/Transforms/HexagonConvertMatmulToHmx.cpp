@@ -17,9 +17,9 @@
 // the unpack preserves the logical output shape. The batch stays a dimension of
 // the HMX ops: one pack per operand covers every batch of the VTCM tile, and
 // the batch kernels take slices at any element address, so batches of any
-// shape can share a VTCM tile. The unpack receives a lowering config over
-// [batch?, M tiles, N tiles] and becomes the root that tiles and fuses the HMX
-// matmul producer.
+// shape can share a VTCM tile. The root is in the [batch?, M tiles, N tiles]
+// domain. Tiling unpack fuses matmul, while tiling matmul retains its packed
+// output grid for one unpack after the loop.
 
 #include "hexagon/CodeGen/IR/HexagonOps.h"
 #include "hexagon/CodeGen/IR/HmxContracts.h"
@@ -240,14 +240,14 @@ analyzeHmxMatmul(linalg::LinalgOp linalgOp) {
 }
 
 static IREE::Hexagon::LoweringConfigAttr
-getHmxUnpackLoweringConfig(Operation *matmul, int64_t batchRank) {
+getHmxGridLoweringConfig(Operation *matmul, int64_t batchRank) {
   auto *context = matmul->getContext();
   llvm::SmallVector<NamedAttribute> items;
   using Config = IREE::Hexagon::LoweringConfigAttr;
   if (auto config = getLoweringConfig<Config>(matmul))
     if (auto packAtHmx = config.getPackAtHmx())
       items.emplace_back(Config::kPackAtHmx, packAtHmx);
-  // Preserve the root-anchor marker in the HMX unpack domain:
+  // Preserve the root-anchor marker in the HMX output-grid domain:
   // [batch?, m_tile, n_tile].
   items.emplace_back(IREE::Hexagon::getTilingLevelName(
                          IREE::Hexagon::TilingLevel::DistributionTiles),
@@ -375,8 +375,13 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   auto unpack = IREE::Hexagon::TensorHmxUnpackOp::create(
       rewriter, loc, TypeRange{destination.getType()}, hmxMatmul.getResult(),
       destination, mode, permutation);
-  setLoweringConfig(unpack,
-                    getHmxUnpackLoweringConfig(matmulOp, info.batchRank));
+  using Config = IREE::Hexagon::LoweringConfigAttr;
+  auto config = getLoweringConfig<Config>(matmulOp);
+  bool deferUnpack = !info.batchRank && config &&
+                     config.getConfig().get(Config::kUnpackAfterHmx);
+  setLoweringConfig(deferUnpack ? hmxMatmul.getOperation()
+                                : unpack.getOperation(),
+                    getHmxGridLoweringConfig(matmulOp, info.batchRank));
 
   if (truncfCopy) {
     // The consumer's result is the read-out.

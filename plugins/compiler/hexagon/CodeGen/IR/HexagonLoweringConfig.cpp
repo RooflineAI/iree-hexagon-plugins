@@ -54,6 +54,11 @@ LoweringConfigAttr::verify(function_ref<InFlightDiagnostic()> emitError,
                               "input indices 0 or 1";
       continue;
     }
+    if (item.getName() == kUnpackAfterHmx) {
+      if (!isa<UnitAttr>(item.getValue()))
+        return emitError() << "unpack_after_hmx expects a unit attribute";
+      continue;
+    }
     if (!llvm::is_contained(tilingLevelNames, item.getName().getValue()))
       return emitError() << "unknown Hexagon tiling stage " << item.getName();
     auto level =
@@ -82,15 +87,7 @@ Attribute LoweringConfigAttr::parse(AsmParser &parser, Type) {
           AsmParser::Delimiter::LessGreater, [&]() -> ParseResult {
             std::string key;
             SmallVector<int64_t> sizes;
-            if (parser.parseKeywordOrString(&key) || parser.parseEqual() ||
-                parser.parseCommaSeparatedList(AsmParser::Delimiter::Square,
-                                               [&]() {
-                                                 int64_t size;
-                                                 if (parser.parseInteger(size))
-                                                   return failure();
-                                                 sizes.push_back(size);
-                                                 return success();
-                                               }))
+            if (parser.parseKeywordOrString(&key))
               return failure();
             if (llvm::any_of(items, [&](NamedAttribute item) {
                   return item.getName().getValue() == key;
@@ -98,6 +95,20 @@ Attribute LoweringConfigAttr::parse(AsmParser &parser, Type) {
               return parser.emitError(parser.getCurrentLocation(),
                                       "duplicate Hexagon tiling stage ")
                      << key;
+            if (key == kUnpackAfterHmx) {
+              items.emplace_back(StringAttr::get(parser.getContext(), key),
+                                 UnitAttr::get(parser.getContext()));
+              return success();
+            }
+            if (parser.parseEqual() || parser.parseCommaSeparatedList(
+                                           AsmParser::Delimiter::Square, [&]() {
+                                             int64_t size;
+                                             if (parser.parseInteger(size))
+                                               return failure();
+                                             sizes.push_back(size);
+                                             return success();
+                                           }))
+              return failure();
             items.emplace_back(
                 StringAttr::get(parser.getContext(), key),
                 key == kPackAtHmx
@@ -114,7 +125,10 @@ Attribute LoweringConfigAttr::parse(AsmParser &parser, Type) {
 void LoweringConfigAttr::print(AsmPrinter &printer) const {
   printer << "<";
   llvm::interleaveComma(getConfig(), printer, [&](NamedAttribute item) {
-    printer << item.getName().getValue() << " = [";
+    printer << item.getName().getValue();
+    if (item.getName() == kUnpackAfterHmx)
+      return;
+    printer << " = [";
     if (item.getName() == kPackAtHmx) {
       llvm::interleaveComma(
           cast<DenseI64ArrayAttr>(item.getValue()).asArrayRef(), printer);
@@ -170,7 +184,9 @@ bool LoweringConfigAttr::hasWorkgroupTilingLevel() const {
 }
 
 std::optional<unsigned> LoweringConfigAttr::getNumTilingLevels() const {
-  return getConfig().size() - (getPackAtHmx() ? 1 : 0);
+  return llvm::count_if(getConfig(), [](NamedAttribute item) {
+    return isa<Codegen::LoweringConfigTilingLevelAttr>(item.getValue());
+  });
 }
 
 SmallVector<int64_t>

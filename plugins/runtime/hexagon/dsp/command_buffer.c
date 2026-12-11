@@ -1951,6 +1951,9 @@ hexa_cmd_buf_exec_buf(hexagon_dsp_command_buffer_t *command_buffer,
                                  command_buffer->num_const_bufs, page);
     }
     if (err != AEE_EWOULDBLOCK) {
+      if (page && err == AEE_SUCCESS) {
+        command_buffer->pages_constants = true;
+      }
       break;
     }
     __atomic_store_n(&command_buffer->pages_constants, true, __ATOMIC_RELAXED);

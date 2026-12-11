@@ -25,6 +25,22 @@ exported as two functions instead, `prefill` and `decode`. It needs a
 import records the model's tokenizer, and the prefill logits and tokens an
 eager greedy loop generates from the prompts, for iree-run-llm on the device to
 reproduce.
+
+Precision. The references come from torch running the model eagerly in its own
+dtype. For a float16 or bfloat16 tensor, torch's CPU kernels compute some ops
+in float32 and round the result once; the device computes what the MLIR says,
+in the dtype the MLIR says. Where the difference fails accuracy checks, the
+decomposition table below writes the op out with its float32 part explicit, so
+the MLIR asks the device for the same precision the reference had:
+
+  * attention (`model_dtype_attention`): QK^T and the value matmul in the
+    model dtype, scores, mask and softmax in float32;
+  * SiLU (`f32_silu`) and GELU (`f32_gelu`): in float32, rounded once to the
+    model dtype. In float16 the sigmoid inside SiLU of x < -9.7 is below the
+    smallest normal float16 (6.1e-5), and the device flushes it to zero.
+
+Everything else runs in the model dtype. The device numbers behind each
+choice are in the docstrings of these functions.
 """
 
 from __future__ import annotations
@@ -98,6 +114,10 @@ DEFAULT_DECOMPOSITIONS = [
     _aten._scaled_dot_product_attention_math.default,
     _aten._scaled_dot_product_flash_attention_for_cpu.default,
     _aten._safe_softmax,
+    # Activations in float32 for float16 and bfloat16 models, see f32_silu,
+    # f32_gelu and "Precision" at the top of this file.
+    _aten.silu.default,
+    _aten.gelu.default,
     # Attention masks are built from a boolean new_ones ANDed with the causal
     # mask. Left alone, new_ones imports as a torch.vtensor.literal of
     # tensor<i1> and __and__ as torch.aten.__and__.Tensor, neither of which
@@ -146,6 +166,48 @@ def _tool_versions() -> dict[str, str]:
         except importlib.metadata.PackageNotFoundError:
             versions[distribution] = "absent"
     return versions
+
+
+_NARROW_FLOATS = (torch.float16, torch.bfloat16)
+
+
+def f32_silu(x: torch.Tensor) -> torch.Tensor:
+    """`silu`, x * sigmoid(x), computed in float32 for a float16 or bfloat16
+    input and rounded once, as torch's CPU kernel does.
+
+    Computed in float16 on the device, sigmoid(x) for x < -9.7 is below the
+    smallest normal float16 (6.1e-5) and is flushed to zero, so SiLU returns 0
+    where it should be about -1e-4 to -3e-3. An LLM's MLP has thousands of
+    such gates per token, and the down projection amplifies the lost
+    contributions. Measured on the device: Qwen3-4B-Thinking-2507's prefill
+    logits went from 1.27% to 0.24% relative L2 off the reference,
+    Qwen3-4B's from 0.23% to 0.13%, with no slower prefill or decode.
+    """
+    if x.dtype not in _NARROW_FLOATS:
+        return x * torch.sigmoid(x)
+    wide = x.float()
+    return (wide * torch.sigmoid(wide)).to(x.dtype)
+
+
+def f32_gelu(x: torch.Tensor, approximate: str = "none") -> torch.Tensor:
+    """`gelu`, with the erf or tanh formula, computed in float32 for a float16
+    or bfloat16 input and rounded once, as torch's CPU kernel does.
+
+    The same reason as `f32_silu`: the float16 formula loses the small
+    negative tail (1 + erf or 1 + tanh of a large negative input). Measured on
+    the device: gemma-3-4b-it's vision encoder (GELU-tanh) went from 1.11% to
+    0.96% relative L2 off the reference. Which part of the formula loses the
+    precision on the device was not isolated.
+    """
+    if approximate not in ("none", "tanh"):
+        raise ValueError(f"unsupported: approximate={approximate!r}")
+    wide = x.float() if x.dtype in _NARROW_FLOATS else x
+    if approximate == "tanh":
+        inner = math.sqrt(2.0 / math.pi) * (wide + 0.044715 * wide * wide * wide)
+        out = 0.5 * wide * (1.0 + torch.tanh(inner))
+    else:
+        out = 0.5 * wide * (1.0 + torch.erf(wide * (1.0 / math.sqrt(2.0))))
+    return out.to(x.dtype)
 
 
 def model_dtype_attention(
@@ -213,7 +275,9 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
         to inline (`aten.conv2d.default`, `aten.__and__.Tensor`).
 
     `aten.scaled_dot_product_attention` is the exception: it decomposes to
-    `model_dtype_attention`, not torch's f32 math kernel.
+    `model_dtype_attention`, not torch's f32 math kernel. `aten.silu` and
+    `aten.gelu` too: they decompose to `f32_silu` and `f32_gelu`. See
+    "Precision" at the top of this file.
     """
     table = dict(current_aot_decompositions())
     table.update(get_decompositions(ops))
@@ -223,6 +287,10 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
             table[op] = _get_decomp_for_cia(op)
     if _aten.scaled_dot_product_attention.default in ops:
         table[_aten.scaled_dot_product_attention.default] = model_dtype_attention
+    if _aten.silu.default in ops:
+        table[_aten.silu.default] = f32_silu
+    if _aten.gelu.default in ops:
+        table[_aten.gelu.default] = f32_gelu
     return table
 
 

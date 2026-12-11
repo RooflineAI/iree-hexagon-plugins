@@ -1,6 +1,7 @@
 // RUN: iree-opt --split-input-file --pass-pipeline='builtin.module(func.func(torch-decompose-complex-ops))' %s | FileCheck %s
 
-// Torch input decompositions fixed by patches/torch-mlir/.
+// Torch input decompositions fixed by patches/torch-mlir/. Delete each case
+// once its patch is upstream and dropped from patches/torch-mlir/.
 
 // An f16 layer norm accumulates in f32, as PyTorch's kernels do. In f16, the
 // sum behind mean(x) overflows for a row of 1024 values around 100, and the

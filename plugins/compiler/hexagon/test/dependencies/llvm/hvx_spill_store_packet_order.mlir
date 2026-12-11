@@ -9,6 +9,9 @@
 // one packet, so the spill overwrote the element and the copy wrote zeros.
 // This checks that no packet holds both an HVX store to the stack and a
 // scalar store at an immediate offset (the element store).
+//
+// The bug is in LLVM's Hexagon packetizer, not in this plugin. Delete this
+// test once upstream LLVM has a test for it.
 
 // RUN: rm -rf %t
 // RUN: mkdir %t

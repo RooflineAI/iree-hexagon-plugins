@@ -37,6 +37,7 @@ iree_cc_library(
     "executable_cache.h"
     "mem_alloc.c"
     "mem_alloc.h"
+    "mem_alloc_sizes.h"
     "profiler.c"
     "profiler.h"
     "rpc_types.c"

@@ -10,14 +10,11 @@
 #include <iree/base/config.h>
 
 #include "hexagon/api.h"
+#include "hexagon/mem_alloc_sizes.h"
 #include "hexagon/serialize/rpc_types.h"
 #include "iree/base/api.h"
 #include "iree/base/status.h"
 #include "rpc_types.h"
-
-/** alignment (in bytes) of all Hexagon memory allocations (e.g. used for
- * buffers passed to dispatches), supposed to match size of vector register */
-#define IREE_HAL_HEXAGON_MEM_ALLOC_ALIGN (128)
 
 /// A {Qualcomm Hexagon} memory allocation.
 typedef struct iree_hal_hexagon_mem_alloc_s iree_hal_hexagon_mem_alloc_t;
@@ -28,7 +25,7 @@ typedef struct iree_hal_hexagon_mem_alloc_s iree_hal_hexagon_mem_alloc_t;
 iree_status_t iree_hal_hexagon_mem_alloc_create(
     iree_allocator_t host_allocator, iree_hal_hexagon_domain_id_t domain_id,
     rpc_session_handle_t rpc_session_handle, iree_device_size_t size,
-    iree_hal_hexagon_mem_alloc_t **out_alloc);
+    uint64_t max_class_size, iree_hal_hexagon_mem_alloc_t **out_alloc);
 
 /// Retain a {Qualcomm Hexagon} memory allocation - increase ref counter.
 void iree_hal_hexagon_mem_alloc_retain(iree_hal_hexagon_mem_alloc_t *alloc);

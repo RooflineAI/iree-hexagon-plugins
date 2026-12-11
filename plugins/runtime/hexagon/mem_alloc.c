@@ -6,8 +6,6 @@
 
 #include "hexagon/mem_alloc.h"
 
-#include <limits.h>
-
 #include <iree/base/status.h>
 
 #include "AEEStdErr.h"
@@ -38,7 +36,7 @@ struct iree_hal_hexagon_mem_alloc_s {
 iree_status_t iree_hal_hexagon_mem_alloc_create(
     iree_allocator_t host_allocator, iree_hal_hexagon_domain_id_t domain_id,
     rpc_session_handle_t rpc_session_handle, iree_device_size_t size,
-    iree_hal_hexagon_mem_alloc_t **out_alloc) {
+    uint64_t max_class_size, iree_hal_hexagon_mem_alloc_t **out_alloc) {
   IREE_ASSERT_ARGUMENT(out_alloc);
   *out_alloc = NULL;
 
@@ -95,9 +93,13 @@ iree_status_t iree_hal_hexagon_mem_alloc_create(
   // IREE_HAL_HEXAGON_MEM_ALLOC and make it IREE_HAL_HEXAGON_MEM_ALLOC bytes
   // larger than that.
 
-  iree_device_size_t alloc_size =
-      (size + 2 * IREE_HAL_HEXAGON_MEM_ALLOC_ALIGN - 1) &
-      ~(IREE_HAL_HEXAGON_MEM_ALLOC_ALIGN - 1);
+  int minimum = 0, preferred = 0;
+  if (!iree_hal_hexagon_mem_alloc_sizes(size, max_class_size, &minimum,
+                                       &preferred)) {
+    iree_allocator_free(host_allocator, alloc);
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "RPC allocation with vector guard exceeds INT_MAX");
+  }
 
   // Allocating memory shared among ARM host and DSP takes these steps:
   // 1) host_ptr = rpcmem_alloc()
@@ -109,43 +111,36 @@ iree_status_t iree_hal_hexagon_mem_alloc_create(
   // Using RPCMEM_DEFAULT_FLAGS results in cached and coherent memory on the
   // ARM side according to
   // Hexagon_SDK/6.3.0.0/docs/software/os/os_support_dsp.html#cache-management
-  if (alloc_size > INT_MAX) {
-    iree_allocator_free(host_allocator, alloc);
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "cannot allocate RPC memory bigger than INT_MAX (requested size might "
-        "have been increased due to alignment)");
+  // If the preferred extent cannot be allocated or registered, retry the
+  // original extent. Publish only the extent that was actually registered.
+  for (int extent = preferred;; extent = minimum) {
+    void *ptr = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS,
+                             extent);
+    if (!ptr) {
+      if (extent != minimum) continue;
+      iree_allocator_free(host_allocator, alloc);
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "out of RPC memory");
+    }
+    IREE_ASSERT(((uintptr_t)ptr & (IREE_HAL_HEXAGON_MEM_ALLOC_ALIGN - 1)) == 0,
+                "RPC memory pointer is not aligned as expected");
+    int fd = rpcmem_to_fd(ptr);
+    int err = fd == -1 ? AEE_EFAILED
+                       : fastrpc_mmap(domain_id, fd, ptr, 0, extent,
+                                      FASTRPC_MAP_FD_DELAYED);
+    if (err == AEE_SUCCESS) {
+      alloc->ptr_host = ptr;
+      alloc->alloc_size = extent;
+      alloc->fd = fd;
+      break;
+    }
+    rpcmem_free(ptr);
+    if (extent == minimum) {
+      iree_allocator_free(host_allocator, alloc);
+      return IREE_HAL_HEXAGON_MAKE_STATUS_FROM_DSP_ERR(
+          err, "cannot register RPC memory with DSP");
+    }
   }
-
-  void *ptr_host = rpcmem_alloc(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS,
-                                (int)alloc_size);
-  if (!ptr_host) {
-    iree_allocator_free(host_allocator, alloc);
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "out of RPC memory");
-  }
-
-  // Sanity-check that the beginning allocated memory is actually aligned to
-  // our needs.
-  IREE_ASSERT(((uintptr_t)ptr_host & (IREE_HAL_HEXAGON_MEM_ALLOC_ALIGN - 1)) ==
-                  0,
-              "RPC memory pointer is not aligned as expected");
-
-  alloc->ptr_host = ptr_host;
-  alloc->alloc_size = alloc_size;
-
-  // Register the allocation with the DSP without mapping it.
-  int fd = rpcmem_to_fd(ptr_host);
-  int dsp_err = fd == -1 ? AEE_EFAILED
-                         : fastrpc_mmap(domain_id, fd, ptr_host, 0, alloc_size,
-                                        FASTRPC_MAP_FD_DELAYED);
-  if (dsp_err != AEE_SUCCESS) {
-    rpcmem_free(ptr_host);
-    iree_allocator_free(host_allocator, alloc);
-    return IREE_HAL_HEXAGON_MAKE_STATUS_FROM_DSP_ERR(
-        dsp_err, "cannot register RPC memory with DSP");
-  }
-  alloc->fd = fd;
 
   *out_alloc = alloc;
   return iree_ok_status();

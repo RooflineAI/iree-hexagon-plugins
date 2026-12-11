@@ -32,6 +32,10 @@ IREE_FLAG(int32_t, hexagon_dsp_residency_budget_mib,
           "Max. MiB of buffers the Hexagon DSP keeps mapped. Unused ones are\n"
           "unmapped, least recently used first.");
 
+IREE_FLAG(bool, hexagon_paged_immutable_size_classes, false,
+          "Round nearly full, large immutable RPC buffers to equal mapping "
+          "sizes for models exceeding the DSP address-space budget.");
+
 static iree_status_t iree_hal_hexagon_apply_pmu_event_flags(
     iree_hal_hexagon_device_options_t *options) {
   const iree_flag_string_list_t list = FLAG_hexagon_pmu_events_list();
@@ -105,6 +109,8 @@ static iree_status_t iree_hal_hexagon_driver_factory_try_create(
         IREE_STATUS_INVALID_ARGUMENT,
         "hexagon_dsp_residency_budget_mib must be positive");
   }
+  options.default_device_options.paged_immutable_size_classes =
+      FLAG_hexagon_paged_immutable_size_classes;
   options.default_device_options.dsp_residency_budget_mib =
       (uint32_t)FLAG_hexagon_dsp_residency_budget_mib;
   if (FLAG_hexagon_profiler_extra_records_per_dispatch >= 0) {

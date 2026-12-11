@@ -383,8 +383,15 @@ iree_hal_hexagon_device_set_up(iree_hal_hexagon_domain_id_t domain_id,
         iree_hal_hexagon_pd_status_callback));
   }
 
+  // Reserve at least four mapping windows within the eviction budget so
+  // 512 MiB pooled weight slabs can share a uniform size class.
+  uint64_t max_immutable_class_size =
+      device->options.paged_immutable_size_classes
+          ? ((uint64_t)device->options.dsp_residency_budget_mib << 20) / 4
+          : 0;
   IREE_RETURN_IF_ERROR(iree_hal_hexagon_allocator_create(
-      device->host_allocator, device, &device->device_allocator));
+      device->host_allocator, device, max_immutable_class_size,
+      &device->device_allocator));
 
   // Initialize block pool.
   iree_arena_block_pool_initialize(4096, device->host_allocator,

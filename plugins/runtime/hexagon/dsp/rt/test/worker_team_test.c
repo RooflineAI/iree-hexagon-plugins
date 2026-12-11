@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "HAP_farf.h"
@@ -189,7 +190,68 @@ static int run(void *argument, uint32_t index, uint32_t worker,
   return out->fail && index == 3 ? 17 : 0;
 }
 
-int main(int argc, char **argv) {
+// Wrap both queues and reuse VTCM. The final partial descriptor and the
+// second, direct transfer must both be visible when a worker returns from
+// await. Vary the source so reusing a stale slot fails the comparison.
+#define STREAM_BYTES (128 * 1024 + 128)
+#define EXTRA_BYTES 128
+#define ENTRY_BYTES (STREAM_BYTES + EXTRA_BYTES)
+#define RING_BYTES (6 * (128 + 2) * 1024)
+static uint8_t inputs[7][ENTRY_BYTES] __attribute__((aligned(128)));
+
+static int ring_prepare(void *context, uint32_t index) {
+  hexagon_rt_vtcm_partition_t partition = {.task = context};
+  hexagon_executable_workgroup_state_t state = {.vtcm_partition = &partition};
+  if (!hexagon_runtime_ring_alloc(&state, ENTRY_BYTES, GROUPS))
+    return 0;
+  uint8_t *src = inputs[index % 7];
+  char *dst = partition.input_base;
+  uint32_t token = hexagon_runtime_ring_dma_start(&state, src, dst,
+                                                 STREAM_BYTES, false);
+  hexagon_runtime_workgroup_dma_save(&state, token, 0);
+  token = hexagon_runtime_ring_dma_start(
+      &state, src + STREAM_BYTES, dst + STREAM_BYTES, EXTRA_BYTES, false);
+  hexagon_runtime_workgroup_dma_save(&state, token, 0);
+  return 0;
+}
+
+static int no_prepare(void *context, uint32_t index, uint32_t worker,
+                      struct hexagon_rt_worker_s *self) {
+  return 0;
+}
+
+static int ring_run(void *context, uint32_t index, uint32_t worker,
+                    struct hexagon_rt_worker_s *self) {
+  hexagon_rt_vtcm_partition_t partition = {.worker = self};
+  hexagon_executable_workgroup_state_t state = {.vtcm_partition = &partition};
+  int err = hexagon_runtime_ring_acquire(&state, index, 0);
+  if (err)
+    return err;
+  hexagon_runtime_workgroup_dma_await(&state, 0);
+  int result = memcmp(partition.input_base, inputs[index % 7], ENTRY_BYTES);
+  hexagon_runtime_ring_release(&state);
+  return result ? 31 : 0;
+}
+
+static int test_ring(hexagon_rt_team_t *team, char *base) {
+  for (unsigned i = 0; i < 7; ++i)
+    for (unsigned j = 0; j < ENTRY_BYTES; ++j)
+      inputs[i][j] = i + j + (j >> 16);
+  hexagon_rt_team_task_t task = {.run = ring_run,
+                                 .prepare = no_prepare,
+                                 .ring_prepare = ring_prepare,
+                                 .context = &task,
+                                 .workgroups = GROUPS,
+                                 .workers = 4,
+                                 .ring = {.base = base, .cap = RING_BYTES}};
+  hexagon_rt_team_begin(team);
+  hexagon_rt_team_submit(team, &task);
+  hexagon_rt_team_end(team);
+  hexagon_rt_ring_drain(&task);
+  return task.error || task.ring.issued != GROUPS * 3 ? 31 : 0;
+}
+
+static int run_test(int argc, char **argv) {
   (void)argc;
   (void)argv;
   // A real token equal to the done token waits on its ring slot.
@@ -205,11 +267,13 @@ int main(int argc, char **argv) {
     return 1;
   }
   hexagon_rt_vtcm_partition_t storage;
-  hexagon_rt_acquire_vtcm_partition(TASK_WORDS * TASKS * sizeof(uint32_t),
+  _Static_assert(TASK_WORDS * TASKS * sizeof(uint32_t) <= RING_BYTES,
+                 "VTCM must also fit the pipeline test");
+  hexagon_rt_acquire_vtcm_partition(RING_BYTES,
                                     "worker pipeline test", &storage);
-  struct outputs outputs[TASKS];
-  hexagon_rt_team_task_t tasks[TASKS];
-  int result = 0;
+  static struct outputs outputs[TASKS];
+  static hexagon_rt_team_task_t tasks[TASKS];
+  int result = test_ring(team, (char *)storage.base);
   for (unsigned call = 0; call < 100 && !result; ++call) {
     memset(outputs, 0, sizeof(outputs));
     memset(tasks, 0, sizeof(tasks));
@@ -288,4 +352,39 @@ int main(int argc, char **argv) {
   hexagon_rt_release_vtcm_partition(NULL, &storage);
   printf("worker team: %s (%d)\n", result ? "FAIL" : "PASS", result);
   return result;
+}
+
+struct run_args {
+  int argc;
+  char **argv;
+  int rc;
+};
+
+static void run_thread(void *arg) {
+  struct run_args *args = arg;
+  args->rc = run_test(args->argc, args->argv);
+  qurt_thread_exit(0);
+}
+
+// The work runs on a thread that exits before run_main_on_hexagon unloads this
+// library: the DMA keeps its queue in that thread's TLS (calibrate.c).
+int main(int argc, char *argv[]) {
+  struct run_args args = {argc, argv, 1};
+  void *stack = memalign(128, (128 * 1024));
+  qurt_thread_attr_t attr;
+  qurt_thread_attr_init(&attr);
+  qurt_thread_attr_set_stack_addr(&attr, stack);
+  qurt_thread_attr_set_stack_size(&attr, (128 * 1024));
+  qurt_thread_attr_set_priority(&attr,
+                                qurt_thread_get_priority(qurt_thread_get_id()));
+  qurt_thread_t thread;
+  if (!stack || qurt_thread_create(&thread, &attr, run_thread, &args)) {
+    free(stack);
+    printf("cannot start a thread\n");
+    return 1;
+  }
+  int status;
+  qurt_thread_join(thread, &status);
+  free(stack);
+  return args.rc;
 }

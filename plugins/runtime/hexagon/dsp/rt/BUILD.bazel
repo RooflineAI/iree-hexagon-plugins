@@ -47,6 +47,7 @@ cc_library(
         "worker_team.c",
     ],
     hdrs = [
+        "dma.h",
         "profiler.h",
         "vtcm_partition.h",
         "worker_team.h",
@@ -87,7 +88,6 @@ cc_library(
     ],
     hdrs = [
         "async_runtime.h",
-        "dma.h",
         "memref_copy.h",
     ],
     includes = ["../../.."],

@@ -26,6 +26,7 @@ SYMBOLS = [
     "hexagon_runtime_vtcm_shared",
     "hexagon_runtime_vtcm_persistent",
     "hexagon_runtime_workgroup_stage",
+    "hexagon_runtime_ring_dma_start",
     "hexagon_runtime_workgroup_dma_save",
     "hexagon_runtime_workgroup_dma_await",
     "hexagon_runtime_workgroup_wait",

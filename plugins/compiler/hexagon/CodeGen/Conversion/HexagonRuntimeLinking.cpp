@@ -32,7 +32,7 @@ std::optional<RuntimeExecution> getRuntimeExecution(llvm::StringRef name) {
               kRingReleaseFnName},
              RuntimeExecution::Scalar)
       .Cases({"hexagon_runtime_dma_start", "hexagon_runtime_dma_wait",
-              "hexagon_runtime_dma2d_start",
+              "hexagon_runtime_ring_dma_start", "hexagon_runtime_dma2d_start",
               "hexagon_runtime_dma2d_start_counted",
               "hexagon_runtime_dma_finish"},
              RuntimeExecution::Scalar)
@@ -75,6 +75,7 @@ const llvm::StringSet<> &getHexagonRuntimeSymbolNames() {
   static const llvm::StringSet<> names = [] {
     llvm::StringSet<> set;
     set.insert(mlir::hexagon::getDMAStartFnName());
+    set.insert("hexagon_runtime_ring_dma_start");
     set.insert(mlir::hexagon::getDMA2DStartFnName());
     set.insert("hexagon_runtime_dma2d_start_counted");
     set.insert("hexagon_runtime_dma2d_start_now");

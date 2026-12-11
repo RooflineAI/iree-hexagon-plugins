@@ -26,9 +26,21 @@ typedef struct hexagon_rt_ring_entry_s {
   uint32_t reserved_bytes;
   uint32_t tokens[HEXAGON_RT_CHANNEL_TRANSFERS];
   uint32_t token_count;
+  // One large input may be issued in pieces. All other inputs use tokens.
+  uint8_t *src;
+  uint8_t *dst;
+  uint32_t remaining;
+  uint32_t pending;
+  bool bypass_src;
   uint32_t ready;
   uint32_t released;
 } hexagon_rt_ring_entry_t;
+
+#define HEXAGON_RT_CHUNKS 12u
+typedef struct hexagon_rt_chunk_s {
+  hexagon_rt_ring_entry_t *entry;
+  uint32_t token;
+} hexagon_rt_chunk_t;
 
 typedef struct hexagon_rt_ring_s {
   // Set by caller before submit (base == NULL disables the ring).
@@ -44,6 +56,11 @@ typedef struct hexagon_rt_ring_s {
   uint32_t next_wg;
   // Minimum free bytes needed before retrying ring_prepare (0 = try now).
   uint32_t needed_bytes;
+  // Master-only DMA queue, independent of workgroup retirement.
+  uint32_t issued;
+  uint32_t retired;
+  uint32_t cursor;
+  hexagon_rt_chunk_t chunks[HEXAGON_RT_CHUNKS];
   // Active ring_prepare() call state (master only).
   uint32_t active_idx;
   char *active_ptr;
@@ -193,6 +210,11 @@ void hexagon_runtime_workgroup_prepared(
 // in both calls. Ordinary tasks execute with state 1.
 uint32_t hexagon_runtime_workgroup_stage(
     const struct hexagon_executable_workgroup_state_t *workgroup_state);
+// Start a contiguous DDR input into VTCM for immediate channel 0 handoff.
+// The master may defer the transfer until other ring inputs are available.
+uint32_t hexagon_runtime_ring_dma_start(
+    const struct hexagon_executable_workgroup_state_t *state, void *src,
+    void *dst, uint32_t length, uint32_t bypass_src);
 // Transfer ownership of a DMA token to the current slot. Channel 0 is input
 // (prepare -> execute), channel 1 is output (execute -> slot reuse/drain).
 // A channel holds a workgroup's transfers, up to HEXAGON_RT_CHANNEL_TRANSFERS,

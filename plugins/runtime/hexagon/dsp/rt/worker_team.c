@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "hexagon/dsp/rt/worker_team.h"
+#include "hexagon/dsp/rt/dma.h"
 #include "hexagon/dsp/rt/profiler.h"
 #include "hexagon/dsp/rt/vtcm_partition.h"
 
@@ -12,11 +13,6 @@
 #include "HAP_farf.h"
 #include "HAP_perf.h"
 #include "qurt.h"
-
-// UserDMA runtime imports (rt/dma.h).
-#define HEXAGON_RT_DMA_ERROR (UINT32_MAX - 1u)
-extern void hexagon_runtime_dma_finish(uint32_t token);
-extern bool hexagon_runtime_dma_poll(uint32_t token);
 
 #define STACK_BYTES (64 * 1024)
 // An idle worker spins this long for the next task, then sleeps until the
@@ -499,10 +495,91 @@ static void master_ring_reclaim(hexagon_rt_ring_t *r) {
   }
 }
 
-static void master_ring_poll_dma(hexagon_rt_ring_t *r) {
+// Service a small window of consecutive workgroups. Round-robin 64 KiB
+// descriptors expose independent DDR streams without filling the DMA queue
+// with an entire tile. Only the master touches the queue and stream cursors.
+#define RING_CHUNK_BYTES (64u * 1024u)
+#define RING_WINDOW 6u
+
+static uint32_t start_input(void *src, void *dst, uint32_t length,
+                            bool bypass_src) {
+  int status = 0;
+  uint32_t token = hexagon_runtime_dma_start(src, 0, dst, 1, length,
+                                             bypass_src, true, &status);
+  return status ? HEXAGON_RT_DMA_ERROR : hexagon_rt_dma_token(token);
+}
+
+uint32_t hexagon_runtime_ring_dma_start(
+    const struct hexagon_executable_workgroup_state_t *state, void *src,
+    void *dst, uint32_t length, uint32_t bypass_src) {
+  if (!state->vtcm_partition->worker && length > RING_CHUNK_BYTES) {
+    hexagon_rt_team_task_t *task = state->vtcm_partition->task;
+    hexagon_rt_ring_t *r = &task->ring;
+    CHECK(r->base && r->alloc_called && !r->alloc_failed);
+    hexagon_rt_ring_entry_t *e = &r->entries[r->active_idx];
+    if (!e->remaining) {
+      e->src = src;
+      e->dst = dst;
+      e->remaining = length;
+      e->bypass_src = bypass_src;
+      // The master gates ready on this stream separately from the other
+      // tokens. The handoff has no additional descriptor to wait on.
+      return HEXAGON_RT_DMA_DONE;
+    }
+  }
+  return start_input(src, dst, length, bypass_src);
+}
+
+static void master_ring_stream(hexagon_rt_team_task_t *task) {
+  hexagon_rt_ring_t *r = &task->ring;
+  while (r->retired != r->issued) {
+    hexagon_rt_chunk_t *chunk = &r->chunks[r->retired % HEXAGON_RT_CHUNKS];
+    if (!hexagon_runtime_dma_poll(chunk->token))
+      break;
+    --chunk->entry->pending;
+    ++r->retired;
+  }
+  // An error stops preparation, but already published entries can have
+  // workers waiting for ready. Finish servicing them even on failure.
+  uint32_t count = r->head - r->poll_idx;
+  if (count > RING_WINDOW)
+    count = RING_WINDOW;
+  uint32_t idle = 0;
+  while (idle < count && r->issued - r->retired < HEXAGON_RT_CHUNKS) {
+    if (r->cursor >= count)
+      r->cursor = 0;
+    hexagon_rt_ring_entry_t *e =
+        &r->entries[(r->poll_idx + r->cursor++) & HEXAGON_RT_RING_MASK];
+    if (!e->remaining) {
+      ++idle;
+      continue;
+    }
+    idle = 0;
+    uint32_t bytes = e->remaining < RING_CHUNK_BYTES ? e->remaining
+                                                     : RING_CHUNK_BYTES;
+    uint32_t token = start_input(e->src, e->dst, bytes, e->bypass_src);
+    if (token == HEXAGON_RT_DMA_ERROR) {
+      record_error(task, AEE_EFAILED);
+      e->remaining = 0;
+      continue;
+    }
+    e->src += bytes;
+    e->dst += bytes;
+    e->remaining -= bytes;
+    ++e->pending;
+    r->chunks[r->issued++ % HEXAGON_RT_CHUNKS] =
+        (hexagon_rt_chunk_t){.entry = e, .token = token};
+  }
+}
+
+static void master_ring_poll_dma(hexagon_rt_team_task_t *task) {
+  hexagon_rt_ring_t *r = &task->ring;
+  master_ring_stream(task);
   while (r->poll_idx != r->head) {
     hexagon_rt_ring_entry_t *e =
         &r->entries[r->poll_idx & HEXAGON_RT_RING_MASK];
+    if (e->remaining || e->pending)
+      break;
     bool all_done = true;
     for (uint32_t i = 0; i < e->token_count; ++i) {
       if (!hexagon_runtime_dma_poll(e->tokens[i])) {
@@ -548,7 +625,7 @@ static bool master_ring_pump(hexagon_rt_team_task_t *task, uint32_t max_steps) {
     return false;
   master_ring_reclaim(r);
   if (r->needed_bytes && r->cap - r->used_bytes < r->needed_bytes) {
-    master_ring_poll_dma(r);
+    master_ring_poll_dma(task);
     return false;
   }
   r->needed_bytes = 0;
@@ -582,6 +659,7 @@ static bool master_ring_pump(hexagon_rt_team_task_t *task, uint32_t max_steps) {
     e->usable_bytes = 0;
     e->reserved_bytes = 0;
     e->token_count = 0;
+    e->remaining = e->pending = 0;
     __atomic_store_n(&e->ready, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&e->released, 0, __ATOMIC_RELAXED);
     r->active_idx = idx;
@@ -622,8 +700,12 @@ static bool master_ring_pump(hexagon_rt_team_task_t *task, uint32_t max_steps) {
     __atomic_store_n(&r->head, r->head + 1, __ATOMIC_RELEASE);
     __atomic_store_n(&r->next_wg, r->next_wg + 1, __ATOMIC_RELEASE);
     ++steps;
+    // Fill the scheduling window only when preparing a streamed input.
+    if (e->remaining && r->head - r->poll_idx < RING_WINDOW &&
+        steps == max_steps)
+      ++max_steps;
   }
-  master_ring_poll_dma(r);
+  master_ring_poll_dma(task);
   return steps > 0;
 }
 
@@ -631,6 +713,10 @@ void hexagon_rt_ring_drain(hexagon_rt_team_task_t *task) {
   hexagon_rt_ring_t *r = &task->ring;
   if (!r->base)
     return;
+  // On error the consumers may have stopped before polling completed.
+  // Never release VTCM with any submitted writes outstanding.
+  while (r->retired != r->issued)
+    hexagon_runtime_dma_finish(r->chunks[r->retired++ % HEXAGON_RT_CHUNKS].token);
   while (r->poll_idx != r->head) {
     hexagon_rt_ring_entry_t *e =
         &r->entries[r->poll_idx & HEXAGON_RT_RING_MASK];
@@ -648,7 +734,7 @@ static void poll_active_rings_dma(hexagon_rt_team_t *team) {
     hexagon_rt_team_task_t *task = team->tasks[t % HEXAGON_RT_TEAM_CAPACITY];
     if (task->ring.base) {
       master_ring_reclaim(&task->ring);
-      master_ring_poll_dma(&task->ring);
+      master_ring_poll_dma(task);
     }
   }
 }
@@ -818,6 +904,7 @@ void hexagon_rt_team_submit(hexagon_rt_team_t *team,
     __atomic_store_n(&task->ring.tail, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&task->ring.next_wg, 0, __ATOMIC_RELAXED);
     task->ring.needed_bytes = 0;
+    task->ring.issued = task->ring.retired = task->ring.cursor = 0;
     for (uint32_t i = 0; i < HEXAGON_RT_RING_CAPACITY; ++i) {
       __atomic_store_n(&task->ring.entries[i].workgroup, UINT32_MAX,
                        __ATOMIC_RELAXED);

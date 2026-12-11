@@ -535,13 +535,17 @@ static void iree_hal_hexagon_device_destroy(iree_hal_device_t *base_device) {
 
   iree_hal_channel_provider_release(device->channel_provider);
 
+  // Release the allocator while the DSP session is still open: a caching
+  // allocator still holds pooled buffers, and freeing them asks the DSP to
+  // unmap them (see iree_hal_hexagon_mem_alloc_release).
+  iree_hal_allocator_release(device->device_allocator);
+
   if (device->rpc_session_handle) {
     hexagon_dsp_close(device->rpc_session_handle);
   }
 
   iree_async_proactor_pool_release(device->proactor_pool);
   iree_arena_block_pool_deinitialize(&device->block_pool);
-  iree_hal_allocator_release(device->device_allocator);
 
   iree_allocator_free(host_allocator, device);
 
@@ -829,12 +833,14 @@ static iree_status_t iree_hal_hexagon_device_queue_dealloca(
 
   (void)device; // not yet used
 
-  // To get started, implement the functionality sequentially, outside of any
-  // queue.
+  // queue_alloca allocates synchronously, so there is no queue-ordered memory
+  // to give back: this is only a barrier. The caller still holds its reference
+  // to |buffer| and releases it later, which is what frees (or, with a caching
+  // allocator, pools) the memory. Deallocating here as well would free the
+  // buffer while it is still referenced.
   IREE_RETURN_IF_ERROR(iree_hal_semaphore_list_wait(
       wait_semaphore_list, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
-  iree_hal_allocator_deallocate_buffer(iree_hal_device_allocator(base_device),
-                                       buffer);
+  (void)buffer;
   IREE_RETURN_IF_ERROR(
       iree_hal_semaphore_list_signal(signal_semaphore_list, /*frontier=*/NULL));
   return iree_ok_status();
@@ -1114,17 +1120,10 @@ static iree_status_t iree_hal_hexagon_device_queue_execute(
 static iree_status_t
 iree_hal_hexagon_device_queue_flush(iree_hal_device_t *base_device,
                                     iree_hal_queue_affinity_t queue_affinity) {
-  iree_hal_hexagon_device_t *device = iree_hal_hexagon_device_cast(base_device);
-
-  // TODO(hexagon): though buffering queue operations is not recommended if any
-  // buffering has been performed it must be flushed here. Callers may be
-  // indicating that they are about to suspend themselves waiting for submitted
-  // work to complete.
-  (void)device;
-  iree_status_t status = iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                                          "queue flush not implemented");
-
-  return status;
+  // Nothing to flush: every queue operation runs when it is submitted.
+  (void)base_device;
+  (void)queue_affinity;
+  return iree_ok_status();
 }
 
 static iree_status_t iree_hal_hexagon_device_profiling_begin(

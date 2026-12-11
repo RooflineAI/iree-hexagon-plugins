@@ -27,6 +27,12 @@ typedef struct iree_hal_hexagon_executable_t {
   rpc_session_handle_t rpc_session_handle; // not owned, owner: device
   char *so_file_path;
   rpc_executable_handle_t rpc_executable_handle;
+  // The exported functions in export (ordinal) order, as listed by the DSP:
+  // their DSP function handles and names (pointing into name_storage).
+  iree_host_size_t function_count;
+  rpc_function_handle_t *function_handles;
+  iree_string_view_t *function_names;
+  char *name_storage;
 } iree_hal_hexagon_executable_t;
 
 static const iree_hal_executable_vtable_t iree_hal_hexagon_executable_vtable;
@@ -35,6 +41,65 @@ static iree_hal_hexagon_executable_t *
 iree_hal_hexagon_executable_cast(iree_hal_executable_t *base_value) {
   IREE_HAL_ASSERT_TYPE(base_value, &iree_hal_hexagon_executable_vtable);
   return (iree_hal_hexagon_executable_t *)base_value;
+}
+
+/// Fetches the export table (function handles and names) from the DSP, for
+/// the index-based reflection queries.
+static iree_status_t iree_hal_hexagon_executable_list_functions(
+    iree_hal_hexagon_executable_t *executable) {
+  // The DSP fills the buffers only if both are big enough. Start with a guess
+  // that fits most executables, and retry once with the reported sizes.
+  int capacity = 16;
+  int names_capacity = 1024;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+        executable->host_allocator,
+        (iree_host_size_t)capacity * sizeof(*executable->function_handles),
+        (void **)&executable->function_handles));
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+        executable->host_allocator, (iree_host_size_t)names_capacity,
+        (void **)&executable->name_storage));
+    int function_count = 0;
+    int names_length = 0;
+    int dsp_err = hexagon_dsp_executable_functions(
+        executable->rpc_session_handle, executable->rpc_executable_handle,
+        executable->function_handles, capacity, executable->name_storage,
+        names_capacity, &function_count, &names_length);
+    if (dsp_err != AEE_SUCCESS) {
+      return IREE_HAL_HEXAGON_MAKE_STATUS_FROM_DSP_ERR(
+          dsp_err, "could not list the executable's functions on DSP");
+    }
+    if (function_count <= capacity && names_length <= names_capacity) {
+      executable->function_count = (iree_host_size_t)function_count;
+      break;
+    }
+    // else: give the dsp larger buffers to fill in all information
+    iree_allocator_free(executable->host_allocator,
+                        executable->function_handles);
+    iree_allocator_free(executable->host_allocator, executable->name_storage);
+    executable->function_handles = NULL;
+    executable->name_storage = NULL;
+    if (attempt == 1) {
+      return iree_make_status(IREE_STATUS_INTERNAL,
+                              "the DSP's export table changed size");
+    }
+    capacity = iree_max(function_count, 1);
+    names_capacity = iree_max(names_length, 1);
+  }
+
+  if (executable->function_count == 0) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+      executable->host_allocator,
+      executable->function_count * sizeof(*executable->function_names),
+      (void **)&executable->function_names));
+  const char *name = executable->name_storage;
+  for (iree_host_size_t i = 0; i < executable->function_count; ++i) {
+    executable->function_names[i] = iree_make_cstring_view(name);
+    name += executable->function_names[i].size + 1;
+  }
+  return iree_ok_status();
 }
 
 static iree_status_t iree_hal_hexagon_executable_set_up(
@@ -91,7 +156,7 @@ static iree_status_t iree_hal_hexagon_executable_set_up(
         dsp_err, "could not load .so file on DSP");
   }
 
-  return iree_ok_status();
+  return iree_hal_hexagon_executable_list_functions(executable);
 }
 
 iree_status_t iree_hal_hexagon_executable_create(
@@ -163,7 +228,14 @@ iree_hal_hexagon_executable_destroy(iree_hal_executable_t *base_executable) {
   iree_allocator_t host_allocator = executable->host_allocator;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // TODO(hexagon): release any implementation resources.
+  if (executable->rpc_executable_handle) {
+    // Nothing to do on failure: destroy cannot report errors.
+    (void)hexagon_dsp_executable_close(executable->rpc_session_handle,
+                                       executable->rpc_executable_handle);
+  }
+  iree_allocator_free(host_allocator, executable->function_handles);
+  iree_allocator_free(host_allocator, executable->function_names);
+  iree_allocator_free(host_allocator, executable->name_storage);
   if (executable->so_file_path) {
     unlink(executable->so_file_path);
     iree_allocator_free(host_allocator, executable->so_file_path);
@@ -174,19 +246,13 @@ iree_hal_hexagon_executable_destroy(iree_hal_executable_t *base_executable) {
   IREE_TRACE_ZONE_END(z0);
 }
 
-// The IREE HAL VM module resolves executable functions by name at module init
-// (iree_hal_module_executable_lookup_function -> lookup_function_by_name). The
-// names are only known to the executable library loaded on the DSP, so the
-// lookup is forwarded to the DSP, which returns a DSP function handle. That
-// handle is the opaque function token and is passed back to the DSP in
-// dispatch commands.
-//
-// There is no host-side export table, so like the null driver template the
-// index-based reflection queries report no functions.
+// A function token is the function's index in the export table fetched from
+// the DSP at load time. Lookups by name and the reflection queries are served
+// from that table on the host; dispatch commands carry the function's DSP
+// handle (see iree_hal_hexagon_executable_get_rpc_function).
 static iree_host_size_t
 iree_hal_hexagon_executable_function_count(iree_hal_executable_t *base) {
-  (void)base;
-  return 0;
+  return iree_hal_hexagon_executable_cast(base)->function_count;
 }
 
 static iree_status_t iree_hal_hexagon_executable_lookup_function_by_name(
@@ -194,43 +260,57 @@ static iree_status_t iree_hal_hexagon_executable_lookup_function_by_name(
     iree_hal_executable_function_t *out_function) {
   iree_hal_hexagon_executable_t *executable =
       iree_hal_hexagon_executable_cast(base);
+  for (iree_host_size_t i = 0; i < executable->function_count; ++i) {
+    if (iree_string_view_equal(executable->function_names[i], name)) {
+      *out_function = iree_hal_executable_function_from_index((uint32_t)i);
+      return iree_ok_status();
+    }
+  }
   *out_function = iree_hal_executable_function_invalid();
+  return iree_make_status(IREE_STATUS_NOT_FOUND,
+                          "no hexagon export named '%.*s'", (int)name.size,
+                          name.data);
+}
 
-  // The RPC interface needs a NUL-terminated name.
-  char *name_cstr = NULL;
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(
-      executable->host_allocator, name.size + 1, (void **)&name_cstr));
-  memcpy(name_cstr, name.data, name.size);
-  name_cstr[name.size] = '\0';
-
-  rpc_function_handle_t function_handle = 0;
-  int dsp_err = hexagon_dsp_executable_lookup_function(
-      executable->rpc_session_handle, executable->rpc_executable_handle,
-      name_cstr, &function_handle);
-  iree_allocator_free(executable->host_allocator, name_cstr);
-  if (dsp_err == AEE_ERESOURCENOTFOUND) {
+static iree_status_t
+iree_hal_hexagon_executable_check_function(iree_hal_hexagon_executable_t *e,
+                                           iree_hal_executable_function_t f) {
+  if (!iree_hal_executable_function_is_index_in_range(f, e->function_count)) {
     return iree_make_status(IREE_STATUS_NOT_FOUND,
-                            "no hexagon export named '%.*s'", (int)name.size,
-                            name.data);
+                            "no hexagon export for function token %" PRIu64,
+                            f.value);
   }
-  if (dsp_err != AEE_SUCCESS) {
-    return IREE_HAL_HEXAGON_MAKE_STATUS_FROM_DSP_ERR(
-        dsp_err, "could not look up function on DSP");
-  }
-
-  *out_function =
-      iree_hal_executable_function_from_value((uint64_t)function_handle);
   return iree_ok_status();
 }
 
 static iree_status_t iree_hal_hexagon_executable_function_info(
     iree_hal_executable_t *base, iree_hal_executable_function_t function,
     iree_hal_executable_function_info_t *out_info) {
-  (void)base;
-  (void)function;
-  (void)out_info;
-  return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                          "hexagon executable reflection not implemented");
+  iree_hal_hexagon_executable_t *executable =
+      iree_hal_hexagon_executable_cast(base);
+  memset(out_info, 0, sizeof(*out_info));
+  IREE_RETURN_IF_ERROR(
+      iree_hal_hexagon_executable_check_function(executable, function));
+  // Only the name is known on the host. The export table on the DSP has no
+  // constant or binding counts, so those are reported as 0.
+  out_info->name =
+      executable->function_names[iree_hal_executable_function_index(function)];
+  return iree_ok_status();
+}
+
+iree_status_t iree_hal_hexagon_executable_get_rpc_function(
+    iree_hal_executable_t *base_executable,
+    iree_hal_executable_function_t function,
+    rpc_function_handle_t *out_function_handle) {
+  iree_hal_hexagon_executable_t *executable =
+      iree_hal_hexagon_executable_cast(base_executable);
+  *out_function_handle = 0;
+  IREE_RETURN_IF_ERROR(
+      iree_hal_hexagon_executable_check_function(executable, function));
+  *out_function_handle =
+      executable
+          ->function_handles[iree_hal_executable_function_index(function)];
+  return iree_ok_status();
 }
 
 static iree_status_t iree_hal_hexagon_executable_function_parameters(

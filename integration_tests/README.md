@@ -125,6 +125,10 @@ runs only `parallel`:
 
 * `sequential`: `--hexagon_max_concurrent_dispatches=1`, one dispatch at a time.
 
+* `parallel-caching`: `parallel` with the caching allocator, which keeps
+  released device buffers for reuse (up to 3584 MiB of pooled buffers). The
+  token-generation (`*-kv-cache`) models run this instead of `parallel`.
+
 * `parallel-profile`, `sequential-profile`: the same, run with the Tracy runtime
   and profiled, see [Profiling](#profiling).
 

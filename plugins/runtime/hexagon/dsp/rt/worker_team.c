@@ -99,12 +99,15 @@ struct hexagon_rt_team_s {
   uint32_t master_wake;
   uint32_t master_sleeping;
   uint32_t ring_waiters;
+  // True when all in-flight tasks use <= 5 workers and requested a hot
+  // spinning master (serviced HMX / weight-ring dispatches).
+  bool spin_master;
 };
 
 static inline void wake_master(hexagon_rt_team_t *team) {
-  // With <= 5 HVX workers the master spins during active dispatches (at most
-  // 6 active HW threads total), so master_sleeping is never set.
-  if (__builtin_expect(team->created <= 5, 1))
+  // When the master is spinning for a <= 5-worker task, master_sleeping is
+  // never set and HMX/ring wakeups need no futex handshake.
+  if (__builtin_expect(team->spin_master, 1))
     return;
   __atomic_fetch_add(&team->master_wake, 1, __ATOMIC_SEQ_CST);
   if (__atomic_load_n(&team->master_sleeping, __ATOMIC_SEQ_CST))
@@ -406,12 +409,6 @@ int hexagon_rt_team_create(hexagon_rt_team_t **out_team) {
   uint32_t workers = (qurt_hvx_get_units() >> 8) & 0xFF;
   if (workers > HEXAGON_RT_TEAM_WORKERS)
     workers = HEXAGON_RT_TEAM_WORKERS;
-  // On 6-HVX Hexagon V79, running 6 active HVX worker threads concurrently
-  // with an active master thread (7 concurrent hardware threads) causes
-  // intermittent HVX corruption. Cap the team to 5 workers so at most 6
-  // hardware threads are ever active team-wide across concurrent dispatches.
-  if (workers > 5)
-    workers = 5;
   if (!workers) {
     FARF(ERROR, "HEXAGON-RUNTIME-ERROR: no HVX contexts for the worker team");
     free(team);
@@ -745,12 +742,12 @@ void hexagon_rt_team_poll(hexagon_rt_team_t *team) {
       count = retired;
   }
   team->retired += count;
-  // When > 5 HVX workers are active, park an idle master on a futex instead of
-  // spinning alongside them; with <= 5 workers the master stays hot to service
-  // sub-microsecond HMX requests without futex wake/wait latency (the 6-thread
-  // limit per team is enforced by the team cap in hexagon_rt_team_create).
+  // When > 5 HVX workers are active (pure-HVX tasks), park an idle master on
+  // a futex so at most 6 hardware threads are active on V79; when <= 5 workers
+  // are active for a serviced-HMX / weight-ring task, keep the master hot to
+  // service sub-microsecond requests without futex wake/wait latency.
   if (!ran_hmx && !pumped_ring && team->published != team->retired) {
-    if (team->created <= 5) {
+    if (team->spin_master) {
       relax();
       return;
     }
@@ -830,6 +827,12 @@ void hexagon_rt_team_submit(hexagon_rt_team_t *team,
   }
   // A dispatch with one workgroup must not pin all such dispatches to the
   // same worker. Rotate the participating workers across the command buffer.
+  bool allow_spin = task->spin_master && task->workers <= 5;
+  if (team->published == team->retired) {
+    team->spin_master = allow_spin;
+  } else if (!allow_spin) {
+    team->spin_master = false;
+  }
   task->first_worker = team->published % team->created;
   task->remaining = team->created;
   task->error = 0;

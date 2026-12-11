@@ -71,6 +71,7 @@ public:
     USES_HMX = 1ull << 2,
     ORDERED_WORKGROUPS = 1ull << 3,
     PIPELINED_WORKGROUPS = 1ull << 4,
+    SERVICED_HMX = 1ull << 5,
   };
 
   // hexagon_executable_dispatch_attrs_t

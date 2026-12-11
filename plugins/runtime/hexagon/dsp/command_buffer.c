@@ -744,6 +744,7 @@ typedef struct hexa_cmd_buf_task_s {
   uint32_t ring_vtcm_offset;
   uint32_t ring_vtcm_bytes;
   bool pipelined_workgroups;
+  bool serviced_hmx;
   hexagon_rt_prof_zones_t worker_zones[HEXAGON_RT_TEAM_WORKERS];
   /// each worker's timed call of a merged dispatch, when profiled
   hexagon_rt_prof_call_t worker_calls[HEXAGON_RT_TEAM_WORKERS];
@@ -770,6 +771,7 @@ typedef struct hexa_cmd_buf_sched_s {
   uint32_t num_in_flight;
   hexagon_rt_team_t *team;
   bool team_active;
+  bool team_master_spin;
   /// Bookkeeping about VTCM usage:
   /// size of the global VTCM pool
   size_t vtcm_pool_size;
@@ -957,6 +959,7 @@ static int hexa_cmd_buf_prepare_dispatch(
   task->ring_vtcm_offset = 0;
   task->ring_vtcm_bytes = 0;
   task->pipelined_workgroups = false;
+  task->serviced_hmx = false;
   task->ordered_workgroups = false;
   *out_vtcm_bytes = HEXAGON_RT_VTCM_PARTITION_ALL;
   *out_uses_hmx = true;
@@ -975,6 +978,8 @@ static int hexa_cmd_buf_prepare_dispatch(
     task->pipelined_workgroups =
         (attrs->hexagon_flags & HEXAGON_DISPATCH_FLAG_PIPELINED_WORKGROUPS) !=
         0;
+    task->serviced_hmx =
+        (attrs->hexagon_flags & HEXAGON_DISPATCH_FLAG_SERVICED_HMX) != 0;
     if (attrs->persistent_vtcm_bytes > SIZE_MAX - 2047 ||
         attrs->persistent_vtcm_bytes > attrs->vtcm_bytes)
       return AEE_EBADPARM;
@@ -1433,11 +1438,22 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
   bool use_team =
       !uses_hmx && threads == 1 &&
       (workgroups > 1 || task->pipelined_workgroups || sched->team_active);
+  // Serviced HMX and weight-ring dispatches keep the master thread hot to
+  // service sub-microsecond HMX/DMA requests; cap them to 5 HVX workers on
+  // 6-HVX V79 so active hardware threads stay <= 6. Pure-HVX dispatches park
+  // the master on a futex and use all 6 HVX workers for full DRAM bandwidth.
+  bool needs_master = task->ring_vtcm_bytes > 0 ||
+                      task->pipelined_workgroups || task->serviced_hmx;
   uint32_t workers = 1;
   task->slice_bytes = vtcm_bytes;
   if (use_team) {
+    if (sched->num_in_flight > 0 && sched->team_master_spin != needs_master) {
+      hexa_cmd_buf_sched_drain(sched);
+    }
     uint32_t team_workers = hexagon_rt_team_workers(sched->team);
-    workers = workgroups < team_workers ? (uint32_t)workgroups : team_workers;
+    uint32_t max_workers =
+        (needs_master && team_workers > 5) ? 5 : team_workers;
+    workers = workgroups < max_workers ? (uint32_t)workgroups : max_workers;
     if (vtcm_bytes == HEXAGON_RT_VTCM_PARTITION_ALL) {
       workers = 1;
       task->slice_bytes = sched->vtcm_pool_size - task->shared_bytes;
@@ -1452,7 +1468,7 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
     // workers on 6-HVX V79), keep the full 6-slice VTCM reservation when it
     // fits so compiler-planned shared-scratch and ring offsets stay in bounds.
     uint32_t vtcm_slices = workers;
-    if (workers == team_workers && team_workers < HEXAGON_RT_TEAM_WORKERS &&
+    if (workers == max_workers && max_workers < HEXAGON_RT_TEAM_WORKERS &&
         task->slice_bytes &&
         task->shared_bytes + task->slice_bytes * HEXAGON_RT_TEAM_WORKERS <=
             sched->vtcm_pool_size) {
@@ -1575,6 +1591,8 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
   task->team_task.workgroups = (uint32_t)workgroups;
   task->team_task.workers = workers;
   task->team_task.ordered = task->ordered_workgroups;
+  task->team_task.spin_master = needs_master && workers <= 5;
+  sched->team_master_spin = needs_master;
   task->state = HEXA_CMD_BUF_TASK_RUNNING;
   task->in_flight = true;
   ++sched->num_in_flight;

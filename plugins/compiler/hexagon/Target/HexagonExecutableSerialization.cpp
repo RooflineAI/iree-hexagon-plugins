@@ -91,7 +91,10 @@ static_assert(
             HEXAGON_DISPATCH_FLAG_ORDERED_WORKGROUPS &&
         static_cast<uint64_t>(
             LibraryBuilder::HexagonDispatchFlags::PIPELINED_WORKGROUPS) ==
-            HEXAGON_DISPATCH_FLAG_PIPELINED_WORKGROUPS,
+            HEXAGON_DISPATCH_FLAG_PIPELINED_WORKGROUPS &&
+        static_cast<uint64_t>(
+            LibraryBuilder::HexagonDispatchFlags::SERVICED_HMX) ==
+            HEXAGON_DISPATCH_FLAG_SERVICED_HMX,
     "LibraryBuilder::HexagonDispatchFlags differ from the ABI header");
 
 // Temporary files handed to the linker. Each one is deleted when its remover is
@@ -299,6 +302,38 @@ static void buildExecutableMetadata(llvm::Module &llvmModule,
         flags |= static_cast<uint64_t>(HexagonFlags::ORDERED_WORKGROUPS);
       if (resources.getPipelinedWorkgroups())
         flags |= static_cast<uint64_t>(HexagonFlags::PIPELINED_WORKGROUPS);
+      // Detect master-serviced HMX calls (hexagon_runtime_hmx_*) across the
+      // dispatch's call graph so the DSP runtime reserves a hardware thread
+      // for the HMX master (5 workers + 1 hot master <= 6 HW threads on v79)
+      // while letting pure-HVX dispatches use all 6 workers with a parked
+      // master.
+      llvm::SmallPtrSet<const llvm::Function *, 16> visited;
+      llvm::SmallVector<const llvm::Function *, 16> worklist = {llvmFunc};
+      bool usesServicedHmx = false;
+      while (!worklist.empty() && !usesServicedHmx) {
+        const llvm::Function *fn = worklist.pop_back_val();
+        if (!visited.insert(fn).second)
+          continue;
+        for (const llvm::BasicBlock &bb : *fn) {
+          for (const llvm::Instruction &inst : bb) {
+            auto *call = llvm::dyn_cast<llvm::CallBase>(&inst);
+            const llvm::Function *callee =
+                call ? call->getCalledFunction() : nullptr;
+            if (!callee)
+              continue;
+            if (callee->getName().starts_with("hexagon_runtime_hmx_")) {
+              usesServicedHmx = true;
+              break;
+            }
+            if (!callee->isDeclaration())
+              worklist.push_back(callee);
+          }
+          if (usesServicedHmx)
+            break;
+        }
+      }
+      if (usesServicedHmx)
+        flags |= static_cast<uint64_t>(HexagonFlags::SERVICED_HMX);
       dispatchAttrs.hexagonFlags = flags;
       dispatchAttrs.persistentVtcmBytes = resources.getPersistentVtcmBytes();
       dispatchAttrs.sharedVtcmBytes = resources.getSharedVtcmBytes();

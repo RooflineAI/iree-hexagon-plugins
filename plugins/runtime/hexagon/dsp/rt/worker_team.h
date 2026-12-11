@@ -82,6 +82,10 @@ typedef struct hexagon_rt_team_task_s {
   // Enable waits for earlier workgroups. Claims stay within a bounded
   // window of the published prefix, so no per-workgroup allocation is needed.
   bool ordered;
+  // Keep the master thread spinning while this task is in flight (for
+  // sub-microsecond serviced HMX / weight-ring latency). Requires workers <= 5
+  // on 6-HVX Hexagon v79 so active HW threads stay <= 6.
+  bool spin_master;
   // Written only by the team after submission.
   uint32_t next;
   uint32_t first_worker;

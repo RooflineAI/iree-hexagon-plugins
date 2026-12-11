@@ -200,6 +200,8 @@ enum hexagon_dispatch_flag_bits_e {
   // Workgroups may wait for completion of earlier workgroups.
   HEXAGON_DISPATCH_FLAG_ORDERED_WORKGROUPS = 1ull << 3,
   HEXAGON_DISPATCH_FLAG_PIPELINED_WORKGROUPS = 1ull << 4,
+  // The dispatch posts HMX work to the master thread (hexagon_runtime_hmx_*).
+  HEXAGON_DISPATCH_FLAG_SERVICED_HMX = 1ull << 5,
 };
 typedef uint64_t hexagon_dispatch_flags_t;
 

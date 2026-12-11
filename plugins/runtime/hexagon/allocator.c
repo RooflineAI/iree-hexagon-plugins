@@ -34,6 +34,7 @@ typedef struct iree_hal_hexagon_allocator_t {
   iree_hal_resource_t resource;
   iree_allocator_t host_allocator;
   iree_hal_hexagon_device_t *device; ///< unowned
+  uint64_t max_immutable_class_size;
 
   IREE_STATISTICS(iree_hal_allocator_statistics_t statistics;)
 } iree_hal_hexagon_allocator_t;
@@ -68,6 +69,7 @@ iree_hal_hexagon_buffer_release_callback(void *user_data,
 iree_status_t
 iree_hal_hexagon_allocator_create(iree_allocator_t host_allocator,
                                   iree_hal_hexagon_device_t *device,
+                                  uint64_t max_immutable_class_size,
                                   iree_hal_allocator_t **out_allocator) {
   IREE_ASSERT_ARGUMENT(out_allocator);
   IREE_TRACE_ZONE_BEGIN(z0);
@@ -81,6 +83,7 @@ iree_hal_hexagon_allocator_create(iree_allocator_t host_allocator,
                                &allocator->resource);
   allocator->host_allocator = host_allocator;
   allocator->device = device;
+  allocator->max_immutable_class_size = max_immutable_class_size;
 
   // TODO(hexagon): query device heaps, supported features (concurrent
   // access/etc), and prepare any pools that will be used during allocation.
@@ -275,9 +278,13 @@ static iree_status_t iree_hal_hexagon_allocator_allocate_buffer(
   rpc_session_handle_t rpc_session_handle =
       iree_hal_hexagon_device_get_rpc_session_handle(allocator->device);
   iree_hal_hexagon_mem_alloc_t *alloc = NULL;
+  uint64_t max_class_size =
+      iree_all_bits_set(allowed_usage, IREE_HAL_BUFFER_USAGE_SHARING_IMMUTABLE)
+          ? allocator->max_immutable_class_size
+          : 0;
   IREE_RETURN_IF_ERROR(iree_hal_hexagon_mem_alloc_create(
       allocator->host_allocator, domain_id, rpc_session_handle, allocation_size,
-      &alloc));
+      max_class_size, &alloc));
 
   // Allocate an IREE buffer data structure and put the allocated memory into
   // it.

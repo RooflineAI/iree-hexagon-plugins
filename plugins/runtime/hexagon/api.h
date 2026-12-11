@@ -40,6 +40,9 @@ typedef struct iree_hal_hexagon_device_options_t {
   int dsp_status_notify;
   /// Number of PMU event IDs provided. If 0, defaults are used.
   uint8_t pmu_event_ids_count;
+  /// Use bounded FD size classes for large immutable buffers in a workload
+  /// whose weights are paged through the DSP address space. Default: false.
+  bool paged_immutable_size_classes;
   /// PMU event IDs to configure for counters
   /// 0..IREE_HAL_HEXAGON_PMU_COUNTERS-1.
   uint32_t pmu_event_ids[IREE_HAL_HEXAGON_PMU_COUNTERS];

@@ -98,7 +98,7 @@ void hmx_test_pack_transposed_reference(_Float16 *dest, const _Float16 *source,
                                         uint32_t other_tiles);
 
 /**
- * Scalar reference for iree_hexagon_hmx_pack_f16_batch with one batch:
+ * Scalar reference for iree_hexagon_hmx_pack_f16 with one batch:
  * `flags` are the IREE_HEXAGON_HMX_PACK_* bits (transposed source). Zero-fills
  * ragged regions and padding tiles.
  */

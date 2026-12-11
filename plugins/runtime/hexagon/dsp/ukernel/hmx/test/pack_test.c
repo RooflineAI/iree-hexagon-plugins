@@ -42,8 +42,9 @@ static int run_pack_case(hmx_test_resource_t *resource, const char *case_name,
   }
   hmx_test_pack_reference(expected, source, stride, rows, cols, row_tiles,
                           col_tiles);
-  iree_hexagon_hmx_pack_f16(actual, source, stride, rows, cols, row_tiles,
-                            col_tiles);
+  iree_hexagon_hmx_pack_f16(actual, source, /*batch_count=*/1u, 0u, 0u, stride,
+                            rows, cols, row_tiles, col_tiles,
+                            /*flags=*/0u);
   return hmx_test_compare_bytes(case_name, actual, expected, checked_size);
 }
 
@@ -76,12 +77,13 @@ static int run_transposed_pack_case(hmx_test_resource_t *resource,
   }
   hmx_test_pack_transposed_reference(expected, source, stride, interleave,
                                      other, interleave_tiles, other_tiles);
-  iree_hexagon_hmx_pack_transposed_f16(actual, source, stride, interleave,
-                                       other, interleave_tiles, other_tiles);
+  iree_hexagon_hmx_pack_f16(actual, source, /*batch_count=*/1u, 0u, 0u, stride,
+                            interleave, other, interleave_tiles, other_tiles,
+                            IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED);
   return hmx_test_compare_bytes(case_name, actual, expected, checked_size);
 }
 
-// Packs `batch_count` matrices through iree_hexagon_hmx_pack_f16_batch. Batch b
+// Packs `batch_count` matrices through iree_hexagon_hmx_pack_f16. Batch b
 // starts `source_offset + b * source_batch_stride` elements into a
 // 2048-aligned buffer, so a nonzero offset or an odd batch stride places
 // sources at addresses aligned only to their element. The destination batch
@@ -133,9 +135,9 @@ static int run_batch_pack_case(hmx_test_resource_t *resource,
                                   source, stride, rows, cols, row_tiles,
                                   col_tiles, flags);
   }
-  iree_hexagon_hmx_pack_f16_batch(
-      actual, buffer + source_offset, batch_count, dest_batch_stride,
-      source_batch_stride, stride, rows, cols, row_tiles, col_tiles, flags);
+  iree_hexagon_hmx_pack_f16(actual, buffer + source_offset, batch_count,
+                            dest_batch_stride, source_batch_stride, stride,
+                            rows, cols, row_tiles, col_tiles, flags);
   return hmx_test_compare_bytes(case_name, actual, expected, checked_size);
 }
 

@@ -301,6 +301,7 @@ iree_cc_library(
     iree::compiler::Transforms
     iree::compiler::Utils
     iree_hexagon_plugins::plugins::compiler::hexagon::CodeGen::IR::HexagonIR
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::ukernel::hmx::hmx_abi
   ALWAYSLINK
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../..>"

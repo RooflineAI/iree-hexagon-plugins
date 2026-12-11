@@ -44,9 +44,8 @@ SYMBOLS = [
     "iree_hexagon_hmx_acc_setup_read_f16",
     "iree_hexagon_hmx_acc_clear_f16",
     "iree_hexagon_hmx_pack_f16",
-    "iree_hexagon_hmx_pack_transposed_f16",
-    "iree_hexagon_hmx_unpack_acc_f16_to_f32",
-    "iree_hexagon_hmx_unpack_acc_f16_to_f16",
+    "iree_hexagon_hmx_unpack_f16_to_f32",
+    "iree_hexagon_hmx_unpack_f16_to_f16",
     "iree_hexagon_hmx_mma_f16",
     "iree_hexagon_hmx_acc_read_f16",
 ]

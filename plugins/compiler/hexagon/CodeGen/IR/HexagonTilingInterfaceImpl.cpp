@@ -96,6 +96,10 @@ static bool isExactClippedHmxTileSize(OpFoldResult size, OpFoldResult offset,
     return false;
   }
   AffineMap map = minOp.getAffineMap();
+  // An additional bound may ask for fewer rows or columns than the tile.
+  if (map.getNumResults() != 2) {
+    return false;
+  }
   auto operandIt = llvm::find(minOp.getOperands(), offsetValue);
   if (operandIt == minOp.getOperands().end()) {
     return false;

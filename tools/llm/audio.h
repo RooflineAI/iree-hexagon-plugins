@@ -61,9 +61,6 @@ iree_status_t iree_llm_audio_log_mel_f16(const float *samples,
                                          iree_allocator_t host_allocator,
                                          uint16_t *out_features);
 
-// Rounds |value| to the nearest f16 (ties to even), as numpy's astype does.
-uint16_t iree_llm_audio_f32_to_f16(float value);
-
 #ifdef __cplusplus
 } // extern "C"
 #endif // __cplusplus

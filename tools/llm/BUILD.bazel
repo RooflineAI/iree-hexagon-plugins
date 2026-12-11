@@ -213,6 +213,7 @@ cc_library(
     strip_include_prefix = "/tools",
     deps = [
         "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/internal",
         "@iree//runtime/src/iree/io:file_handle",
     ],
 )

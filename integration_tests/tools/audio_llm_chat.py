@@ -13,7 +13,8 @@ vlm_chat.py):
   * audio_llm.flags: all of iree-run-audio-llm's flags but the tokenizer, so
     it runs without --hf_dir: the clip length the export takes, the audio
     token, the stop tokens, and for an entry that generates --chat_template
-    and --audio_prompt.
+    and --audio_prompt. Its last part, after "# Not from the HF files:",
+    holds the export's own flags (e.g. the clip length).
   * chat_template.txt: the model's chat template in iree-run-audio-llm's
     format (tools/llm/chat.h). Only for an entry that generates.
 

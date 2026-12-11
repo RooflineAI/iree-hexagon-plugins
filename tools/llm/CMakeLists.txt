@@ -237,6 +237,7 @@ iree_cc_library(
     "audio.c"
   DEPS
     iree::base
+    iree::base::internal
     iree::io::file_handle
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"

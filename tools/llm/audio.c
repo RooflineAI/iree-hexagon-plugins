@@ -9,6 +9,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "iree/base/internal/math.h"
 #include "iree/io/file_contents.h"
 
 //===----------------------------------------------------------------------===//
@@ -315,42 +316,8 @@ iree_status_t iree_llm_audio_log_mel_f16(const float *samples,
   const double floor_value = max_log - 8.0;
   for (iree_host_size_t i = 0; i < spec_size; ++i) {
     const double value = spec[i] > floor_value ? spec[i] : floor_value;
-    out_features[i] = iree_llm_audio_f32_to_f16((float)((value + 4.0) / 4.0));
+    out_features[i] = iree_math_f32_to_f16((float)((value + 4.0) / 4.0));
   }
   iree_allocator_free(host_allocator, scratch);
   return iree_ok_status();
-}
-
-uint16_t iree_llm_audio_f32_to_f16(float value) {
-  uint32_t bits = 0;
-  memcpy(&bits, &value, sizeof(bits));
-  const uint16_t sign = (uint16_t)((bits >> 16) & 0x8000u);
-  const uint32_t magnitude = bits & 0x7FFFFFFFu;
-  if (magnitude >= 0x7F800000u) {
-    // Inf, or NaN kept quiet.
-    return sign | 0x7C00u | (magnitude > 0x7F800000u ? 0x0200u : 0u);
-  }
-  // 65520 and above round to infinity.
-  if (magnitude >= 0x477FF000u)
-    return sign | 0x7C00u;
-  if (magnitude < 0x38800000u) {
-    // Below the smallest normal f16 (2^-14): a subnormal, in units of 2^-24.
-    if (magnitude < 0x33000000u)
-      return sign; // Below 2^-25, which itself ties to 0.
-    const uint32_t mantissa = (magnitude & 0x7FFFFFu) | 0x800000u;
-    const uint32_t shift = 126u - (magnitude >> 23);
-    uint32_t half = mantissa >> shift;
-    const uint32_t rest = mantissa & ((1u << shift) - 1u);
-    const uint32_t halfway = 1u << (shift - 1u);
-    if (rest > halfway || (rest == halfway && (half & 1u)))
-      ++half;
-    return sign | (uint16_t)half;
-  }
-  // Rebias the exponent from 127 to 15, keep 10 mantissa bits, round to
-  // nearest even; a carry into the exponent is still the right value.
-  uint32_t half = (magnitude >> 13) - (112u << 10);
-  const uint32_t rest = magnitude & 0x1FFFu;
-  if (rest > 0x1000u || (rest == 0x1000u && (half & 1u)))
-    ++half;
-  return sign | (uint16_t)half;
 }

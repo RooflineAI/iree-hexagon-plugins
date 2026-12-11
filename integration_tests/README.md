@@ -269,11 +269,12 @@ generation:
 
 The prompt is the user's prompt. The entry commits `vlm.flags` and
 `chat_template.txt`, so `iree-run-vlm` runs without `--hf_dir`; the device
-gets only these and the tokenizer. `dev_tools/vlm_config.py` writes them from
-the HF model that the entry's `model.py` names (`get_hf_model()`): the image
-preprocessing, image token and stop tokens as flags, and the chat template
-and `--image_prompt`, checked against HF's tokens. The export's own flags
-(e.g. a fixed image size) are added by hand at the end of `vlm.flags`. The
+gets only these and the tokenizer. Write them by hand when adding an entry,
+from the HF model that the entry's `model.py` names (`get_hf_model()`): the
+image preprocessing, image token and stop tokens as flags (`iree-run-vlm
+--print_config --hf_dir=...` prints them), the chat template and
+`--image_prompt`. The export's own flags (e.g. a fixed image size) go at the
+end of `vlm.flags`, after `# Not from the HF files:`. The
 import preprocesses the image with the host `iree-run-vlm --preprocess_only`
 and these flags, so the reference and the device get the same pixel values;
 the model tests do not test the preprocessing

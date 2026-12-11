@@ -12,8 +12,8 @@
   Qwen3-VL export's committed vlm.flags alone (fixed-size fit and pad, in
   f16), as the model tests run it, for images of several modes and sizes.
 * --hf_dir with the export's own flags has to give the same preprocessing as
-  the Qwen3-VL entry's committed vlm.flags (dev_tools/vlm_config.py wrote them
-  from it): the model tests run without --hf_dir.
+  the Qwen3-VL entry's committed vlm.flags: the model tests run without
+  --hf_dir.
 * Its resize alone has to give PIL's Image.resize values exactly, bicubic and
   bilinear, downscaling and upscaling; this needs no HF files.
 
@@ -212,12 +212,12 @@ def _effective_image_flags(binary: Path, image: Path, flags: list[str]) -> list[
 def test_hf_dir_matches_committed_flags(
     iree_run_vlm: Path, images: dict[str, Path]
 ) -> None:
-    """--hf_dir with the Qwen3-VL entry's hand-written flags (after "# Not
-    generated:") gives the same preprocessing as its committed vlm.flags
+    """--hf_dir with the Qwen3-VL entry's own flags (after "# Not from the HF
+    files:") gives the same preprocessing as its committed vlm.flags
     alone."""
     flagfile = _QWEN_EXPORT / "vlm.flags"
     lines = flagfile.read_text().splitlines()
-    kept = lines[lines.index("# Not generated:") + 1 :]
+    kept = lines[lines.index("# Not from the HF files:") + 1 :]
     image = images["rgb_640x360"]
     from_hf = _effective_image_flags(
         iree_run_vlm,

@@ -96,9 +96,6 @@ typedef enum iree_llm_image_resize_mode_e {
   // Keeping the aspect ratio, as large as fits in size; with pad, padded to
   // it (e.g. a fixed-size Qwen export).
   IREE_LLM_IMAGE_RESIZE_FIT,
-  // Qwen2-VL's smart_resize: about the image's own size, each side a
-  // multiple of size_multiple, min_pixels to max_pixels in all.
-  IREE_LLM_IMAGE_RESIZE_SMART,
 } iree_llm_image_resize_mode_t;
 
 // How the pixel values are laid out.
@@ -120,9 +117,6 @@ typedef enum iree_llm_image_dtype_e {
 typedef enum iree_llm_image_option_e {
   IREE_LLM_IMAGE_OPTION_RESIZE = 0,
   IREE_LLM_IMAGE_OPTION_SIZE,
-  IREE_LLM_IMAGE_OPTION_MIN_PIXELS,
-  IREE_LLM_IMAGE_OPTION_MAX_PIXELS,
-  IREE_LLM_IMAGE_OPTION_SIZE_MULTIPLE,
   IREE_LLM_IMAGE_OPTION_RESAMPLE,
   IREE_LLM_IMAGE_OPTION_PAD,
   IREE_LLM_IMAGE_OPTION_PAD_COLOR,
@@ -164,11 +158,6 @@ typedef struct iree_llm_image_options_t {
   // The target of stretch and fit, and the canvas of pad.
   iree_host_size_t width;
   iree_host_size_t height;
-  // Smart: the bounds of width * height, and the multiple each side is.
-  iree_host_size_t min_pixels;
-  iree_host_size_t max_pixels;
-  // 0: patch_size * merge_size.
-  iree_host_size_t size_multiple;
   iree_llm_image_resample_t resample;
   bool pad;
   uint8_t pad_color[3];
@@ -185,10 +174,6 @@ typedef struct iree_llm_image_options_t {
   iree_llm_image_dtype_t dtype;
   iree_llm_option_source_t sources[IREE_LLM_IMAGE_OPTION_COUNT];
 } iree_llm_image_options_t;
-
-// Sets |out_options| to the built-in defaults: no resize, no pad, rescale by
-// 1/255, no normalization, NCHW, f32; Qwen2-VL's 14/2/2 patches.
-void iree_llm_image_options_initialize(iree_llm_image_options_t *out_options);
 
 //===----------------------------------------------------------------------===//
 // Preprocessing

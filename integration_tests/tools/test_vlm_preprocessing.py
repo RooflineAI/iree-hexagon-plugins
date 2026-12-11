@@ -8,7 +8,7 @@
 
 * iree-run-vlm --preprocess_only, built for the host, has to give the pixel
   values of HF's PIL-backend image processors exactly, from the HF JSON
-  alone (--hf_dir: Qwen's smart_resize, Gemma 3's stretch) and with our
+  alone (--hf_dir: Gemma 3's stretch) and with our
   Qwen3-VL export's committed vlm.flags alone (fixed-size fit and pad, in
   f16), as the model tests run it, for images of several modes and sizes.
 * --hf_dir with the export's own flags has to give the same preprocessing as
@@ -115,25 +115,6 @@ def _preprocess(
         capture_output=True,
     )
     return np.load(f"{prefix}0.npy")
-
-
-@pytest.mark.parametrize("name", [name for name, *_ in _IMAGES])
-def test_qwen_smart_resize_matches_hf(
-    iree_run_vlm: Path, images: dict[str, Path], name: str
-) -> None:
-    from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import (
-        Qwen2VLImageProcessorPil,
-    )
-
-    if name.startswith("tiny"):
-        pytest.skip("HF's smart_resize rejects images under 32 pixels a side")
-    hf_dir = snapshot(*_QWEN)
-    with Image.open(images[name]) as image:
-        reference = Qwen2VLImageProcessorPil.from_pretrained(hf_dir)(
-            images=image.convert("RGB"), return_tensors="np"
-        )["pixel_values"]
-    ours = _preprocess(iree_run_vlm, hf_dir, images[name], [])
-    np.testing.assert_array_equal(ours, np.asarray(reference, np.float32))
 
 
 @pytest.mark.parametrize("name", [name for name, *_ in _IMAGES])

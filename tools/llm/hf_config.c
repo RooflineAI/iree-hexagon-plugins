@@ -180,10 +180,6 @@ iree_llm_hf_processor_sets(const iree_llm_hf_image_processor_t *processor,
     return true;
   case IREE_LLM_IMAGE_OPTION_SIZE:
     return processor->width != 0;
-  case IREE_LLM_IMAGE_OPTION_MIN_PIXELS:
-    return processor->min_pixels != 0;
-  case IREE_LLM_IMAGE_OPTION_MAX_PIXELS:
-    return processor->max_pixels != 0;
   case IREE_LLM_IMAGE_OPTION_PATCH_SIZE:
   case IREE_LLM_IMAGE_OPTION_TEMPORAL_PATCH_SIZE:
   case IREE_LLM_IMAGE_OPTION_MERGE_SIZE:
@@ -216,10 +212,6 @@ iree_llm_hf_apply_processor(const iree_llm_hf_image_processor_t *processor,
     options->width = processor->width;
     options->height = processor->height;
   }
-  if (iree_llm_hf_processor_sets(processor, IREE_LLM_IMAGE_OPTION_MIN_PIXELS))
-    options->min_pixels = processor->min_pixels;
-  if (iree_llm_hf_processor_sets(processor, IREE_LLM_IMAGE_OPTION_MAX_PIXELS))
-    options->max_pixels = processor->max_pixels;
   if (iree_llm_hf_processor_sets(processor, IREE_LLM_IMAGE_OPTION_PATCH_SIZE)) {
     options->patch_size = processor->patch_size;
     options->temporal_patch_size = processor->temporal_patch_size;
@@ -330,8 +322,9 @@ static iree_status_t iree_llm_hf_read_keys(const iree_llm_hf_reader_t *r) {
     options->resize = IREE_LLM_IMAGE_RESIZE_NONE;
   }
 
-  // size: {height, width}, or Qwen2-VL's {shortest_edge, longest_edge}, the
-  // bounds of the pixel count.
+  // size: {height, width}. Qwen2-VL's {shortest_edge, longest_edge}, the
+  // bounds of smart_resize's pixel count, are not read: see the Qwen entry of
+  // llm/hf_image_processors.h.
   iree_string_view_t size = iree_string_view_empty();
   IREE_RETURN_IF_ERROR(iree_llm_hf_lookup(r->json, "size", &size, &found));
   if (found) {
@@ -347,20 +340,7 @@ static iree_status_t iree_llm_hf_read_keys(const iree_llm_hf_reader_t *r) {
       options->width = width;
       options->height = height;
     }
-    IREE_RETURN_IF_ERROR(iree_llm_hf_read_size_option(
-        r, size, "shortest_edge", IREE_LLM_IMAGE_OPTION_MIN_PIXELS,
-        &options->min_pixels));
-    IREE_RETURN_IF_ERROR(iree_llm_hf_read_size_option(
-        r, size, "longest_edge", IREE_LLM_IMAGE_OPTION_MAX_PIXELS,
-        &options->max_pixels));
   }
-  // Qwen2-VL's and Qwen2.5-VL's older keys.
-  IREE_RETURN_IF_ERROR(iree_llm_hf_read_size_option(
-      r, r->json, "min_pixels", IREE_LLM_IMAGE_OPTION_MIN_PIXELS,
-      &options->min_pixels));
-  IREE_RETURN_IF_ERROR(iree_llm_hf_read_size_option(
-      r, r->json, "max_pixels", IREE_LLM_IMAGE_OPTION_MAX_PIXELS,
-      &options->max_pixels));
 
   // resample: PIL's Image.Resampling.
   iree_host_size_t resample = 0;

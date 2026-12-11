@@ -26,10 +26,9 @@ P4 = Gemma 4 and Gemma 3 pan-and-scan, P5 = other families.
 | Flag | Values (default) | HF JSON source | Needed by | Phase |
 |---|---|---|---|---|
 | `--image_pad_to_square` + `--image_pad_square_color` | bool; R,G,B | `do_pad` (LLaVA), `image_mean`·255 | LLaVA expand2square, OneVision multi-image | P5 |
-| `--image_resize` | `none` \| `stretch` \| `fit` \| `smart` \| `shortest_edge` \| `longest_edge` \| `patch_budget` \| `area` | `image_processor_type`, `do_resize` | stretch: Gemma 3/3n, SigLIP/PaliGemma; fit: our fixed exports; smart: Qwen; shortest_edge: CLIP/LLaVA; longest_edge: Idefics3/SmolVLM, Pixtral; patch_budget: Gemma 4; area: MiniCPM | P2: none/stretch/fit/smart; P4: patch_budget; P5: rest |
+| `--image_resize` | `none` \| `stretch` \| `fit` \| `shortest_edge` \| `longest_edge` \| `patch_budget` \| `area` | `image_processor_type`, `do_resize` | stretch: Gemma 3/3n, SigLIP/PaliGemma; fit: our fixed exports and Qwen; shortest_edge: CLIP/LLaVA; longest_edge: Idefics3/SmolVLM, Pixtral; patch_budget: Gemma 4; area: MiniCPM | P2: none/stretch/fit; P4: patch_budget; P5: rest |
 | `--image_size` | WxH | `size.height` / `size.width` | stretch/fit target, pad canvas | P2 |
-| `--image_min_pixels`, `--image_max_pixels` | int | `size.shortest_edge` / `size.longest_edge` (Qwen), `min_pixels` / `max_pixels` | Qwen smart_resize (65536 / 16777216 for Qwen3-VL) | P2 |
-| `--image_size_multiple` + `--image_size_rounding` | int; `round` \| `floor` \| `ceil` | `patch_size`·`merge_size` (Qwen), `patch_size`·`pooling_kernel_size` (Gemma 4) | Qwen 32/28 round; Gemma 4 48 floor; Pixtral ceil; Idefics3 tile ceil; MiniCPM 56 round | P2 (round) / P4 / P5 |
+| `--image_size_multiple` + `--image_size_rounding` | int; `round` \| `floor` \| `ceil` | `patch_size`·`pooling_kernel_size` (Gemma 4) | Gemma 4 48 floor; Pixtral ceil; Idefics3 tile ceil; MiniCPM 56 round | P4 / P5 |
 | `--image_shortest_edge`, `--image_longest_edge` | int | `size.shortest_edge`, `size.longest_edge` (CLIP/Idefics3/Pixtral) | LLaVA 336; Idefics3 1456, SmolVLM 2048; Pixtral 1024 | P5 |
 | `--image_upscale` | bool (true) | type | Pixtral false | P5 |
 | `--image_short_edge_even` | bool | type | Idefics3/SmolVLM | P5 |

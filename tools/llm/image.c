@@ -15,7 +15,7 @@
 #include "stb_image.h"
 
 //===----------------------------------------------------------------------===//
-// Images
+// Basic handling (alloc, free, decode and file IO)
 //===----------------------------------------------------------------------===//
 
 static iree_status_t iree_llm_image_allocate(iree_host_size_t width,
@@ -40,6 +40,15 @@ void iree_llm_image_deinitialize(iree_llm_image_t *image,
                                  iree_allocator_t allocator) {
   iree_allocator_free(allocator, image->pixels);
   memset(image, 0, sizeof(*image));
+}
+
+static iree_status_t iree_llm_image_copy(const iree_llm_image_t *image,
+                                         iree_allocator_t allocator,
+                                         iree_llm_image_t *out_image) {
+  IREE_RETURN_IF_ERROR(iree_llm_image_allocate(image->width, image->height,
+                                               allocator, out_image));
+  memcpy(out_image->pixels, image->pixels, image->width * image->height * 3);
+  return iree_ok_status();
 }
 
 iree_status_t iree_llm_image_decode(iree_const_byte_span_t data,
@@ -85,7 +94,7 @@ iree_status_t iree_llm_image_load_file(iree_string_view_t path,
 }
 
 //===----------------------------------------------------------------------===//
-// Resize, as Pillow's ImagingResample on 8-bit images
+// Resizing, as Pillow's ImagingResample on 8-bit images
 //===----------------------------------------------------------------------===//
 
 // A port of Pillow's resize, not a call into an image library, so that the
@@ -247,15 +256,6 @@ static void iree_llm_resample_vertical(const iree_llm_image_t *in,
   }
 }
 
-static iree_status_t iree_llm_image_copy(const iree_llm_image_t *image,
-                                         iree_allocator_t allocator,
-                                         iree_llm_image_t *out_image) {
-  IREE_RETURN_IF_ERROR(iree_llm_image_allocate(image->width, image->height,
-                                               allocator, out_image));
-  memcpy(out_image->pixels, image->pixels, image->width * image->height * 3);
-  return iree_ok_status();
-}
-
 // One pass along |horizontal| to |out_size|, into |out_image|.
 static iree_status_t iree_llm_image_resample_pass(
     const iree_llm_image_t *image, bool horizontal, iree_host_size_t out_size,
@@ -312,6 +312,7 @@ iree_status_t iree_llm_image_resize(const iree_llm_image_t *image,
   return status;
 }
 
+// pad with constant |color|
 iree_status_t
 iree_llm_image_pad(const iree_llm_image_t *image, iree_host_size_t width,
                    iree_host_size_t height, const uint8_t color[3],
@@ -335,56 +336,8 @@ iree_llm_image_pad(const iree_llm_image_t *image, iree_host_size_t width,
   return iree_ok_status();
 }
 
-//===----------------------------------------------------------------------===//
-// Options
-//===----------------------------------------------------------------------===//
-
-void iree_llm_image_options_initialize(iree_llm_image_options_t *out_options) {
-  memset(out_options, 0, sizeof(*out_options));
-  out_options->resize = IREE_LLM_IMAGE_RESIZE_NONE;
-  out_options->resample = IREE_LLM_IMAGE_RESAMPLE_BICUBIC;
-  out_options->rescale_factor = 1.0 / 255.0;
-  out_options->layout = IREE_LLM_IMAGE_LAYOUT_NCHW;
-  out_options->patch_size = 14;
-  out_options->temporal_patch_size = 2;
-  out_options->merge_size = 2;
-  out_options->dtype = IREE_LLM_IMAGE_DTYPE_F32;
-}
-
-//===----------------------------------------------------------------------===//
-// Preprocessing
-//===----------------------------------------------------------------------===//
-
-// Qwen2-VL's smart_resize of |width| x |height|.
-static iree_status_t
-iree_llm_smart_resize(iree_host_size_t width, iree_host_size_t height,
-                      iree_host_size_t factor, iree_host_size_t min_pixels,
-                      iree_host_size_t max_pixels, iree_host_size_t *out_width,
-                      iree_host_size_t *out_height) {
-  const double w = (double)width, h = (double)height, f = (double)factor;
-  if (factor == 0 || iree_max(w, h) / iree_min(w, h) > 200) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "smart resize needs a size multiple and an aspect "
-                            "ratio of at most 200, got %zux%zu",
-                            width, height);
-  }
-  double h_bar = nearbyint(h / f) * f;
-  double w_bar = nearbyint(w / f) * f;
-  if (h_bar * w_bar > (double)max_pixels) {
-    const double beta = sqrt((h * w) / (double)max_pixels);
-    h_bar = iree_max(f, floor(h / beta / f) * f);
-    w_bar = iree_max(f, floor(w / beta / f) * f);
-  } else if (h_bar * w_bar < (double)min_pixels) {
-    const double beta = sqrt((double)min_pixels / (h * w));
-    h_bar = ceil(h * beta / f) * f;
-    w_bar = ceil(w * beta / f) * f;
-  }
-  *out_width = (iree_host_size_t)w_bar;
-  *out_height = (iree_host_size_t)h_bar;
-  return iree_ok_status();
-}
-
-// Resizes and pads |image| into |out_image| as |options| say.
+// Resizes and pads |image| into |out_image|
+// resize first and then pad, pad only or resize only, as |options| say.
 static iree_status_t iree_llm_image_apply_geometry(
     const iree_llm_image_t *image, const iree_llm_image_options_t *options,
     iree_allocator_t allocator, iree_llm_image_t *out_image) {
@@ -399,12 +352,13 @@ static iree_status_t iree_llm_image_apply_geometry(
   }
   switch (options->resize) {
   case IREE_LLM_IMAGE_RESIZE_NONE:
-    break;
+    break; // resize is no op, only pad
   case IREE_LLM_IMAGE_RESIZE_STRETCH:
     width = options->width;
     height = options->height;
-    break;
+    break; // pad is no-op, stretced to correct size
   case IREE_LLM_IMAGE_RESIZE_FIT: {
+    // keep aspect ratio
     // The scale of the side that fits first, sizes rounded half to even (as
     // Python's round(), which the integration tests' reference uses).
     const double scale = iree_min((double)options->width / image->width,
@@ -413,22 +367,15 @@ static iree_status_t iree_llm_image_apply_geometry(
     height = (iree_host_size_t)iree_max(1.0, nearbyint(image->height * scale));
     break;
   }
-  case IREE_LLM_IMAGE_RESIZE_SMART: {
-    IREE_RETURN_IF_ERROR(iree_llm_smart_resize(
-        image->width, image->height,
-        options->size_multiple ? options->size_multiple
-                               : options->patch_size * options->merge_size,
-        options->min_pixels, options->max_pixels, &width, &height));
-    break;
-  }
-  }
-  if (!options->pad) {
-    return iree_llm_image_resize(image, width, height, options->resample,
-                                 allocator, out_image);
   }
   iree_llm_image_t resized;
   IREE_RETURN_IF_ERROR(iree_llm_image_resize(
       image, width, height, options->resample, allocator, &resized));
+  if (!options->pad) {
+    // No pad: |out_image| takes over the resized pixels.
+    *out_image = resized;
+    return iree_ok_status();
+  }
   iree_status_t status =
       iree_llm_image_pad(&resized, options->width, options->height,
                          options->pad_color, allocator, out_image);
@@ -436,12 +383,25 @@ static iree_status_t iree_llm_image_apply_geometry(
   return status;
 }
 
+//===----------------------------------------------------------------------===//
+// Output helpers
+//===----------------------------------------------------------------------===//
+
+// output dtype size, to allocate the output buffer
 static iree_host_size_t
 iree_llm_image_dtype_size(iree_llm_image_dtype_t dtype) {
-  return dtype == IREE_LLM_IMAGE_DTYPE_F32 ? 4 : 2;
+  switch (dtype) {
+  case IREE_LLM_IMAGE_DTYPE_F32:
+    return 4;
+  case IREE_LLM_IMAGE_DTYPE_F16:
+  case IREE_LLM_IMAGE_DTYPE_BF16:
+    return 2;
+  }
+  return 0;
 }
 
 // Stores |value| as element |index| of |data|.
+// used to write a finished pixel to the output
 static inline void iree_llm_store_element(void *data, iree_host_size_t index,
                                           iree_llm_image_dtype_t dtype,
                                           float value) {
@@ -458,26 +418,106 @@ static inline void iree_llm_store_element(void *data, iree_host_size_t index,
   }
 }
 
-iree_status_t iree_llm_image_preprocess(
-    const iree_llm_image_t *image, const iree_llm_image_options_t *options,
-    iree_allocator_t allocator, iree_llm_pixel_values_t *out_pixel_values) {
-  memset(out_pixel_values, 0, sizeof(*out_pixel_values));
-  if (options->normalize) {
-    for (int c = 0; c < 3; ++c) {
-      if (options->std[c] == 0) {
-        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "--image_mean needs a non-zero --image_std");
-      }
+// Sets the shape of |out| for a |width| x |height| image in the layout
+// |options| ask for:
+//   * NCHW: [1, 3, height, width].
+//   * patches: [number of patches, 3 * T * P * P], one row per P x P patch.
+// Patches need each side to be a multiple of P * M, so that the patches group
+// into whole M x M blocks.
+static iree_status_t
+iree_llm_image_set_shape(const iree_llm_image_options_t *options,
+                         iree_host_size_t width, iree_host_size_t height,
+                         iree_llm_pixel_values_t *out) {
+  if (options->layout == IREE_LLM_IMAGE_LAYOUT_NCHW) {
+    out->rank = 4;
+    out->shape[0] = 1;
+    out->shape[1] = 3;
+    out->shape[2] = height;
+    out->shape[3] = width;
+    return iree_ok_status();
+  }
+  const iree_host_size_t P = options->patch_size;
+  const iree_host_size_t T = options->temporal_patch_size;
+  const iree_host_size_t M = options->merge_size;
+  if (P == 0 || T == 0 || M == 0 || height % (P * M) || width % (P * M)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "--image_layout=patches needs the %zux%zu image "
+                            "to be a multiple of patch_size * merge_size = "
+                            "%zu on each side",
+                            width, height, P * M);
+  }
+  out->rank = 2;
+  out->shape[0] = (height / P) * (width / P);
+  out->shape[1] = 3 * T * P * P;
+  return iree_ok_status();
+}
+
+// Writes |image| into |out| as NCHW: all red values, then all green, then all
+// blue, each plane row by row.
+static void iree_llm_image_write_nchw(const iree_llm_image_t *image,
+                                      const float values[3][256],
+                                      iree_llm_pixel_values_t *out) {
+  const iree_host_size_t plane = image->width * image->height;
+  for (int c = 0; c < 3; ++c) {
+    for (iree_host_size_t i = 0; i < plane; ++i) {
+      iree_llm_store_element(out->data, c * plane + i, out->dtype,
+                             values[c][image->pixels[i * 3 + c]]);
     }
   }
-  iree_llm_image_t shaped;
-  IREE_RETURN_IF_ERROR(
-      iree_llm_image_apply_geometry(image, options, allocator, &shaped));
-  const iree_host_size_t width = shaped.width, height = shaped.height;
+}
 
-  // What each uint8 value becomes, per channel, in HF's operation order:
-  // rescale in double, to f32, then normalize in f32.
-  float values[3][256];
+// Writes |image| into |out| as Qwen2-VL's flattened patches, as
+// Qwen2VLImageProcessorPil.patchify does:
+//   * Each row is one P x P patch. Its values are ordered [C, T, P, P]: per
+//     channel, the patch repeated T times (an image is a video of T equal
+//     frames).
+//   * The rows are ordered so that each M x M block of neighboring patches is
+//     contiguous, as the model merges them into one token: blocks row by
+//     row, and within a block its patches row by row.
+static void iree_llm_image_write_patches(
+    const iree_llm_image_t *image, const iree_llm_image_options_t *options,
+    const float values[3][256], iree_llm_pixel_values_t *out) {
+  const iree_host_size_t P = options->patch_size;
+  const iree_host_size_t T = options->temporal_patch_size;
+  const iree_host_size_t M = options->merge_size;
+  const iree_host_size_t width = image->width;
+  const iree_host_size_t blocks_w = width / (P * M);
+  const iree_host_size_t row_size = out->shape[1];
+  for (iree_host_size_t row = 0; row < out->shape[0]; ++row) {
+    // The patch of this row: its block (bw, bh), its place (mw, mh) in the
+    // block, and from that its top-left pixel (x0, y0).
+    const iree_host_size_t mw = row % M;
+    const iree_host_size_t mh = (row / M) % M;
+    const iree_host_size_t block = row / (M * M);
+    const iree_host_size_t bw = block % blocks_w;
+    const iree_host_size_t bh = block / blocks_w;
+    const iree_host_size_t y0 = (bh * M + mh) * P;
+    const iree_host_size_t x0 = (bw * M + mw) * P;
+    for (iree_host_size_t col = 0; col < row_size; ++col) {
+      // The pixel (pw, ph) in the patch and its channel c; the frame index
+      // is not needed, as all T frames are the same.
+      const iree_host_size_t pw = col % P;
+      const iree_host_size_t ph = (col / P) % P;
+      const iree_host_size_t c = col / (T * P * P);
+      const uint8_t x = image->pixels[((y0 + ph) * width + x0 + pw) * 3 + c];
+      iree_llm_store_element(out->data, row * row_size + col, out->dtype,
+                             values[c][x]);
+    }
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Rescale
+//===----------------------------------------------------------------------===//
+
+// Builds a lookup table for each pixel value to the corresponding float after
+// rescale: rescaled (e.g. by 1/255), then normalized with the channel's mean
+// and std. The operations and their precision follow HF: rescale in double,
+// convert to f32, normalize in f32. A rescale factor of 0 skips the rescale.
+// one table for each channel (some models have different means per channel)
+static void
+iree_llm_image_build_value_table(const iree_llm_image_options_t *options,
+                                 float values[3][256]) {
   for (int c = 0; c < 3; ++c) {
     for (int x = 0; x < 256; ++x) {
       float v = options->rescale_factor != 0
@@ -490,70 +530,61 @@ iree_status_t iree_llm_image_preprocess(
       values[c][x] = v;
     }
   }
+}
 
+//===----------------------------------------------------------------------===//
+// Preprocessing
+//===----------------------------------------------------------------------===//
+
+iree_status_t iree_llm_image_preprocess(
+    const iree_llm_image_t *image, const iree_llm_image_options_t *options,
+    iree_allocator_t allocator, iree_llm_pixel_values_t *out_pixel_values) {
+  memset(out_pixel_values, 0, sizeof(*out_pixel_values));
+  if (options->normalize) {
+    for (int c = 0; c < 3; ++c) {
+      if (options->std[c] == 0) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "--image_mean needs a non-zero --image_std");
+      }
+    }
+  }
+
+  // 1. Geometry: resize and pad the uint8 image to the model's input size.
+  iree_llm_image_t shaped;
+  IREE_RETURN_IF_ERROR(
+      iree_llm_image_apply_geometry(image, options, allocator, &shaped));
+
+  // 2. Values: what each uint8 value becomes after rescale and normalize.
+  float values[3][256];
+  iree_llm_image_build_value_table(options, values);
+
+  // 3. Shape: the output tensor's shape for the layout.
   iree_llm_pixel_values_t *out = out_pixel_values;
   out->dtype = options->dtype;
-  out->width = width;
-  out->height = height;
-  iree_status_t status = iree_ok_status();
-  const iree_host_size_t P = options->patch_size;
-  const iree_host_size_t T = options->temporal_patch_size;
-  const iree_host_size_t M = options->merge_size;
-  if (options->layout == IREE_LLM_IMAGE_LAYOUT_NCHW) {
-    out->rank = 4;
-    out->shape[0] = 1;
-    out->shape[1] = 3;
-    out->shape[2] = height;
-    out->shape[3] = width;
-  } else if (P == 0 || T == 0 || M == 0 || height % (P * M) ||
-             width % (P * M)) {
-    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "--image_layout=patches needs the %zux%zu image "
-                              "to be a multiple of patch_size * merge_size = "
-                              "%zu on each side",
-                              width, height, P * M);
-  } else {
-    out->rank = 2;
-    out->shape[0] = (height / P) * (width / P);
-    out->shape[1] = 3 * T * P * P;
-  }
-  const iree_host_size_t count = width * height * 3 * (out->rank == 2 ? T : 1);
+  out->width = shaped.width;
+  out->height = shaped.height;
+  iree_status_t status =
+      iree_llm_image_set_shape(options, shaped.width, shaped.height, out);
+
+  // 4. Allocate the output. Patches hold each pixel T times.
   if (iree_status_is_ok(status)) {
+    const iree_host_size_t count =
+        shaped.width * shaped.height * 3 *
+        (out->rank == 2 ? options->temporal_patch_size : 1);
     out->byte_length = count * iree_llm_image_dtype_size(options->dtype);
     status = iree_allocator_malloc(allocator, iree_max(out->byte_length, 1),
                                    &out->data);
   }
-  if (iree_status_is_ok(status) &&
-      options->layout == IREE_LLM_IMAGE_LAYOUT_NCHW) {
-    for (int c = 0; c < 3; ++c) {
-      for (iree_host_size_t i = 0; i < width * height; ++i) {
-        iree_llm_store_element(out->data, c * width * height + i, out->dtype,
-                               values[c][shaped.pixels[i * 3 + c]]);
-      }
-    }
-  } else if (iree_status_is_ok(status)) {
-    // Rows: [grid_h / M, grid_w / M, M, M]; within a row: [C, T, P, P], the
-    // frame repeated T times. As Qwen2VLImageProcessorPil.patchify.
-    const iree_host_size_t blocks_w = width / (P * M);
-    const iree_host_size_t row_size = out->shape[1];
-    for (iree_host_size_t row = 0; row < out->shape[0]; ++row) {
-      const iree_host_size_t mw = row % M;
-      const iree_host_size_t mh = (row / M) % M;
-      const iree_host_size_t block = row / (M * M);
-      const iree_host_size_t bw = block % blocks_w;
-      const iree_host_size_t bh = block / blocks_w;
-      const iree_host_size_t y0 = (bh * M + mh) * P;
-      const iree_host_size_t x0 = (bw * M + mw) * P;
-      for (iree_host_size_t col = 0; col < row_size; ++col) {
-        const iree_host_size_t pw = col % P;
-        const iree_host_size_t ph = (col / P) % P;
-        const iree_host_size_t c = col / (T * P * P);
-        const uint8_t x = shaped.pixels[((y0 + ph) * width + x0 + pw) * 3 + c];
-        iree_llm_store_element(out->data, row * row_size + col, out->dtype,
-                               values[c][x]);
-      }
+
+  // 5. Write each pixel's value in the layout, converted to the dtype.
+  if (iree_status_is_ok(status)) {
+    if (options->layout == IREE_LLM_IMAGE_LAYOUT_NCHW) {
+      iree_llm_image_write_nchw(&shaped, values, out);
+    } else {
+      iree_llm_image_write_patches(&shaped, options, values, out);
     }
   }
+
   iree_llm_image_deinitialize(&shaped, allocator);
   if (!iree_status_is_ok(status))
     iree_llm_pixel_values_deinitialize(out, allocator);

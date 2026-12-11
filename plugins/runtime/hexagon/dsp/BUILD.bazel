@@ -32,6 +32,8 @@ cc_binary(
         "power_mode.h",
         "residency.c",
         "residency.h",
+        "transfers.c",
+        "transfers.h",
         "//plugins/runtime/hexagon/interface:hexagon_dsp_skel_c",
     ],
     copts = [

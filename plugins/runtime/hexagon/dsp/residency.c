@@ -107,29 +107,35 @@ hexa_residency_next_use(const hexagon_dsp_residency_future_t *future, int fd) {
 /// need to hold the mutex
 static bool
 hexa_residency_evict_one(hexagon_dsp_residency_t *residency,
-                         const hexagon_dsp_residency_future_t *future) {
-  hexa_residency_entry_t *victim = NULL;
-  uint32_t victim_next_use = 0;
-  for (uint32_t idx = 0; idx < residency->num_entries; ++idx) {
-    hexa_residency_entry_t *entry = &residency->entries[idx];
-    if (entry->ref_count != 0) {
-      continue;
+                         const hexagon_dsp_residency_future_t *future,
+                         uint64_t preferred_size) {
+  // Pass 0: evict an exact-size unused entry so HAP_mmap2 reuses its VA hole
+  // 1-for-1 without fragmenting larger/smaller resident mappings (e.g. head).
+  // Pass 1: fall back to general Belady over any unused entry.
+  for (int pass = preferred_size ? 0 : 1; pass < 2; ++pass) {
+    hexa_residency_entry_t *victim = NULL;
+    uint32_t victim_next_use = 0;
+    for (uint32_t idx = 0; idx < residency->num_entries; ++idx) {
+      hexa_residency_entry_t *entry = &residency->entries[idx];
+      if (entry->ref_count != 0) {
+        continue;
+      }
+      if (pass == 0 && entry->size != preferred_size) {
+        continue;
+      }
+      uint32_t next_use = hexa_residency_next_use(future, entry->fd);
+      if (!victim || next_use > victim_next_use ||
+          (next_use == victim_next_use && entry->last_use < victim->last_use)) {
+        victim = entry;
+        victim_next_use = next_use;
+      }
     }
-    uint32_t next_use = hexa_residency_next_use(future, entry->fd);
-    // no overflow check necessary, even at 1 increment per nanosecond, we would
-    // have 580 years before overflow
-    if (!victim || next_use > victim_next_use ||
-        (next_use == victim_next_use && entry->last_use < victim->last_use)) {
-      victim = entry;
-      victim_next_use = next_use;
+    if (victim) {
+      hexa_residency_unmap_entry(residency, victim);
+      return true;
     }
   }
-  // nothing to evict
-  if (!victim) {
-    return false;
-  }
-  hexa_residency_unmap_entry(residency, victim);
-  return true;
+  return false;
 }
 
 int hexagon_dsp_residency_create(hexagon_dsp_residency_t **out_residency) {
@@ -148,7 +154,7 @@ void hexagon_dsp_residency_destroy(hexagon_dsp_residency_t *residency) {
     return;
   }
   qurt_mutex_lock(&residency->mutex);
-  while (hexa_residency_evict_one(residency, NULL)) {
+  while (hexa_residency_evict_one(residency, NULL, 0)) {
   }
   // Only entries in use are left: an acquire was never released. Leave them
   // mapped, unmapping could crash a command still using them.
@@ -176,6 +182,13 @@ int hexagon_dsp_residency_set_budget(hexagon_dsp_residency_t *residency,
   return AEE_SUCCESS;
 }
 
+uint64_t hexagon_dsp_residency_get_budget(hexagon_dsp_residency_t *residency) {
+  qurt_mutex_lock(&residency->mutex);
+  uint64_t budget = residency->budget;
+  qurt_mutex_unlock(&residency->mutex);
+  return budget;
+}
+
 /// hexagon_dsp_residency_acquire with the mutex held
 static int
 hexa_residency_acquire_locked(hexagon_dsp_residency_t *residency, int fd,
@@ -198,7 +211,7 @@ hexa_residency_acquire_locked(hexagon_dsp_residency_t *residency, int fd,
 
   // Make room within the budget.
   while (residency->mapped_bytes + alloc_size > residency->budget) {
-    if (!hexa_residency_evict_one(residency, future)) {
+    if (!hexa_residency_evict_one(residency, future, alloc_size)) {
       // cant evict more: everything is in use
       if (residency->in_use_bytes > 0) {
         // might fit the budget if we could release more
@@ -233,7 +246,7 @@ hexa_residency_acquire_locked(hexagon_dsp_residency_t *residency, int fd,
       break;
     }
     // try evicting more due to fragmentation
-    if (!hexa_residency_evict_one(residency, future)) {
+    if (!hexa_residency_evict_one(residency, future, alloc_size)) {
       FARF(ERROR,
            "HEXAGON-RUNTIME-ERROR: HAP_mmap2 of fd %d (%llu bytes) failed "
            "with %llu bytes mapped, %llu bytes in use",

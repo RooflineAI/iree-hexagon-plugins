@@ -46,6 +46,7 @@ void hexagon_dsp_residency_destroy(hexagon_dsp_residency_t *residency);
 /// @retval AEE_SUCCESS for success, AEE_EBADPARM for a budget of 0
 int hexagon_dsp_residency_set_budget(hexagon_dsp_residency_t *residency,
                                      uint64_t budget_bytes);
+uint64_t hexagon_dsp_residency_get_budget(hexagon_dsp_residency_t *residency);
 
 /// The allocations the caller will acquire, in order and repeating, as an
 /// execution's paged constants: what to unmap is the allocation acquired again

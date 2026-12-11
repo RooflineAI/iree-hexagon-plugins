@@ -89,6 +89,7 @@ typedef struct hexagon_dsp_command_buffer_s {
   int *const_reads;
   uint32_t *const_read_cmds;
   uint32_t num_const_reads;
+  bool pages_constants;
 } hexagon_dsp_command_buffer_t;
 
 /**
@@ -523,6 +524,7 @@ int hexagon_dsp_command_buffer_create(remote_handle64 rpc_handle,
   command_buffer->const_reads = NULL;
   command_buffer->const_read_cmds = NULL;
   command_buffer->num_const_reads = 0;
+  command_buffer->pages_constants = false;
   err = hexa_cmd_buf_collect(command_buffer->cmd_buf_data, cmd_buf_size,
                              /*read_only_constants=*/false,
                              &command_buffer->direct_bufs,
@@ -1740,7 +1742,7 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
  * reads several allocations, which get unmapped between their reads.
  */
 static int
-hexa_cmd_buf_exec_buf(const hexagon_dsp_command_buffer_t *command_buffer,
+hexa_cmd_buf_exec_buf(hexagon_dsp_command_buffer_t *command_buffer,
                       const uint8_t *bind_tab_data, int bind_tab_size,
                       hexagon_rt_prof_context_t *prof_context) {
   // Set up binding table for access by index.
@@ -1776,7 +1778,17 @@ hexa_cmd_buf_exec_buf(const hexagon_dsp_command_buffer_t *command_buffer,
   hexagon_rt_prof_record_t *prof_invalidate_record =
       profiler_measurement_start(prof_context, MEMORY_MANAGEMENT, NULL);
   int err = AEE_SUCCESS;
-  for (int attempt = 0; attempt < 2; ++attempt) {
+  bool start_paged = command_buffer->pages_constants;
+  if (!start_paged && command_buffer->num_const_bufs > 0) {
+    uint64_t const_bytes = 0;
+    for (uint32_t idx = 0; idx < command_buffer->num_const_bufs; ++idx) {
+      const_bytes += command_buffer->const_bufs[idx].alloc_size;
+    }
+    if (const_bytes > hexagon_dsp_residency_get_budget(bufs.residency)) {
+      start_paged = true;
+    }
+  }
+  for (int attempt = start_paged ? 1 : 0; attempt < 2; ++attempt) {
     // The second attempt pages the constants: each dispatch that reads one
     // holds it.
     bool page = attempt == 1;
@@ -1791,6 +1803,9 @@ hexa_cmd_buf_exec_buf(const hexagon_dsp_command_buffer_t *command_buffer,
                                  command_buffer->num_const_bufs, page);
     }
     if (err != AEE_EWOULDBLOCK) {
+      if (page && err == AEE_SUCCESS) {
+        command_buffer->pages_constants = true;
+      }
       break;
     }
   }

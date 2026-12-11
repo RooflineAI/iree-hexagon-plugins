@@ -22,7 +22,11 @@ tolerances:
   atol: 1.0
   rtol: 5.0e-2
   relative_l2_percent: 1.0
-marks: [smoke]
 # The weights go to a parameter archive kept on the phone, so a run only
 # pushes them when they change.
 weights: [external]
+# Skipped: CI runs the larger sibling google/gemma-3-4b-it, which has
+# the same architecture, so this entry adds little coverage there. It stays
+# for development, as a faster model to reproduce and bisect a failure on:
+# run it with --run-skipped.
+skip: "smaller sibling of google/gemma-3-4b-it, which CI runs; use --run-skipped"

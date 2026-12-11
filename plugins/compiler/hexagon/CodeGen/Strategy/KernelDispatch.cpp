@@ -20,6 +20,8 @@ LogicalResult initHexagonLaunchConfig(FunctionOpInterface funcOp) {
   options.doubleBuffering = isHexagonDoubleBufferingEnabled();
   if (options.doubleBuffering)
     options.vtcmTileBudgetBytes /= 2;
+  options.hmxVTCMTileBudgetBytes = getHexagonHmxVTCMTileBudgetBytes();
+  options.vtcmCapacityBytes = getHexagonVTCMCapacityBytes();
   return planning::configureDispatch(funcOp, options);
 }
 

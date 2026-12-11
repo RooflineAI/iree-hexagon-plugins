@@ -11,10 +11,7 @@ inside `third-party/`.
   `third_party/tracy` checkout.
 - [torch-mlir](torch-mlir/README.md): torch input decomposition fixes (f16 layer norm, bool mask indexing) not yet upstream.
 
-hexagon-mlir is not patched here. Its changes (LLVM compatibility, conversion
-APIs reused by the plugin, and runtime/compiler fixes) are carried as commits on
-a branch of the [iree-org/hexagon-mlir](https://github.com/iree-org/hexagon-mlir)
-fork; see [hexagon-mlir fork](#hexagon-mlir-fork) below.
+[Hexagon MLIR](hexagon-mlir/README.md) patches supplement the pinned fork.
 
 Patches directly in this folder are applied by Bazel module overrides in
 [`MODULE.bazel`](../MODULE.bazel), rather than the submodule patch helper.

@@ -39,9 +39,18 @@ def HexagonAnnotateDispatchResourcesPass :
     needing all of VTCM. A heap allocation still inside a loop (a loop op or
     a control-flow cycle) is an error: HoistStaticallyBoundAllocations should
     have moved it out, and counting it once would not bound the peak.
+
+    A bounded `vtcm_bytes` above `vtcm-capacity-bytes` is an error: the DSP
+    runtime aborts a dispatch that declares more VTCM than its pool holds.
   }];
   let dependentDialects = [
     "IREE::Hexagon::IREEHexagonDialect",
+  ];
+  let options = [
+    Option<"vtcmCapacityBytes", "vtcm-capacity-bytes", "int64_t",
+           /*default=*/"8 * 1024 * 1024",
+           "VTCM bytes of the target. A dispatch that declares more is an "
+           "error.">,
   ];
 }
 

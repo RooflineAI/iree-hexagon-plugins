@@ -24,11 +24,6 @@ tolerances:
 # The weights go to a parameter archive kept on the phone, so a run only
 # pushes them when they change.
 weights: [external]
-expected_outcome:
-  status: COMPILE_FAILURE
-  reason: "'iree_hexagon.hmx.pack' op source must be known to be 64-byte aligned"
-  comment: >-
-    Since the import keeps attention in f16 (model_dtype_attention), the attention batch matmuls [16, 81, 128] x [16, 128, 81] go through HMX, which cannot prove the alignment of these ragged (81) shapes; the f32 ones never reached HMX. Reproduced with one causal f16 attention [1, 16, L, 128]: L=81 fails, L=96 and L=128 compile (2026-11-26).
 # Skipped: CI runs the larger sibling Qwen/Qwen3-VL-4B-Instruct, which has
 # the same architecture, so this entry adds little coverage there. It stays
 # for development, as a faster model to reproduce and bisect a failure on:

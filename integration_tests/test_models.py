@@ -50,6 +50,7 @@ def prefetcher(
     iree_encode_parameters: pathlib.Path,
     lld: pathlib.Path | None,
     iree_run_vlm: pathlib.Path,
+    iree_run_audio_llm: pathlib.Path,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> Iterator[Prefetcher]:
     """Imports and compiles all tests' models in the background, in test order."""
@@ -59,6 +60,7 @@ def prefetcher(
         iree_encode_parameters,
         lld,
         iree_run_vlm,
+        iree_run_audio_llm,
         tmp_path_factory,
         depth=request.config.getoption("--prefetch-depth"),
         keep_outputs=request.config.getoption("--keep-outputs"),
@@ -209,6 +211,8 @@ def _run_generation(
 
     For a VLM, the vision function's results are checked first, against the
     eager ones within the prompt's `vision_tolerances`; then the generation.
+    For an audio model, likewise the audio function's results within the
+    prompt's `audio_tolerances`.
     """
     generation_reference = imported_model.generation
     assert generation_reference is not None
@@ -235,23 +239,39 @@ def _run_generation(
     for turn_spec, turn in zip(
         model_spec.generation, generation_reference.turns, strict=True
     ):
-        vision = turn.vision
-        if vision is None:
-            continue
-        tolerances = turn_spec.vision_tolerances
-        try:
-            check_output_files(
-                reference_files=list(vision.reference_files),
-                actual_files=list(generation.vision_output_files),
-                atol=tolerances.atol,
-                rtol=tolerances.rtol,
-                max_relative_l2_percent=tolerances.relative_l2_percent,
+        checks = []
+        if turn.vision is not None:
+            checks.append(
+                (
+                    "vision outputs",
+                    turn.vision.reference_files,
+                    generation.vision_output_files,
+                    turn_spec.vision_tolerances,
+                )
             )
-        except AccuracyError as err:
-            return Outcome(
-                Status.ACCURACY_FAILURE,
-                f"vision outputs: {err}\n{generation.describe()}",
+        if turn.audio is not None:
+            checks.append(
+                (
+                    "audio outputs",
+                    turn.audio.reference_files,
+                    generation.audio_output_files,
+                    turn_spec.audio_tolerances,
+                )
             )
+        for what, reference_files, actual_files, tolerances in checks:
+            try:
+                check_output_files(
+                    reference_files=list(reference_files),
+                    actual_files=list(actual_files),
+                    atol=tolerances.atol,
+                    rtol=tolerances.rtol,
+                    max_relative_l2_percent=tolerances.relative_l2_percent,
+                )
+            except AccuracyError as err:
+                return Outcome(
+                    Status.ACCURACY_FAILURE,
+                    f"{what}: {err}\n{generation.describe()}",
+                )
     try:
         check_generation(
             reference=generation_reference,

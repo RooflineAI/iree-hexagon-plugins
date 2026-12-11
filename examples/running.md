@@ -218,6 +218,45 @@ adb shell "cd $REMOTE_DIR && DSP_LIBRARY_PATH=$REMOTE_DIR/lib/hexagon \
 
 See [tools/README.md](../tools/README.md) for all flags.
 
+### Audio + text (speech)
+
+`iree-run-audio-llm` runs an audio LLM (e.g. `Qwen3ASRKvCacheLM` in
+[integration_tests/models/qwen3_asr.py](../integration_tests/models/qwen3_asr.py)),
+whose module exports an audio encoder function next to `prefill` and
+`decode`. It is `iree-run-llm` plus audio, as `iree-run-vlm` is plus images:
+`--audio` attaches a WAV clip (mono, 16 kHz, 16-bit PCM or 32-bit float; no
+resampling) to the next prompt. `iree-run-audio-llm` zero-pads or trims it to
+the encoder's `--audio_frames` (10 ms each), computes its log-mel features on
+the CPU, runs the audio function on them on the device, and passes its results
+to the audio prefill function, with the prompt in the chat template and the
+audio token repeated once per audio embedding. The stats also give the
+features' and the encoder's times (`log-mel:`, `audio:`).
+
+The audio token and the stop tokens can come from the model's HuggingFace
+files (`--hf_dir`). A model entry instead commits them as flags, with the chat
+template (`integration_tests/models/Qwen/Qwen3-ASR-0.6B-kv-cache/`). For
+Qwen3-ASR, the template is its transcription request and the prompt is the
+language to transcribe in:
+
+```sh
+ENTRY=integration_tests/models/Qwen/Qwen3-ASR-0.6B-kv-cache
+TOKENIZER=$(.venv/bin/python -c "from huggingface_hub import hf_hub_download; \
+  print(hf_hub_download('Qwen/Qwen3-ASR-0.6B-hf', 'tokenizer.json', \
+  revision='7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c'))")
+adb push $TOKENIZER $ENTRY/chat_template.txt $ENTRY/audio_llm.flags clip.wav \
+  $REMOTE_DIR/
+adb shell "cd $REMOTE_DIR && DSP_LIBRARY_PATH=$REMOTE_DIR/lib/hexagon \
+  ./bin/iree-run-audio-llm --device=hexagon --module=model.vmfb \
+  --flagfile=audio_llm.flags --tokenizer=tokenizer.json --audio=clip.wav \
+  --prompt=English --max_new_tokens=64"
+```
+
+The transcript ends with `<|im_end|>`, which stops the generation unless
+`--ignore_eos` is given. `--audio_features_output_prefix` and
+`--audio_output_prefix` write the features and the encoder's results to
+files, e.g. to compare them with the reference; `--preprocess_only` only
+computes the features and needs no module.
+
 ## DSP-side debug logging
 
 DSP output does not appear on stdout; it goes to the Android log. Enable it by writing a

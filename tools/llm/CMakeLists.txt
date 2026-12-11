@@ -118,6 +118,26 @@ iree_cc_library(
 
 iree_cc_library(
   NAME
+    audio_flags
+  HDRS
+    "audio_flags.h"
+  SRCS
+    "audio_flags.c"
+  DEPS
+    ::cli
+    ::hf_config
+    ::tokenizer
+    iree::base
+    iree::base::tooling::flags
+    iree::tokenizer
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
     tokenizer
   HDRS
     "tokenizer.h"
@@ -202,6 +222,23 @@ iree_cc_library(
     iree::modules::hal::types
     iree::tooling::function_util
     iree::vm
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    audio
+  HDRS
+    "audio.h"
+  SRCS
+    "audio.c"
+  DEPS
+    iree::base
+    iree::base::internal
+    iree::io::file_handle
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"

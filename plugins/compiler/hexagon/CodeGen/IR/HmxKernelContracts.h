@@ -28,7 +28,7 @@ namespace mlir::iree_compiler::IREE::Hexagon {
 /// An argument value the caller cannot prove.
 inline constexpr int64_t kUnknownHmxKernelArgument = INT64_MIN;
 
-/// Arguments of one `iree_hexagon_hmx_pack_f16_batch` call. Strides are in
+/// Arguments of one `iree_hexagon_hmx_pack_f16` call. Strides are in
 /// elements. `actualRows` / `actualCols` are upper bounds of the logical
 /// extents (rows are the interleaved axis). The batch strides are not read
 /// when `batchCount` is 1.

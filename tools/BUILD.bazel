@@ -49,3 +49,28 @@ cc_binary(
         "@iree//runtime/src/iree/vm",
     ],
 )
+
+# Runs an audio language model (e.g. integration_tests/models/qwen3_asr.py) on
+# audio clips and prompts: iree-run-llm plus the audio flags
+# (//tools/llm:audio_flags), log-mel features on the host (//tools/llm:audio)
+# and the module's audio function.
+cc_binary(
+    name = "iree-run-audio-llm",
+    srcs = ["iree-run-audio-llm-main.c"],
+    deps = [
+        "//tools/llm:audio",
+        "//tools/llm:audio_flags",
+        "//tools/llm:cli",
+        "//tools/llm:media",
+        "//tools/llm:vlm",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/tooling:flags",
+        "@iree//runtime/src/iree/hal",
+        "@iree//runtime/src/iree/io:stream",
+        "@iree//runtime/src/iree/modules/hal:types",
+        "@iree//runtime/src/iree/tooling:function_io",
+        "@iree//runtime/src/iree/tooling:function_util",
+        "@iree//runtime/src/iree/tooling:numpy_io",
+        "@iree//runtime/src/iree/vm",
+    ],
+)

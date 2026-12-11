@@ -18,16 +18,17 @@ is what fetches the weights; `model.yaml` never repeats them.
 ## Running them
 
 The device suite runs under **plain pytest**, not `bazel test`. The compiler binary,
-the host `iree-run-vlm` (it preprocesses VLM images for the reference), both
-runtime packages (plain and with Tracy) and the device-tools zip are expected
-to be built separately and passed as an argument to the pytest command.
+the host `iree-run-vlm` and `iree-run-audio-llm` (they preprocess VLM images and
+audio clips for the reference), both runtime packages (plain and with Tracy)
+and the device-tools zip are expected to be built separately and passed as an
+argument to the pytest command.
 
 ```sh
 build_tools/create_test_venv.sh                 # creates ./.venv from requirements.txt
 .venv/bin/pytest integration_tests/ -v -rA \
     --iree-compile=<path> --iree-encode-parameters=<path> --iree-run-vlm=<path> \
-    --runtime-zip=<path> --runtime-zip-tracy=<path> \
-    --device-tools-zip=<path> --lld=<path>
+    --iree-run-audio-llm=<path> --runtime-zip=<path> \
+    --runtime-zip-tracy=<path> --device-tools-zip=<path> --lld=<path>
 ```
 
 Omit the paths and they will try to be resolved with `bazel cquery`:
@@ -292,11 +293,46 @@ encoder's within the prompt's `vision_tolerances` (default: atol 0.2, rtol
 generation is checked as above. Its prefill logits carry the encoder's error
 as well as the language model's, which the entry's `tolerances` allow for.
 
+#### Audio + text (speech)
+
+An audio model is a `KvCacheVLM` too, with an audio encoder in place of the
+vision encoder: `Qwen3ASRKvCacheLM` in `models/qwen3_asr.py` for
+`Qwen/Qwen3-ASR-0.6B-kv-cache` exports `audio(input_features)`, the encoder on
+the log-mel features of one fixed clip length (400 frames, 4 s), next to
+`prefill` and `decode`. Its prompt names a WAV clip (mono, 16 kHz, 16-bit
+PCM), and is the only prompt:
+
+```yaml
+generation:
+  - prompt: English
+    max_new_tokens: 13
+    audio: ../../../inputs/speech-sleep-function.wav
+```
+
+It works as for a VLM, with `iree-run-audio-llm` in place of `iree-run-vlm`. The
+entry commits `audio_llm.flags` and `chat_template.txt` (by hand; see
+`tools/audio_llm_chat.py`), so `iree-run-audio-llm` runs without `--hf_dir`. For
+Qwen3-ASR, the template is the model's transcription request and the prompt
+is the language it forces. The import computes the clip's log-mel features
+with the host `iree-run-audio-llm --preprocess_only` and these flags, so the
+reference and the device get the same features; the model tests do not test
+them (`tools/test_audio_llm_preprocessing.py` checks them against HF's feature
+extractor). It computes the audio embeddings with the model's `audio`
+function, eagerly, on those features, puts the prompt into the chat template
+with the audio token once per embedding, and generates the reference. On the
+device, `iree-run-audio-llm` reads the clip, computes its features on the CPU
+(`tools/llm/audio.h`), runs `audio` on them and feeds the embeddings to
+`prefill`. It also writes the embeddings out (`--audio_output_prefix`), and
+the test checks them first, against the eager encoder's within the prompt's
+`audio_tolerances` (default as `vision_tolerances`). The timings add `log_mel`
+and `audio`.
+
 The log has the text and, under `generation timings:`, the time of the whole
 `iree-run-llm` run (`generate`) and its own times of `prefill` and of one
 decode step (`decode_per_token`), of the first prompt, and the same of each
 further prompt N as `prefill_turnN` and `decode_per_token_turnN`; for a VLM
-also of the encoder (`vision`). `perf_compare.py` compares those of the first and second prompt against the
+also of the encoder (`vision`), for an audio model of the features and the
+encoder (`log_mel`, `audio`). `perf_compare.py` compares those of the first and second prompt against the
 recent main runs, each as `<test id>:<name>`, as it compares the `run:` of
 other models.
 

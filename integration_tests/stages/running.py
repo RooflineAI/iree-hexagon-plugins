@@ -433,6 +433,9 @@ class RunLlmResult:
     # For a VLM, the vision function's results, one per reference file;
     # pulled from the device, missing when iree-run-llm wrote none.
     vision_output_files: tuple[Path, ...] = ()
+    # For an audio model, the audio function's results, one per reference
+    # file; likewise.
+    audio_output_files: tuple[Path, ...] = ()
     timings: dict[str, float] = field(default_factory=dict)
 
     def describe(self) -> str:
@@ -450,12 +453,17 @@ _PROMPT_IDS = re.compile(r"prompt token ids:([0-9, ]*)")
 _GENERATED_IDS = re.compile(r"generated token ids:([0-9, ]*)")
 # iree-run-llm's own times, from its stats on stderr, one per prompt.
 _VISION_MS = re.compile(r"^vision: +([0-9.]+) ms", re.MULTILINE)
+_LOG_MEL_MS = re.compile(r"^log-mel: +([0-9.]+) ms", re.MULTILINE)
+_AUDIO_MS = re.compile(r"^audio: +([0-9.]+) ms", re.MULTILINE)
 _PREFILL_MS = re.compile(r"^prefill: ([0-9.]+) ms", re.MULTILINE)
 _DECODE_MS_PER_TOKEN = re.compile(r"^decode: .*\(([0-9.]+) ms/token", re.MULTILINE)
 # Where iree-run-vlm writes a VLM's vision function results:
 # --vision_output_prefix, then `{}` the result's index (one image).
 _VISION_OUTPUT_PREFIX = "vision_output"
 _VISION_OUTPUT = _VISION_OUTPUT_PREFIX + "0_{}.npy"
+# Likewise iree-run-audio-llm an audio model's audio function results (one clip).
+_AUDIO_OUTPUT_PREFIX = "audio_output"
+_AUDIO_OUTPUT = _AUDIO_OUTPUT_PREFIX + "0_{}.npy"
 
 
 def _prefill_logits_name(turn: int) -> str:
@@ -498,7 +506,9 @@ def run_llm_on_device(
     For a VLM, iree-run-vlm runs instead, with the files
     tools/vlm_chat.py wrote: it preprocesses the image, runs the module's
     vision function on it, and passes its results to prefill; they are also
-    written out and pulled there.
+    written out and pulled there. For an audio model, likewise iree-run-audio-llm
+    (tools/audio_llm_chat.py) with a WAV clip: it computes the clip's log-mel
+    features and runs the module's audio function on them.
 
     `timeout` bounds both the module push and the run, which runs under
     `limit_lifetime`, see `run_module_on_device`. `parameters` is as there.
@@ -527,22 +537,46 @@ def run_llm_on_device(
                 ],
                 remote_dir + "/",
             )
+        audio = next((turn.audio for turn in generation.turns if turn.audio), None)
+        if audio is not None:
+            config = audio.config_dir
+            adb.push(
+                [
+                    config / "chat_template.txt",
+                    config / "audio_llm.flags",
+                    audio.clip_file,
+                ],
+                remote_dir + "/",
+            )
+    runner = deployment.run_llm
     runner_flags = []
     vision_outputs: list[str] = []
     if vision is not None:
         vision_outputs = [
             _VISION_OUTPUT.format(index) for index in range(len(vision.reference_files))
         ]
+        runner = deployment.run_vlm
         runner_flags = [
             "--flagfile=vlm.flags",
             f"--vision_function={vision.function}",
             f"--vision_output_prefix={_VISION_OUTPUT_PREFIX}",
         ]
+    audio_outputs: list[str] = []
+    if audio is not None:
+        audio_outputs = [
+            _AUDIO_OUTPUT.format(index) for index in range(len(audio.reference_files))
+        ]
+        runner = deployment.run_audio_llm
+        runner_flags = [
+            "--flagfile=audio_llm.flags",
+            f"--audio_function={audio.function}",
+            f"--audio_output_prefix={_AUDIO_OUTPUT_PREFIX}",
+        ]
     timings["push_total"] = time.time() - push_total_start
 
     argv = [
         deployment.limit_lifetime,
-        deployment.run_vlm if vision is not None else deployment.run_llm,
+        runner,
         "--module=module.vmfb",
         *runner_flags,
         "--module_mode=mmap",
@@ -556,6 +590,7 @@ def run_llm_on_device(
                 f"--max_new_tokens={turn.max_new_tokens}",
                 f"--prefill_logits_output={_prefill_logits_name(index)}",
                 *((f"--image={turn.vision.image_file.name}",) if turn.vision else ()),
+                *((f"--audio={turn.audio.clip_file.name}",) if turn.audio else ()),
                 f"--prompt_file={turn.prompt_file.name}",
             )
         ),
@@ -591,7 +626,8 @@ def run_llm_on_device(
         # A remnant of an earlier run must not pass for this run's logits.
         (local_output_dir / name).unlink(missing_ok=True)
     vision_output_files = tuple(local_output_dir / name for name in vision_outputs)
-    for file in vision_output_files:
+    audio_output_files = tuple(local_output_dir / name for name in audio_outputs)
+    for file in (*vision_output_files, *audio_output_files):
         file.unlink(missing_ok=True)
     pull_start = time.time()
     try:
@@ -602,7 +638,7 @@ def run_llm_on_device(
         # exist, e.g. those of the prompts before a failing one. The missing
         # files will cause an accuracy failure later.
         pass
-    for name in vision_outputs:
+    for name in (*vision_outputs, *audio_outputs):
         try:
             adb.pull([f"{remote_dir}/{name}"], local_output_dir)
         except AdbError:
@@ -614,6 +650,8 @@ def run_llm_on_device(
     ]
     for name, pattern in (
         ("vision", _VISION_MS),
+        ("log_mel", _LOG_MEL_MS),
+        ("audio", _AUDIO_MS),
         ("prefill", _PREFILL_MS),
         ("decode_per_token", _DECODE_MS_PER_TOKEN),
     ):
@@ -628,6 +666,7 @@ def run_llm_on_device(
         tokens=_parse_ids(_GENERATED_IDS, log),
         prefill_logits_files=tuple(prefill_logits_files),
         vision_output_files=vision_output_files,
+        audio_output_files=audio_output_files,
         timings=timings,
     )
 
@@ -640,7 +679,7 @@ _LOGCAT_MARKER = "--- end of run; logcat (adsprpc) follows ---"
 # process name; its errors give the code the host got back from an RPC.
 _LOGCAT_DUMP = (
     "logcat -d -s adsprpc iree-benchmark-module:E iree-run-module:E iree-run-llm:E "
-    "iree-run-vlm:E"
+    "iree-run-vlm:E iree-run-audio-llm:E"
 )
 
 

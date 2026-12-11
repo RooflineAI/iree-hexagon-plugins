@@ -139,10 +139,24 @@ class GenerationTurnSpec:
     vision_tolerances: Tolerances = dataclasses.field(
         default_factory=lambda: Tolerances(atol=0.2, rtol=0.05, relative_l2_percent=1.0)
     )
+    # For an audio model (a model with an `audio` function, e.g.
+    # models/qwen3_asr.py): a WAV clip (mono, 16 kHz, 16-bit PCM), relative to
+    # model.yaml. `prompt` is then the user's prompt, which iree-run-audio-llm puts
+    # into the chat template with the clip (see tools/audio_llm_chat.py). The device
+    # computes the clip's log-mel features and runs the module's `audio`
+    # function on them, and its results go to prefill.
+    audio: str | None = None
+    # How close the device's audio function results (the audio embeddings)
+    # have to be to the eager ones; checked before the generation.
+    audio_tolerances: Tolerances = dataclasses.field(
+        default_factory=lambda: Tolerances(atol=0.2, rtol=0.05, relative_l2_percent=1.0)
+    )
 
     def __post_init__(self) -> None:
         if not self.prompt.strip():
             raise SpecError("generation: 'prompt' must not be empty")
+        if self.image is not None and self.audio is not None:
+            raise SpecError("generation: a prompt has an 'image' or 'audio', not both")
         if self.max_new_tokens <= 0:
             raise SpecError("generation: 'max_new_tokens' must be positive")
         if self.min_margin < 0:
@@ -231,11 +245,14 @@ class ModelSpec:
             )
         for check in self.profile_checks:
             self._validate_profile_check(check)
-        # The image's features go to every prefill, and only fit the prompt
-        # they were computed for (see iree-run-llm's --vision_function).
-        if len(self.generation) > 1 and any(t.image for t in self.generation):
+        # The image's or audio's features go to every prefill, and only fit
+        # the prompt they were computed for.
+        if len(self.generation) > 1 and any(
+            t.image or t.audio for t in self.generation
+        ):
             raise SpecError(
-                f"{self.name}: 'generation' with an 'image' supports one prompt only"
+                f"{self.name}: 'generation' with an 'image' or 'audio' supports "
+                "one prompt only"
             )
 
     def _validate_profile_check(self, check: ProfileCheckSpec) -> None:

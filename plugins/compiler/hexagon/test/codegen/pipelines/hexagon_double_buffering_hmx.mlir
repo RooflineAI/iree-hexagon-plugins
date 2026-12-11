@@ -1,4 +1,4 @@
-// Double buffering in the HmxMatmulExpert pipeline. The 1 MiB VTCM budget is
+// Double buffering in the HmxMatmulExpert pipeline. The 1 MiB HMX VTCM budget is
 // too small to keep M whole, so the matmul is tiled in M and N: the B tile
 // and the output tile of the inner (N) loop are double-buffered. The A tile of
 // the outer (M) loop is double-buffered too, unless outer tile loops are
@@ -6,15 +6,15 @@
 // slots as strided views and still pass the HMX runtime ABI checks on the way
 // to LLVM.
 
-// RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-double-buffering --iree-hexagon-vtcm-tile-budget-bytes=1048576 \
+// RUN: iree-opt --mlir-print-assume-verified \
+// RUN:   --iree-hexagon-enable-double-buffering --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 \
 // RUN:   --iree-hexagon-double-buffer-outer-tile-loops=false \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(builtin.module(iree-hexagon-select-lowering-strategy, func.func(iree-hexagon-lower-executable-target)))))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-pipeline-vtcm-transfers \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-enable-double-buffering --iree-hexagon-vtcm-tile-budget-bytes=1048576 \
+// RUN:   --iree-hexagon-enable-double-buffering --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 \
 // RUN:   --iree-hexagon-double-buffer-outer-tile-loops \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   %s | FileCheck %s --check-prefix=LLVM

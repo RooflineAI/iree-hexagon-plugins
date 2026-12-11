@@ -1,0 +1,102 @@
+diff --git a/qcom_hexagon_backend/include/hexagon/Common/Common.h b/qcom_hexagon_backend/include/hexagon/Common/Common.h
+index 0a462b3..a734e55 100644
+--- a/qcom_hexagon_backend/include/hexagon/Common/Common.h
++++ b/qcom_hexagon_backend/include/hexagon/Common/Common.h
+@@ -42,2 +42,5 @@ bool isStridedMultiDimMemrefType(mlir::MemRefType memRefType, int64_t &stride,
+
++/// Whether HexmemCpyToDMA can express a copy between these views.
++bool canLowerCopyToDMA(MemRefType source, MemRefType target);
++
+ // LLVM ptr type conversion to support llvm hexagon backend.
+diff --git a/qcom_hexagon_backend/lib/Common/Common.cpp b/qcom_hexagon_backend/lib/Common/Common.cpp
+index 0859fe1..1e6c130 100644
+--- a/qcom_hexagon_backend/lib/Common/Common.cpp
++++ b/qcom_hexagon_backend/lib/Common/Common.cpp
+@@ -79,2 +79,42 @@ bool isStridedMultiDimMemrefType(mlir::MemRefType memRefType, int64_t &stride,
+
++bool canLowerCopyToDMA(MemRefType sourceMemRefType, MemRefType targetMemRefType) {
++  // Skip lowering for non-static
++  if (!sourceMemRefType.hasStaticShape() || !targetMemRefType.hasStaticShape())
++    return false;
++
++  int sourceMemSpace, targetMemSpace;
++  // Unknown memory space - don't lower
++  if (!isMemorySpaceIntTypeOrDefault(sourceMemRefType, sourceMemSpace) ||
++      !isMemorySpaceIntTypeOrDefault(targetMemRefType, targetMemSpace))
++    return false;
++
++  if (targetMemSpace == sourceMemSpace)
++    return false;
++
++  // If any of source/target is not (multiDim-strided or contiguous), don't
++  // lower
++  auto isContiguousOrMultiDimMemrefType = [&](MemRefType type) {
++    int64_t stride, width;
++    return isContiguousMemrefType(type) ||
++           isStridedMultiDimMemrefType(type, stride, width);
++  };
++
++  if (!isContiguousOrMultiDimMemrefType(sourceMemRefType) ||
++      !isContiguousOrMultiDimMemrefType(targetMemRefType))
++    return false;
++
++  // Skip DMA conversion for strided multi-dim memrefs unless
++  //  transferring DDR->VTCM (source) or VTCM->DDR (target)
++  int64_t stride, width;
++  if ((isStridedMultiDimMemrefType(sourceMemRefType, stride, width) &&
++       !(sourceMemSpace == DEFAULT_DDR_ADDRESS_SPACE &&
++         targetMemSpace == VTCM_ADDRESS_SPACE)) ||
++      (isStridedMultiDimMemrefType(targetMemRefType, stride, width) &&
++       !(targetMemSpace == DEFAULT_DDR_ADDRESS_SPACE &&
++         sourceMemSpace == VTCM_ADDRESS_SPACE)))
++    return false;
++
++  return true;
++}
++
+ void addTypeConversions(MLIRContext *context,
+diff --git a/qcom_hexagon_backend/lib/Conversion/LinalgToLLVM/HexmemCpyToDMA.cpp b/qcom_hexagon_backend/lib/Conversion/LinalgToLLVM/HexmemCpyToDMA.cpp
+index c548dc9..3834b03 100644
+--- a/qcom_hexagon_backend/lib/Conversion/LinalgToLLVM/HexmemCpyToDMA.cpp
++++ b/qcom_hexagon_backend/lib/Conversion/LinalgToLLVM/HexmemCpyToDMA.cpp
+@@ -62,39 +62,3 @@ template <typename CopyOpTy> static bool isValidCandidate(CopyOpTy op) {
+
+-  // Skip lowering for non-static
+-  if (!sourceMemRefType.hasStaticShape() || !targetMemRefType.hasStaticShape())
+-    return false;
+-
+-  int sourceMemSpace, targetMemSpace;
+-  // Unknown memory space - don't lower
+-  if (!isMemorySpaceIntTypeOrDefault(sourceMemRefType, sourceMemSpace) ||
+-      !isMemorySpaceIntTypeOrDefault(targetMemRefType, targetMemSpace))
+-    return false;
+-
+-  if (targetMemSpace == sourceMemSpace)
+-    return false;
+-
+-  // If any of source/target is not (multiDim-strided or contiguous), don't
+-  // lower
+-  auto isContiguousOrMultiDimMemrefType = [&](MemRefType type) {
+-    int64_t stride, width;
+-    return isContiguousMemrefType(type) ||
+-           isStridedMultiDimMemrefType(type, stride, width);
+-  };
+-
+-  if (!isContiguousOrMultiDimMemrefType(sourceMemRefType) ||
+-      !isContiguousOrMultiDimMemrefType(targetMemRefType))
+-    return false;
+-
+-  // Skip DMA conversion for strided multi-dim memrefs unless
+-  //  transferring DDR->VTCM (source) or VTCM->DDR (target)
+-  int64_t stride, width;
+-  if ((isStridedMultiDimMemrefType(sourceMemRefType, stride, width) &&
+-       !(sourceMemSpace == DEFAULT_DDR_ADDRESS_SPACE &&
+-         targetMemSpace == VTCM_ADDRESS_SPACE)) ||
+-      (isStridedMultiDimMemrefType(targetMemRefType, stride, width) &&
+-       !(targetMemSpace == DEFAULT_DDR_ADDRESS_SPACE &&
+-         sourceMemSpace == VTCM_ADDRESS_SPACE)))
+-    return false;
+-
+-  return true;
++  return canLowerCopyToDMA(sourceMemRefType, targetMemRefType);
+ }

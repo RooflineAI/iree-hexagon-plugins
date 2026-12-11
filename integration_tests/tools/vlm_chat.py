@@ -189,18 +189,20 @@ def build_prompt_ids(
     prompt: str,
     first: bool,
     image_token_count: int | None,
+    placeholder: str = "{image_token}",
 ) -> list[int]:
     """The prompt token IDs iree-run-vlm prefills for one turn: `prompt` in
-    `template`, with `image_prompt` holding one image token, tokenized with
-    `encode` (text -> ids, without special tokens, as
+    `template`, with `image_prompt` holding one image token (`placeholder`),
+    tokenized with `encode` (text -> ids, without special tokens, as
     --add_special_tokens=false), then that token repeated
     `image_token_count` times. No image with `image_token_count` None.
 
     It does not run the vision function: `image_token_count` is the number of
-    embeddings it returns."""
+    embeddings it returns. iree-run-audio-llm does the same with its audio token
+    (--audio_prompt, placeholder "{audio_token}")."""
     image_text = None
     if image_token_count is not None:
-        image_text = image_prompt.replace("{image_token}", image_token_text)
+        image_text = image_prompt.replace(placeholder, image_token_text)
     text = template.render(prompt, first, image_text)
     ids = list(encode(text))
     if image_token_count is None:

@@ -1,0 +1,16 @@
+diff --git a/qcom_hexagon_backend/lib/Conversion/HexagonMemToLLVM/HexagonMemToLLVMPass.cpp b/qcom_hexagon_backend/lib/Conversion/HexagonMemToLLVM/HexagonMemToLLVMPass.cpp
+index 651613d..f8c2960 100644
+--- a/qcom_hexagon_backend/lib/Conversion/HexagonMemToLLVM/HexagonMemToLLVMPass.cpp
++++ b/qcom_hexagon_backend/lib/Conversion/HexagonMemToLLVM/HexagonMemToLLVMPass.cpp
+@@ -487,4 +487,11 @@ public:
+       if (!hexagon::isContiguousMemrefType(srcMemrefType) ||
+           !hexagon::isContiguousMemrefType(tgtMemrefType)) {
++        if (sourceIsVTCM != targetIsVTCM) {
++          auto func = op->getParentOfType<FunctionOpInterface>();
++          op.emitWarning() << "staging copy in "
++                           << (func ? func.getName() : "<unknown function>")
++                           << " from " << srcMemrefType << " to " << tgtMemrefType
++                           << " falls back to scalar memrefCopy on the DSP";
++        }
+         return lowerToMemCopyFunctionCall(op, adaptor, rewriter);
+       }

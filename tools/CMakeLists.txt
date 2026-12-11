@@ -43,4 +43,26 @@ iree_cc_binary(
     iree_hexagon_plugins::tools::llm::vlm
 )
 
+iree_cc_binary(
+  NAME
+    iree-run-audio-llm
+  SRCS
+    "iree-run-audio-llm-main.c"
+  DEPS
+    iree::base
+    iree::base::tooling::flags
+    iree::hal
+    iree::io::stream
+    iree::modules::hal::types
+    iree::tooling::function_io
+    iree::tooling::function_util
+    iree::tooling::numpy_io
+    iree::vm
+    iree_hexagon_plugins::tools::llm::audio
+    iree_hexagon_plugins::tools::llm::audio_flags
+    iree_hexagon_plugins::tools::llm::cli
+    iree_hexagon_plugins::tools::llm::media
+    iree_hexagon_plugins::tools::llm::vlm
+)
+
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

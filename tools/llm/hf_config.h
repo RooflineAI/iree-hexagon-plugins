@@ -9,8 +9,9 @@
 //
 //   tokenizer.json            the tokenizer
 //   generation_config.json    eos_token_id: the stop tokens
-//   config.json               image_token_id / image_token_index; eos_token_id
-//                             if generation_config.json has none
+//   config.json               image_token_id / image_token_index,
+//                             audio_token_id / audio_token_index;
+//                             eos_token_id if generation_config.json has none
 //   processor_config.json     its "image_processor", if it has one, else
 //   preprocessor_config.json  the image processor: resize, rescale,
 //                             normalize, patches (llm/image.h)
@@ -71,6 +72,12 @@ iree_status_t iree_llm_hf_load_image_options(iree_string_view_t hf_dir,
                                              iree_allocator_t allocator,
                                              iree_llm_image_options_t *options,
                                              int64_t *out_image_token);
+
+// Sets |out_audio_token| to the audio token ID from config.json in |hf_dir|,
+// or -1 if it has none.
+iree_status_t iree_llm_hf_load_audio_token(iree_string_view_t hf_dir,
+                                           iree_allocator_t allocator,
+                                           int64_t *out_audio_token);
 
 #ifdef __cplusplus
 } // extern "C"

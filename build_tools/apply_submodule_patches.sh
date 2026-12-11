@@ -26,6 +26,7 @@ patches_dir="${repo_root}/patches"
 submodules=(
     "iree:third-party/iree"
     "torch-mlir:third-party/torch-mlir"
+    "hexagon-mlir:third-party/hexagon-mlir"
 )
 
 for entry in "${submodules[@]}"; do

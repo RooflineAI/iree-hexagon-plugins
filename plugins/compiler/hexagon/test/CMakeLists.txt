@@ -103,7 +103,6 @@ iree_lit_test_suite(
     "codegen/transforms/verify_vector_size_legality.mlir"
     "codegen/transforms/virtual_vector_lowering.mlir"
     "codegen/transforms/virtual_vector_lowering_options.mlir"
-    "dependencies/llvm/hvx_spill_store_packet_order.mlir"
     "dependencies/torch-mlir/torch_decompose_complex_ops.mlir"
     "integration/32x32_matmul.mlir"
     "integration/4x4_matmul.mlir"

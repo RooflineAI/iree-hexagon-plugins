@@ -63,7 +63,12 @@ from integration_tests.device import adb
 # also where the skel lives.
 _FARF_MASK = "0x1f"
 
-_ENTRY_BINARIES = ("iree-run-module", "iree-benchmark-module", "iree-run-llm")
+_ENTRY_BINARIES = (
+    "iree-run-module",
+    "iree-benchmark-module",
+    "iree-run-llm",
+    "iree-run-vlm",
+)
 
 DEFAULT_DEVICE_ROOT = "/data/local/tmp/hexagon_it"
 
@@ -102,6 +107,10 @@ class Deployment:
     @property
     def run_llm(self) -> str:
         return f"{self.run_dir}/bin/iree-run-llm"
+
+    @property
+    def run_vlm(self) -> str:
+        return f"{self.run_dir}/bin/iree-run-vlm"
 
     @property
     def tracy_capture(self) -> str:

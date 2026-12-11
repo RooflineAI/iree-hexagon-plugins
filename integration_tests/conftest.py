@@ -36,6 +36,7 @@ from integration_tests.tool_paths import (
     DEVICE_TOOLS_TARGET,
     IREE_COMPILE_TARGET,
     IREE_ENCODE_PARAMETERS_TARGET,
+    IREE_RUN_VLM_TARGET,
     LLD_TARGET,
     RUNTIME_ZIP_TARGET,
     RUNTIME_ZIP_TRACY_TARGET,
@@ -94,6 +95,15 @@ def pytest_addoption(parser: pytest.Parser) -> None:
             f"path to ld.lld ({LLD_TARGET}), passed to iree-compile as the "
             "Hexagon and llvm-cpu linker. Omit to let iree-compile find one on "
             "PATH."
+        ),
+    )
+    group.addoption(
+        "--iree-run-vlm",
+        default=None,
+        help=(
+            f"path to iree-run-vlm built for the host ({IREE_RUN_VLM_TARGET}), "
+            "which preprocesses a VLM's images for the reference. Resolved "
+            "with 'bazel cquery' when omitted."
         ),
     )
     group.addoption(
@@ -290,6 +300,13 @@ def iree_encode_parameters(pytestconfig: pytest.Config) -> Path:
     return resolve_bazel_artifact(
         IREE_ENCODE_PARAMETERS_TARGET,
         pytestconfig.getoption("--iree-encode-parameters"),
+    )
+
+
+@pytest.fixture(scope="session")
+def iree_run_vlm(pytestconfig: pytest.Config) -> Path:
+    return resolve_bazel_artifact(
+        IREE_RUN_VLM_TARGET, pytestconfig.getoption("--iree-run-vlm")
     )
 
 

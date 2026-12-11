@@ -169,6 +169,14 @@ new_local_repository(
     path = "third-party/hexagon-mlir",
 )
 
+# "stb", the third-party/stb submodule: stb_image.h decodes the images of
+# iree-run-vlm (//tools/llm:image).
+new_local_repository(
+    name = "stb",
+    build_file = "//build_tools/bazel/stb:BUILD.stb.bazel",
+    path = "third-party/stb",
+)
+
 ###############################################################################
 # Wire "llvm-raw"/"torch-mlir-raw" into IREE's and the LLVM overlay's own
 # module extensions.

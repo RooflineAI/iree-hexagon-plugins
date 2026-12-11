@@ -430,6 +430,9 @@ class RunLlmResult:
     # One per prompt, pulled from the device; None where iree-run-llm wrote
     # none.
     prefill_logits_files: tuple[Path | None, ...] = ()
+    # For a VLM, the vision function's results, one per reference file;
+    # pulled from the device, missing when iree-run-llm wrote none.
+    vision_output_files: tuple[Path, ...] = ()
     timings: dict[str, float] = field(default_factory=dict)
 
     def describe(self) -> str:
@@ -446,8 +449,13 @@ class RunLlmResult:
 _PROMPT_IDS = re.compile(r"prompt token ids:([0-9, ]*)")
 _GENERATED_IDS = re.compile(r"generated token ids:([0-9, ]*)")
 # iree-run-llm's own times, from its stats on stderr, one per prompt.
+_VISION_MS = re.compile(r"^vision: +([0-9.]+) ms", re.MULTILINE)
 _PREFILL_MS = re.compile(r"^prefill: ([0-9.]+) ms", re.MULTILINE)
 _DECODE_MS_PER_TOKEN = re.compile(r"^decode: .*\(([0-9.]+) ms/token", re.MULTILINE)
+# Where iree-run-vlm writes a VLM's vision function results:
+# --vision_output_prefix, then `{}` the result's index (one image).
+_VISION_OUTPUT_PREFIX = "vision_output"
+_VISION_OUTPUT = _VISION_OUTPUT_PREFIX + "0_{}.npy"
 
 
 def _prefill_logits_name(turn: int) -> str:
@@ -487,6 +495,10 @@ def run_llm_on_device(
     the prompts, generates greedily from each prompt in turn without stopping
     at stop tokens, and parses the prompt and generated token ids of each from
     the log. Prefill's logits of each prompt are pulled to `local_output_dir`.
+    For a VLM, iree-run-vlm runs instead, with the files
+    tools/vlm_chat.py wrote: it preprocesses the image, runs the module's
+    vision function on it, and passes its results to prefill; they are also
+    written out and pulled there.
 
     `timeout` bounds both the module push and the run, which runs under
     `limit_lifetime`, see `run_module_on_device`. `parameters` is as there.
@@ -504,22 +516,46 @@ def run_llm_on_device(
             ],
             remote_dir + "/",
         )
+        vision = next((turn.vision for turn in generation.turns if turn.vision), None)
+        if vision is not None:
+            config = vision.config_dir
+            adb.push(
+                [
+                    config / "chat_template.txt",
+                    config / "vlm.flags",
+                    vision.image_file,
+                ],
+                remote_dir + "/",
+            )
+    runner_flags = []
+    vision_outputs: list[str] = []
+    if vision is not None:
+        vision_outputs = [
+            _VISION_OUTPUT.format(index) for index in range(len(vision.reference_files))
+        ]
+        runner_flags = [
+            "--flagfile=vlm.flags",
+            f"--vision_function={vision.function}",
+            f"--vision_output_prefix={_VISION_OUTPUT_PREFIX}",
+        ]
     timings["push_total"] = time.time() - push_total_start
 
     argv = [
         deployment.limit_lifetime,
-        deployment.run_llm,
+        deployment.run_vlm if vision is not None else deployment.run_llm,
         "--module=module.vmfb",
+        *runner_flags,
         "--module_mode=mmap",
         "--device=hexagon",
         f"--tokenizer={generation.tokenizer_json.name}",
-        # Both apply to the prompt after them.
+        # All apply to the prompt after them.
         *(
             flag
             for index, turn in enumerate(generation.turns, start=1)
             for flag in (
                 f"--max_new_tokens={turn.max_new_tokens}",
                 f"--prefill_logits_output={_prefill_logits_name(index)}",
+                *((f"--image={turn.vision.image_file.name}",) if turn.vision else ()),
                 f"--prompt_file={turn.prompt_file.name}",
             )
         ),
@@ -554,6 +590,9 @@ def run_llm_on_device(
     for name in names:
         # A remnant of an earlier run must not pass for this run's logits.
         (local_output_dir / name).unlink(missing_ok=True)
+    vision_output_files = tuple(local_output_dir / name for name in vision_outputs)
+    for file in vision_output_files:
+        file.unlink(missing_ok=True)
     pull_start = time.time()
     try:
         adb.pull([f"{remote_dir}/{name}" for name in names], local_output_dir)
@@ -563,12 +602,18 @@ def run_llm_on_device(
         # exist, e.g. those of the prompts before a failing one. The missing
         # files will cause an accuracy failure later.
         pass
-    timings["pull_prefill_logits"] = time.time() - pull_start
+    for name in vision_outputs:
+        try:
+            adb.pull([f"{remote_dir}/{name}"], local_output_dir)
+        except AdbError:
+            pass  # reported as missing by the check
+    timings["pull_logits"] = time.time() - pull_start
     prefill_logits_files = [
         path if path.exists() else None
         for path in (local_output_dir / name for name in names)
     ]
     for name, pattern in (
+        ("vision", _VISION_MS),
         ("prefill", _PREFILL_MS),
         ("decode_per_token", _DECODE_MS_PER_TOKEN),
     ):
@@ -582,6 +627,7 @@ def run_llm_on_device(
         prompt_ids=_parse_ids(_PROMPT_IDS, log),
         tokens=_parse_ids(_GENERATED_IDS, log),
         prefill_logits_files=tuple(prefill_logits_files),
+        vision_output_files=vision_output_files,
         timings=timings,
     )
 
@@ -593,7 +639,8 @@ _LOGCAT_MARKER = "--- end of run; logcat (adsprpc) follows ---"
 # adsprpc carries the DSP side. The host side of FastRPC logs under the
 # process name; its errors give the code the host got back from an RPC.
 _LOGCAT_DUMP = (
-    "logcat -d -s adsprpc iree-benchmark-module:E iree-run-module:E iree-run-llm:E"
+    "logcat -d -s adsprpc iree-benchmark-module:E iree-run-module:E iree-run-llm:E "
+    "iree-run-vlm:E"
 )
 
 

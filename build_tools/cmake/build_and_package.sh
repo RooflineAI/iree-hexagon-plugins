@@ -130,12 +130,21 @@ cmake -S "${IREE_SRC}" -B "${BUILD_ROOT}/host" \
 cmake --build "${BUILD_ROOT}/host" --target \
   iree-compile iree-opt iree-dump-module iree-dump-parameters iree-encode-parameters \
   iree_hexagon_plugins_plugins_compiler_hexagon_CodeGen_IR_HmxKernelContractsTest \
+  iree_hexagon_plugins_tools_iree-run-vlm \
   iree_hexagon_plugins_plugins_runtime_hexagon_test_{bindings,command_buffer,cmd_{barrier,copy,dispatch,fill}}_serialize_test \
   -- -k 0
 HOST_BIN_DIR="${BUILD_ROOT}/host/tools"
 for TOOL in iree-compile iree-opt iree-dump-module iree-dump-parameters iree-encode-parameters; do
   cp "${HOST_BIN_DIR}/${TOOL}" "${COMPILER_PKG_DIR}/bin/"
 done
+# This repo's iree-run-vlm, for the integration tests: preprocesses a VLM's
+# images for the reference.
+mapfile -t HOST_IREE_RUN_VLM < <(find "${BUILD_ROOT}/host" -type f -name iree-run-vlm -path '*/tools/*')
+if (( ${#HOST_IREE_RUN_VLM[@]} != 1 )); then
+  echo "expected exactly one host iree-run-vlm, found: ${HOST_IREE_RUN_VLM[*]:-none}" >&2
+  exit 1
+fi
+cp "${HOST_IREE_RUN_VLM[0]}" "${COMPILER_PKG_DIR}/bin/"
 mapfile -t COMPILER_LIBS < <(find "${BUILD_ROOT}/host" -name libIREECompiler.so)
 if (( ${#COMPILER_LIBS[@]} != 1 )); then
   echo "expected exactly one libIREECompiler.so, found: ${COMPILER_LIBS[*]:-none}" >&2
@@ -245,13 +254,15 @@ package_zip() {
   rm -rf "${staging}"
 }
 
-# This repo's own tools/ (iree-run-llm), built as part of the `all` target.
+# This repo's own tools/ (iree-run-llm, iree-run-vlm), built as part of the
+# `all` target.
 PLUGIN_TOOLS_DIR=runtime/plugins/iree_hexagon_plugins/tools
 
 package_zip "${OUT_DIR}/hexagon_runtime_aarch64_android.zip" \
   "bin/iree-run-module" "${BUILD_ROOT}/android/tools/iree-run-module" \
   "bin/iree-benchmark-module" "${BUILD_ROOT}/android/tools/iree-benchmark-module" \
   "bin/iree-run-llm" "${BUILD_ROOT}/android/${PLUGIN_TOOLS_DIR}/iree-run-llm" \
+  "bin/iree-run-vlm" "${BUILD_ROOT}/android/${PLUGIN_TOOLS_DIR}/iree-run-vlm" \
   "lib/libc++_shared.so" "${LIBCXX_SHARED}" \
   "lib/hexagon/libhexagon_dsp_skel.so" "${DSP_SKEL_SO}"
 
@@ -259,6 +270,7 @@ package_zip "${OUT_DIR}/hexagon_runtime_aarch64_android_tracy.zip" \
   "bin/iree-run-module" "${BUILD_ROOT}/android-tracy/tools/iree-run-module" \
   "bin/iree-benchmark-module" "${BUILD_ROOT}/android-tracy/tools/iree-benchmark-module" \
   "bin/iree-run-llm" "${BUILD_ROOT}/android-tracy/${PLUGIN_TOOLS_DIR}/iree-run-llm" \
+  "bin/iree-run-vlm" "${BUILD_ROOT}/android-tracy/${PLUGIN_TOOLS_DIR}/iree-run-vlm" \
   "lib/libc++_shared.so" "${LIBCXX_SHARED}" \
   "lib/hexagon/libhexagon_dsp_skel.so" "${DSP_SKEL_SO_TRACY}" \
   "bin/tracy-capture" "${TRACY_TOOLS_BUILD_DIR}/tracy-capture" \

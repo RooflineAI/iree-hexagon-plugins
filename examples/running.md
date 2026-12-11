@@ -185,6 +185,39 @@ printf ' The capital of Germany is\n' | adb shell "... $REMOTE_DIR/bin/iree-run-
     --prompt='The capital of France is' --interactive"
 ```
 
+### Image + text (VLM)
+
+`iree-run-vlm` runs a VLM (e.g. `Qwen3VLKvCacheLM` in
+[integration_tests/models/qwen3_vl.py](../integration_tests/models/qwen3_vl.py)),
+whose module exports a vision function next to `prefill` and `decode`. It is
+`iree-run-llm` plus images: `--image` attaches an image file (PNG, JPEG or
+BMP) to the next prompt. `iree-run-vlm` preprocesses the image on the host,
+runs the vision function on it on the device, and passes its results to the
+image prefill function, with the prompt in the chat template and the image's
+token repeated once per image embedding. The stats also give the
+preprocessing's and the encoder's times (`preprocess:`, `vision:`).
+
+The preprocessing, the image token and the stop tokens can come from the
+model's HuggingFace files (`--hf_dir`), with `--image_*` flags overriding
+them, e.g. for an export that takes one fixed image size. A model entry
+instead commits them as flags, with the chat template
+(`integration_tests/models/Qwen/Qwen3-VL-2B-Instruct-kv-cache/`), so only
+the tokenizer comes from HF:
+
+```sh
+ENTRY=integration_tests/models/Qwen/Qwen3-VL-2B-Instruct-kv-cache
+TOKENIZER=$(.venv/bin/python -c "from huggingface_hub import hf_hub_download; \
+  print(hf_hub_download('Qwen/Qwen3-VL-2B-Instruct', 'tokenizer.json', \
+  revision='89644892e4d85e24eaac8bacfd4f463576704203'))")
+adb push $TOKENIZER $ENTRY/chat_template.txt $ENTRY/vlm.flags photo.png $REMOTE_DIR/
+adb shell "cd $REMOTE_DIR && DSP_LIBRARY_PATH=$REMOTE_DIR/lib/hexagon \
+  ./bin/iree-run-vlm --device=hexagon --module=model.vmfb --flagfile=vlm.flags \
+  --tokenizer=tokenizer.json --image=photo.png \
+  --prompt='Describe this image in one short sentence.'"
+```
+
+See [tools/README.md](../tools/README.md) for all flags.
+
 ## DSP-side debug logging
 
 DSP output does not appear on stdout; it goes to the Android log. Enable it by writing a

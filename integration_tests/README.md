@@ -18,13 +18,14 @@ is what fetches the weights; `model.yaml` never repeats them.
 ## Running them
 
 The device suite runs under **plain pytest**, not `bazel test`. The compiler binary,
-both runtime packages (plain and with Tracy) and the device-tools zip are
-expected to be built separately and passed as an argument to the pytest command.
+the host `iree-run-vlm` (it preprocesses VLM images for the reference), both
+runtime packages (plain and with Tracy) and the device-tools zip are expected
+to be built separately and passed as an argument to the pytest command.
 
 ```sh
 build_tools/create_test_venv.sh                 # creates ./.venv from requirements.txt
 .venv/bin/pytest integration_tests/ -v -rA \
-    --iree-compile=<path> --iree-encode-parameters=<path> \
+    --iree-compile=<path> --iree-encode-parameters=<path> --iree-run-vlm=<path> \
     --runtime-zip=<path> --runtime-zip-tracy=<path> \
     --device-tools-zip=<path> --lld=<path>
 ```
@@ -248,11 +249,54 @@ The reference's prefill and decode, mask and cache positions included, are
 checked on the host by `test_kv_cache.py`, against a forward of the whole
 history without a cache.
 
+#### Image + text (VLM)
+
+A VLM is a `KvCacheVLM` (`models/vlm.py`): a `KvCacheLM` whose `prefill`
+also takes the vision encoder's outputs, and which has the encoder as a third
+function, `vision`. All three are exported into one module at import time,
+because the whole multimodal forward does not export as one graph.
+`iree-run-llm` relies on these three functions.
+ A model adds only its own hooks, e.g. `Qwen3VLKvCacheLM` in `models/qwen3_vl.py` for
+`Qwen/Qwen3-VL-2B-Instruct-kv-cache` to be able to export the vision tower.
+Its prompt names an image, and is the only prompt: further prompts after an
+image are not supported yet.
+
+```yaml
+generation:
+  - prompt: "Describe this image in one short sentence."
+    image: ../../../inputs/keyboard-256.png
+```
+
+The prompt is the user's prompt. The entry commits `vlm.flags` and
+`chat_template.txt`, so `iree-run-vlm` runs without `--hf_dir`; the device
+gets only these and the tokenizer. Write them by hand when adding an entry,
+from the HF model that the entry's `model.py` names (`get_hf_model()`): the
+image preprocessing, image token and stop tokens as flags (`iree-run-vlm
+--print_config --hf_dir=...` prints them), the chat template and
+`--image_prompt`. The export's own flags (e.g. a fixed image size) go at the
+end of `vlm.flags`, after `# Not from the HF files:`. The
+import preprocesses the image with the host `iree-run-vlm --preprocess_only`
+and these flags, so the reference and the device get the same pixel values;
+the model tests do not test the preprocessing
+(`tools/test_vlm_preprocessing.py` does, `--hf_dir` included). It puts the
+prompt into the chat template (`tools/vlm_chat.py`), with the image's token once per image embedding, as
+iree-run-vlm does. It computes the image features with the model's `vision`
+function, eagerly, on the processed image, and generates the reference from
+both. On the device, `iree-run-vlm` preprocesses the image itself, runs the
+module's `vision` function on it and feeds its results to `prefill`, end to
+end. Its prompt token ids are checked against the reference's, so they check
+its chat template and image token expansion. It also writes the vision
+results out (`--vision_output_prefix`), and the test checks them first, against the eager
+encoder's within the prompt's `vision_tolerances` (default: atol 0.2, rtol
+0.05, 1% relative L2), so an encoder error shows as such. Then the
+generation is checked as above. Its prefill logits carry the encoder's error
+as well as the language model's, which the entry's `tolerances` allow for.
+
 The log has the text and, under `generation timings:`, the time of the whole
 `iree-run-llm` run (`generate`) and its own times of `prefill` and of one
 decode step (`decode_per_token`), of the first prompt, and the same of each
-further prompt N as `prefill_turnN` and `decode_per_token_turnN`.
-`perf_compare.py` compares those of the first and second prompt against the
+further prompt N as `prefill_turnN` and `decode_per_token_turnN`; for a VLM
+also of the encoder (`vision`). `perf_compare.py` compares those of the first and second prompt against the
 recent main runs, each as `<test id>:<name>`, as it compares the `run:` of
 other models.
 

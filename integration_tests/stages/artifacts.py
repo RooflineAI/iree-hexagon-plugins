@@ -61,6 +61,25 @@ class GeneratedTokenInfo:
 
 
 @dataclass(frozen=True)
+class VisionFunction:
+    """A VLM's vision encoder, a function of the model's own module, which
+    iree-run-vlm runs on a prompt's image before prefill."""
+
+    # The image as the encoder takes it, as .npy: the export's example input.
+    input_file: Path
+    # Its name in the module, for iree-run-vlm --vision_function.
+    function: str
+    # The image file itself, which iree-run-vlm preprocesses (--image).
+    image_file: Path
+    # The model entry's directory, which holds its committed chat_template.txt
+    # and vlm.flags.
+    config_dir: Path
+    # Its results run eagerly on the same image, as .npy, one per result: what
+    # the device's (iree-run-vlm --vision_output_prefix) are checked against.
+    reference_files: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True)
 class GenerationTurn:
     """One prompt of a generation, and the eager tokens it has to generate."""
 
@@ -76,6 +95,9 @@ class GenerationTurn:
     generated: tuple[GeneratedTokenInfo, ...]
     # Prefill's logits on the padded prompt, [1, padded length, vocab].
     prefill_logits_file: Path
+    # For a VLM's prompt with an image: its encoder, which computes what
+    # prefill takes after input_length from the image, on the device first.
+    vision: VisionFunction | None = None
 
     @property
     def tokens(self) -> tuple[int, ...]:

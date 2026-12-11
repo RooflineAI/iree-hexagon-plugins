@@ -15,6 +15,7 @@ A model in this suite is two files and no test code:
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import typing
 from pathlib import Path
 
@@ -44,6 +45,8 @@ MARKS = {
 }
 
 _GENERATORS = ("normal", "uniform", "ones", "zeros", "image")
+# The generators that read the `image:` file.
+_IMAGE_GENERATORS = ("image",)
 
 
 class SpecError(ValueError):
@@ -76,10 +79,10 @@ class InputSpec:
             raise SpecError(
                 f"unknown generator {self.generator!r}; known: {_GENERATORS}"
             )
-        if (self.generator == "image") != (self.image is not None):
+        if (self.generator in _IMAGE_GENERATORS) != (self.image is not None):
             raise SpecError(
-                "generator 'image' needs an 'image:' filename, and 'image:' "
-                "needs generator 'image'"
+                f"generators {_IMAGE_GENERATORS} need an 'image:' filename, and "
+                "'image:' needs one of them"
             )
 
 
@@ -125,6 +128,17 @@ class GenerationTurnSpec:
     prompt: str
     max_new_tokens: int = 32
     min_margin: float = 0.25
+    # For a VLM (a model with a `vision` function, e.g. models/qwen3_vl.py): an
+    # image file, relative to model.yaml. `prompt` is then the user's prompt,
+    # which iree-run-vlm puts into the chat template with the image (see
+    # tools/vlm_chat.py). The device preprocesses the image and runs the
+    # module's `vision` function on it, and its results go to prefill.
+    image: str | None = None
+    # How close the device's vision function results (the image features)
+    # have to be to the eager ones; checked before the generation.
+    vision_tolerances: Tolerances = dataclasses.field(
+        default_factory=lambda: Tolerances(atol=0.2, rtol=0.05, relative_l2_percent=1.0)
+    )
 
     def __post_init__(self) -> None:
         if not self.prompt.strip():
@@ -217,6 +231,12 @@ class ModelSpec:
             )
         for check in self.profile_checks:
             self._validate_profile_check(check)
+        # The image's features go to every prefill, and only fit the prompt
+        # they were computed for (see iree-run-llm's --vision_function).
+        if len(self.generation) > 1 and any(t.image for t in self.generation):
+            raise SpecError(
+                f"{self.name}: 'generation' with an 'image' supports one prompt only"
+            )
 
     def _validate_profile_check(self, check: ProfileCheckSpec) -> None:
         where = f"{self.name}: profile check {check.check!r}"
@@ -280,3 +300,20 @@ def load_model_spec(directory: Path, root: Path) -> ModelSpec:
         return dacite.from_dict(ModelSpec, data, _DACITE_CONFIG)
     except (dacite.DaciteError, TypeError, ValueError) as err:
         raise SpecError(f"{yaml_path}: {err}") from err
+
+
+def load_model_source(spec: ModelSpec) -> typing.Any:
+    """The spec's `model.py`, as a Python module.
+
+    Only loads the file: building the model is up to its `get_model()`, but
+    its imports (torch, transformers) run.
+    """
+    source = spec.model_source
+    module_spec = importlib.util.spec_from_file_location(
+        f"hexagon_it_model_{spec.name.replace('/', '_').replace('-', '_')}", source
+    )
+    if module_spec is None or module_spec.loader is None:
+        raise ImportError(f"cannot load {source}")
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    return module

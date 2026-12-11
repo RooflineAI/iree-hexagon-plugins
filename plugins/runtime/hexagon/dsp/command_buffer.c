@@ -800,6 +800,45 @@ static uint32_t hexa_cmd_buf_reads_after(const hexa_cmd_buf_bufs_t *bufs,
   return low < bufs->num_const_reads ? low : 0;
 }
 
+// The next dispatch can only use its inputs after the barrier, but mapping
+// an immutable buffer does not read it. While the master has no HMX or DMA
+// service work, overlap one such mapping with the current HVX dispatch.
+// Don't wrap to a hypothetical next execution or pin a speculative page:
+// normal preparation owns the reference and handles mapping failures.
+static void hexa_cmd_buf_prefetch_constant(const hexa_cmd_buf_bufs_t *bufs,
+                                           const hexa_cmd_buf_task_t *task) {
+  uint32_t first = hexa_cmd_buf_reads_after(bufs, task->command_index);
+  if (!first)
+    return;
+  const hexa_cmd_buf_mapping_t *largest = NULL;
+  uint32_t next_command = bufs->const_read_cmds[first];
+  for (uint32_t i = first; i < bufs->num_const_reads; ++i) {
+    if (bufs->const_read_cmds[i] != next_command)
+      break;
+    int fd = bufs->const_reads[i];
+    uint32_t j = 0;
+    while (j < task->num_paged && task->paged_fds[j] != fd)
+      ++j;
+    if (j != task->num_paged)
+      continue;
+    const hexa_cmd_buf_mapping_t *m = hexa_cmd_buf_lookup(bufs, fd);
+    if (m && m->paged && (!largest || m->alloc_size > largest->alloc_size))
+      largest = m;
+  }
+  if (!largest)
+    return;
+  hexagon_dsp_residency_future_t future = {
+      .fds = bufs->const_reads,
+      .count = bufs->num_const_reads,
+      .next = first,
+  };
+  uint8_t *addr;
+  if (hexagon_dsp_residency_acquire(bufs->residency, largest->fd,
+                                    largest->alloc_size, &future,
+                                    &addr) == AEE_SUCCESS)
+    hexagon_dsp_residency_release(bufs->residency, largest->fd);
+}
+
 /**
  * @brief Prepare a dispatch command buffer entry for execution: resolve
  *        buffers and build the dispatch state in a free task slot. Does not
@@ -1597,6 +1636,8 @@ static int hexa_cmd_buf_exec_dispatch(hexa_cmd_buf_sched_t *sched,
   task->in_flight = true;
   ++sched->num_in_flight;
   hexagon_rt_team_submit(sched->team, &task->team_task);
+  if (!needs_master && task->num_paged && workers > 1)
+    hexa_cmd_buf_prefetch_constant(bufs, task);
   profiler_measurement_finish_and_record(prof_record);
   return AEE_SUCCESS;
 }

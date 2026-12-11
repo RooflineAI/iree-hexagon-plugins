@@ -628,24 +628,24 @@ typedef struct hexa_cmd_buf_task_s {
   bool in_flight;
 } hexa_cmd_buf_task_t;
 
-/// Copies of at least this many bytes go by DMA. Tuned on a OnePlus 13
-/// (SM8750): starting a transfer costs the master about 60 ns, memcpy takes
-/// 190 ns for 1 KB with the cache warm (the master holds no HVX context, its
-/// memcpy reaches about 1.9 GB/s), and from 1 KB the transfer is done sooner
-/// too.
+/// Copies of at least this many bytes go by DMA. Tuned on an SM8750 (cDSP v79,
+/// LPDDR5X at up to 4761 MHz; measured on a OnePlus 13): starting a transfer
+/// costs the master about 60 ns, memcpy takes 190 ns for 1 KB with the cache
+/// warm (the master holds no HVX context, its memcpy reaches about 1.9 GB/s),
+/// and from 1 KB the transfer is done sooner too.
 #define HEXA_CMD_BUF_COPY_DMA_MIN_BYTES 1024u
 /// The most bytes of one transfer: HEXAGON_RT_DMA_MAX_LENGTH rounded down to
 /// whole cache lines, so each transfer of a range starts at the same offset in
 /// a line as the range. Splitting a 16 MB copy into 256 KB to 8 MB transfers
-/// made no difference on the OnePlus 13.
+/// made no difference on the SM8750.
 #define HEXA_CMD_BUF_DMA_CHUNK_BYTES (HEXAGON_RT_DMA_MAX_LENGTH & ~63u)
-/// Fills of at least this many bytes go by DMA. Tuned on the OnePlus 13: 4 KB
+/// Fills of at least this many bytes go by DMA. Tuned on the SM8750: 4 KB
 /// take the master 560 ns by DMA and 710 ns by 8-byte stores, 2 KB 490 and
 /// 470 ns.
 #define HEXA_CMD_BUF_FILL_DMA_MIN_BYTES 4096u
 /// The most transfers of a fill of up to (HEXA_CMD_BUF_FILL_MAX_ROWS + 1)
 /// times HEXA_CMD_BUF_DMA_CHUNK_BYTES: half the DMA queue, more would block the
-/// master when the queue is full. Tuned on the OnePlus 13: a 16 MB fill took
+/// master when the queue is full. Tuned on the SM8750: a 16 MB fill took
 /// the master 37 us with 64 rows, 63 us with 32.
 #define HEXA_CMD_BUF_FILL_MAX_ROWS 64u
 
@@ -1204,7 +1204,7 @@ static void hexa_cmd_buf_store_pattern_unaligned(uint8_t *bytes,
  *
  * The master stores the seed at about 0.12 ns a byte and starts a transfer per
  * row at 60 to 120 ns, so a seed of sqrt(1024 * length) bytes takes it the
- * least time. Tuned on the OnePlus 13: the power of two below that came within
+ * least time. Tuned on the SM8750: the power of two below that came within
  * 6% of the best seed for fills of 4 KB to 16 MB.
  */
 static uint64_t hexa_cmd_buf_fill_get_seed_len(uint64_t length,

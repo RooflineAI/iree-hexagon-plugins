@@ -403,7 +403,7 @@ func.func @convert_unit_n(
 
 // -----
 
-// Several ragged batches share one VTCM tile (ROO-2548): one pack per operand
+// Several ragged batches share one VTCM tile. One pack per operand
 // covers all three batches, and the unpack is tiled over [batch, M tiles,
 // N tiles].
 

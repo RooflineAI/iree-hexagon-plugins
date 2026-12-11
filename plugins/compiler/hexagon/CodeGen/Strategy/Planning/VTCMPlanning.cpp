@@ -261,7 +261,8 @@ struct StagingTransfer {
   }
   // The lowering loops over non-unit outer dimensions when the innermost
   // two dimensions need strided DMA. Oversize 2-D descriptors are split
-  // again by the runtime into one synchronous DMA per row.
+  // into one queued 1-D transfer per row. UserDMA::copy2D returns the last
+  // row's token. Descriptor allocation can wait when the ring is full.
   bool needsMultipleDescriptors() const {
     if (!ddr.hasStaticShape() || ::mlir::hexagon::isContiguousMemrefType(ddr))
       return false;
@@ -458,6 +459,9 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
                     ? numTiles * batchTile * mTiles * nTiles
                     : bGrid *
                           ((wholeBatch && nTile == ranges[n]) ? 1 : numTiles);
+            // Prefer a single descriptor within the same DMA and budget class.
+            // This models submission overhead without estimating ring
+            // occupancy.
             auto rank = std::make_tuple(
                 !nonDMA.empty(), bytes > budgetBytes, multipleDescriptors,
                 trafficBytes + (aPacks + bPacks) * stripBytes, numTiles,

@@ -22,6 +22,14 @@
 
 // CHECK-LABEL: IR Dump After HexagonSelectLoweringStrategyPass
 // CHECK:       linalg.batch_matmul {{.*}}pack_at_hmx = [0, 1]{{.*}}vtcm = [4096, 8, 8, 4]
+// VTCM allocation             Calculation (bytes)       Bytes
+// Staged A (f16)              4096 x 8 x 4 x 2        262,144
+// Staged B (f16)              4096 x 4 x 8 x 2        262,144
+// Output (f32)                4096 x 8 x 8 x 4      1,048,576
+// Two packed input strips     2 x 2,048                 4,096
+// Read-out tile               1 x 2,048                 2,048
+// HMX config                  1 x 2,048                 2,048
+// Total                                             1,581,056
 // CHECK-LABEL: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK:       hal.executable.export public @tiny_batches
 // CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<{{.*}}vtcm_bytes = 1581056>}

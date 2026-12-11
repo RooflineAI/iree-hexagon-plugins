@@ -31,8 +31,8 @@ module attributes {hal.executable.target = #hexagon_target} {
   // CHECK: %[[ZONE_4:.+]] = llvm.mlir.constant(4 : i32) : i32
   // CHECK: %[[SHARED1:.+]] = llvm.call @hexagon_runtime_profiler_zone_begin(%[[DISPATCH]], %[[ZONE_4]], {{.+}}) : (!llvm.ptr, i32, !llvm.ptr) -> !llvm.ptr
   // CHECK: llvm.call @hexagon_runtime_profiler_zone_end(%[[SHARED1]])
-  // CHECK: %[[ZONE_8:.+]] = llvm.mlir.constant(8 : i32) : i32
-  // CHECK: %[[UNIQUE:.+]] = llvm.call @hexagon_runtime_profiler_zone_begin(%[[DISPATCH]], %[[ZONE_8]], {{.+}}) : (!llvm.ptr, i32, !llvm.ptr) -> !llvm.ptr
+  // CHECK: %[[ZONE_9:.+]] = llvm.mlir.constant(9 : i32) : i32
+  // CHECK: %[[UNIQUE:.+]] = llvm.call @hexagon_runtime_profiler_zone_begin(%[[DISPATCH]], %[[ZONE_9]], {{.+}}) : (!llvm.ptr, i32, !llvm.ptr) -> !llvm.ptr
   // CHECK: llvm.call @hexagon_runtime_profiler_zone_end(%[[UNIQUE]])
   // CHECK: %[[ZONE_0:.+]] = llvm.mlir.constant(0 : i32) : i32
   // CHECK: %[[NULL:.+]] = llvm.mlir.zero : !llvm.ptr

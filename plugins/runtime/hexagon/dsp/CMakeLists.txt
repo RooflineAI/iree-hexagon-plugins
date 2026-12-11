@@ -31,6 +31,8 @@ iree_cc_library(
     "power_mode.h"
     "residency.c"
     "residency.h"
+    "transfers.c"
+    "transfers.h"
   COPTS
     "-Wswitch-enum"
   DEPS

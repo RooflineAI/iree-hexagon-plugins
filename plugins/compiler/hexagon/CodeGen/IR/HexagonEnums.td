@@ -69,8 +69,10 @@ def IREEHexagon_ProfilerZoneMemoryManagement :
     I32EnumAttrCase<"MemoryManagement", 6, "memory_management">;
 def IREEHexagon_ProfilerZoneMarker :
     I32EnumAttrCase<"Marker", 7, "marker">;
+def IREEHexagon_ProfilerZoneTransferWait :
+    I32EnumAttrCase<"TransferWait", 8, "transfer_wait">;
 def IREEHexagon_ProfilerZoneUnknown :
-    I32EnumAttrCase<"Unknown", 8, "unknown">;
+    I32EnumAttrCase<"Unknown", 9, "unknown">;
 
 def IREEHexagon_ProfilerZone :
     IREEHexagon_I32EnumAttr<"ProfilerZone",
@@ -83,6 +85,7 @@ def IREEHexagon_ProfilerZone :
       IREEHexagon_ProfilerZoneFill,
       IREEHexagon_ProfilerZoneMemoryManagement,
       IREEHexagon_ProfilerZoneMarker,
+      IREEHexagon_ProfilerZoneTransferWait,
       IREEHexagon_ProfilerZoneUnknown
     ]>;
 

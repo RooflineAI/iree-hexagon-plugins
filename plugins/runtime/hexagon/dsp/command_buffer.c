@@ -29,6 +29,7 @@
 #include "hexagon/dsp/rt/executable_library.h"
 #include "hexagon/dsp/rt/profiler.h"
 #include "hexagon/dsp/rt/vtcm_partition.h"
+#include "hexagon/dsp/transfers.h"
 #include "hexagon_dsp.h"
 #include "qurt.h"
 
@@ -651,6 +652,11 @@ typedef struct hexa_cmd_buf_sched_s {
   hexagon_dsp_residency_t *residency;
   /// position in the command order, for the residency cache
   hexa_cmd_buf_future_t future;
+  /// profiler context if tracing is enabled, NULL otherwise
+  hexagon_rt_prof_context_t *prof_context;
+  /// DMA transfers of copies and fills started by the master and not waited
+  /// for yet
+  hexagon_dsp_transfers_t transfers;
 } hexa_cmd_buf_sched_t;
 
 /**
@@ -965,11 +971,13 @@ static void hexa_cmd_buf_sched_wait_one(hexa_cmd_buf_sched_t *sched) {
   hexa_cmd_buf_finish_dispatch(sched, task_idx);
 }
 
-/// Wait until all dispatches running on workers have completed.
+/// Wait until all dispatches running on workers and all DMA transfers of
+/// copies and fills have completed.
 static void hexa_cmd_buf_sched_drain(hexa_cmd_buf_sched_t *sched) {
   while (sched->num_in_flight > 0) {
     hexa_cmd_buf_sched_wait_one(sched);
   }
+  hexagon_dsp_transfers_wait(&sched->transfers);
 }
 
 /**
@@ -1026,10 +1034,18 @@ static int hexa_cmd_buf_exec_dispatch(
       bind_tab, bind_tab_num_ent, prof_context, &vtcm_bytes, &uses_hmx,
       &threads);
   // The buffers do not fit into the residency budget next to the ones of the
-  // dispatches in flight: wait for one and prepare again.
-  while (err == AEE_EWOULDBLOCK && sched->num_in_flight > 0) {
+  // pending transfers and of the dispatches in flight: wait for the transfers,
+  // which usually end long before a dispatch and release all their buffers at
+  // once, or else for a dispatch, and prepare again.
+  while (err == AEE_EWOULDBLOCK &&
+         (sched->num_in_flight > 0 ||
+          hexagon_dsp_transfers_hold_buffers(&sched->transfers))) {
     sched->future.position = entry_position; // reset on acquire failure
-    hexa_cmd_buf_sched_wait_one(sched);
+    if (hexagon_dsp_transfers_hold_buffers(&sched->transfers)) {
+      hexagon_dsp_transfers_wait(&sched->transfers);
+    } else {
+      hexa_cmd_buf_sched_wait_one(sched);
+    }
     *cmd_buf_data = entry_data;
     *cmd_buf_size = entry_size;
 
@@ -1177,13 +1193,13 @@ static int hexa_cmd_buf_exec_copy(hexa_cmd_buf_sched_t *sched,
                                   : err;
   }
 
-  // copy data (through the cache, see hexa_cmd_buf_exec_buf)
-  memcpy(dest.dsp_vaddr + dest.offset, src.dsp_vaddr + src.offset,
-         dest.length < src.length ? dest.length : src.length);
-
-  hexagon_dsp_residency_release(sched->residency, dest.fd);
-  hexagon_dsp_residency_release(sched->residency, src.fd);
-  return AEE_SUCCESS;
+  // copy data (through the cache, see hexa_cmd_buf_exec_buf); the commands up
+  // to the next barrier do not access these ranges, so the transfers are only
+  // waited for there
+  return hexagon_dsp_transfers_start_copy(
+      &sched->transfers, dest.dsp_vaddr + dest.offset, dest.fd,
+      src.dsp_vaddr + src.offset, src.fd,
+      dest.length < src.length ? dest.length : src.length);
 }
 
 /**
@@ -1204,6 +1220,11 @@ static int hexa_cmd_buf_exec_fill(hexa_cmd_buf_sched_t *sched,
                                   uint32_t bind_tab_num_ent) {
   READ_SERIALIZED(*cmd_buf_data, *cmd_buf_size, hexagon_rt_arm_dsp_cmd_fill_t,
                   cmd_fill)
+  // the pattern lengths IREE allows
+  if (cmd_fill->pattern_length != 1 && cmd_fill->pattern_length != 2 &&
+      cmd_fill->pattern_length != 4) {
+    return AEE_EBADITEM;
+  }
   hexa_cmd_buf_res_buf_t dest = {};
   uint32_t entry_position = sched->future.position;
   int err = hexa_cmd_buf_resolve_and_map(
@@ -1223,19 +1244,11 @@ static int hexa_cmd_buf_exec_fill(hexa_cmd_buf_sched_t *sched,
   if (err != AEE_SUCCESS) {
     return err;
   }
-
-  // fill buffer with pattern (through the cache, see hexa_cmd_buf_exec_buf)
-  uint8_t p = 0;
-  for (uint64_t i = 0; i < cmd_fill->trgt.length; ++i) {
-    dest.dsp_vaddr[dest.offset + i] = cmd_fill->pattern[p];
-    ++p;
-    if (p >= cmd_fill->pattern_length) {
-      p = 0;
-    }
-  }
-
-  hexagon_dsp_residency_release(sched->residency, dest.fd);
-  return AEE_SUCCESS;
+  // fill buffer with pattern (through the cache, see hexa_cmd_buf_exec_buf);
+  // waited for at the next barrier, as copies
+  return hexagon_dsp_transfers_start_fill(
+      &sched->transfers, dest.dsp_vaddr + dest.offset, dest.fd, dest.length,
+      cmd_fill->pattern, cmd_fill->pattern_length);
 }
 
 /**
@@ -1291,7 +1304,8 @@ static int hexa_cmd_buf_walk_cmds(hexa_cmd_buf_sched_t *sched,
     }
 
     // Copies and fills use no VTCM and are independent of the dispatches in
-    // flight (commands between barriers are), so the master runs them inline.
+    // flight (commands between barriers are), so the master starts them by DMA
+    // and waits for them at the next barrier.
     case HEXAGON_RT_ARM_DSP_CMD_COPY: {
       hexagon_rt_prof_record_t *prof_record =
           profiler_measurement_start(prof_context, COPY, NULL);
@@ -1365,7 +1379,9 @@ hexa_cmd_buf_exec_cmds(const hexagon_dsp_command_buffer_t *command_buffer,
       .vtcm_in_use = 0,
       .status = AEE_SUCCESS,
       .residency = residency,
+      .prof_context = prof_context,
   };
+  hexagon_dsp_transfers_init(&sched.transfers, residency, prof_context);
   sched.future = (hexa_cmd_buf_future_t){
       .base = {.next_use = hexa_cmd_buf_next_use, .user_data = &sched.future},
       .command_buffer = command_buffer,
@@ -1418,6 +1434,7 @@ hexa_cmd_buf_exec_cmds(const hexagon_dsp_command_buffer_t *command_buffer,
     HAP_free(sched.tasks[idx].dispatch_arrays);
   }
   HAP_free(sched.future.sorted_uses);
+  hexagon_dsp_transfers_deinit(&sched.transfers);
   HAP_free(tasks_allocation);
   return err;
 }

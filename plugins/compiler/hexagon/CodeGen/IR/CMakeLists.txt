@@ -111,6 +111,7 @@ iree_cc_library(
     "HexagonLoweringConfig.cpp"
     "HexagonOps.cpp"
     "HexagonOps.cpp.inc"
+    "HexagonProfilerZones.cpp"
     "HexagonTilingInterfaceImpl.cpp"
     "HexagonTypes.cpp"
     "HexagonTypes.cpp.inc"
@@ -140,6 +141,7 @@ iree_cc_library(
     MLIRValueBoundsOpInterface
     hexagon_mlir::HexagonLoweringSupport
     iree::compiler::Codegen::Dialect::Codegen::IR::IREECodegenDialect
+    iree_hexagon_plugins::plugins::runtime::hexagon::arm_dsp::hexagon_arm_dsp
     iree_hexagon_plugins::plugins::runtime::hexagon::dsp::ukernel::hmx::hmx_abi
   ALWAYSLINK
   INCLUDES

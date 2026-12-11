@@ -94,7 +94,20 @@ typedef struct hexagon_dsp_command_buffer_s {
   /// so subsequent executions skip the non-paged attempt (avoiding futile
   /// HAP_mmap2/munmap2 thrashing and preserving the Belady cache across calls)
   bool pages_constants;
+  /// Cooperative PM-QoS yield state across RPC slices so a single execution
+  /// never outlives FastRPC's 100 ms RPC_PM_QOS window.
+  bool resume_active;
+  uint32_t resume_next_idx;
+  uint32_t resume_num_entries;
+  const uint8_t *resume_next_data;
+  int resume_next_size;
+  void *resume_mappings;
+  uint32_t resume_num_mappings;
 } hexagon_dsp_command_buffer_t;
+
+#define HEXAGON_DSP_YIELD_STATUS 0x7FFF0001
+// 70 ms in 19.2 MHz QTimer ticks (comfortably under FastRPC's 100 ms PM-QoS window).
+#define HEXAGON_DSP_PM_QOS_SLICE_TICKS (70ULL * 19200ULL)
 
 /**
  * Macro to read type T from a buffer with serialized data (pointer P, size S).
@@ -529,6 +542,9 @@ int hexagon_dsp_command_buffer_create(remote_handle64 rpc_handle,
   command_buffer->const_read_cmds = NULL;
   command_buffer->num_const_reads = 0;
   command_buffer->pages_constants = false;
+  command_buffer->resume_active = false;
+  command_buffer->resume_mappings = NULL;
+  command_buffer->resume_num_mappings = 0;
   err = hexa_cmd_buf_collect(command_buffer->cmd_buf_data, cmd_buf_size,
                              /*read_only_constants=*/false,
                              &command_buffer->direct_bufs,
@@ -566,6 +582,17 @@ int hexagon_dsp_command_buffer_destroy(remote_handle64 rpc_handle,
                                        int64 command_buffer_handle) {
   hexagon_dsp_command_buffer_t *command_buffer =
       (hexagon_dsp_command_buffer_t *)command_buffer_handle;
+  if (command_buffer->resume_active && command_buffer->resume_mappings) {
+    hexa_cmd_buf_bufs_t tmp_bufs = {
+        .residency = hexagon_dsp_get_residency(command_buffer->rpc_handle),
+        .mappings = (hexa_cmd_buf_mapping_t *)command_buffer->resume_mappings,
+        .num_mappings = command_buffer->resume_num_mappings,
+    };
+    hexa_cmd_buf_unmap_all(&tmp_bufs);
+    HAP_free(command_buffer->resume_mappings);
+    command_buffer->resume_mappings = NULL;
+    command_buffer->resume_active = false;
+  }
   // free command buffer data
   HAP_free(command_buffer->const_read_cmds);
   HAP_free(command_buffer->const_reads);
@@ -1687,13 +1714,14 @@ static int hexa_cmd_buf_exec_fill(const uint8_t **cmd_buf_data,
  * Stops once a dispatch has failed and returns its error.
  */
 static int hexa_cmd_buf_walk_cmds(hexa_cmd_buf_sched_t *sched,
-                                  const uint8_t *cmd_buf_data, int cmd_buf_size,
+                                  const uint8_t **io_data, int *io_size,
+                                  uint32_t *io_idx, uint32_t num_entries,
                                   const hexa_cmd_buf_bufs_t *bufs,
                                   hexagon_rt_prof_context_t *prof_context) {
-  // Process command buffer from serialized representation, entry by entry.
-  READ_SERIALIZED(cmd_buf_data, cmd_buf_size, hexagon_rt_arm_dsp_cmd_buf_t,
-                  cmd_buf)
-  for (uint32_t idx_entry = 0; idx_entry < cmd_buf->num_entries; ++idx_entry) {
+  const uint8_t *cmd_buf_data = *io_data;
+  int cmd_buf_size = *io_size;
+  uint64_t slice_start = HAP_perf_get_qtimer_count();
+  for (uint32_t idx_entry = *io_idx; idx_entry < num_entries; ++idx_entry) {
     // skip the rest of the command buffer once a dispatch has failed
     if (sched->status != AEE_SUCCESS) {
       return sched->status;
@@ -1719,6 +1747,14 @@ static int hexa_cmd_buf_walk_cmds(hexa_cmd_buf_sched_t *sched,
       profiler_measurement_finish_and_record(prof_record);
       if (err != AEE_SUCCESS) {
         return err;
+      }
+      if (!prof_context && (idx_entry + 1) < num_entries &&
+          (HAP_perf_get_qtimer_count() - slice_start) >=
+              HEXAGON_DSP_PM_QOS_SLICE_TICKS) {
+        *io_data = cmd_buf_data;
+        *io_size = cmd_buf_size;
+        *io_idx = idx_entry + 1;
+        return HEXAGON_DSP_YIELD_STATUS;
       }
       break;
     }
@@ -1789,7 +1825,8 @@ static int hexa_cmd_buf_enter(void) {
  * run on the master, which holds the HMX lock.
  * All dispatches have completed when this function returns, also on error.
  */
-static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
+static int hexa_cmd_buf_exec_cmds(const uint8_t **io_data, int *io_size,
+                                  uint32_t *io_idx, uint32_t num_entries,
                                   const hexa_cmd_buf_bufs_t *bufs,
                                   uint32_t max_concurrent,
                                   hexagon_rt_team_t *team,
@@ -1834,8 +1871,8 @@ static int hexa_cmd_buf_exec_cmds(const uint8_t *cmd_buf_data, int cmd_buf_size,
     memset(&sched.tasks[idx], 0, sizeof(sched.tasks[idx]));
   }
 
-  err = hexa_cmd_buf_walk_cmds(&sched, cmd_buf_data, cmd_buf_size, bufs,
-                               prof_context);
+  err = hexa_cmd_buf_walk_cmds(&sched, io_data, io_size, io_idx, num_entries,
+                               bufs, prof_context);
 
   // wait fial all outstanding tasks to complete
   hexa_cmd_buf_sched_drain(&sched);
@@ -1887,8 +1924,6 @@ static int
 hexa_cmd_buf_exec_buf(hexagon_dsp_command_buffer_t *command_buffer,
                       const uint8_t *bind_tab_data, int bind_tab_size,
                       hexagon_rt_prof_context_t *prof_context) {
-  // Set up binding table for access by index.
-  // This is possible because serialized data is just header followed by array.
   READ_SERIALIZED(bind_tab_data, bind_tab_size,
                   hexagon_rt_arm_dsp_binding_tab_t, bind_tab_header);
   uint32_t bind_tab_num_ent = bind_tab_header->num_entries;
@@ -1903,82 +1938,119 @@ hexa_cmd_buf_exec_buf(hexagon_dsp_command_buffer_t *command_buffer,
       .const_read_cmds = command_buffer->const_read_cmds,
       .num_const_reads = command_buffer->num_const_reads,
   };
-  uint32_t max_mappings = bind_tab_num_ent + command_buffer->num_direct_bufs +
-                          command_buffer->num_const_bufs;
-  if (max_mappings > 0) {
-    int err = HAP_malloc(max_mappings * sizeof(hexa_cmd_buf_mapping_t),
-                         (void **)&bufs.mappings);
-    if (err != AEE_SUCCESS) {
-      return err;
-    }
-    if (!bufs.mappings) {
-      return AEE_ENOMEMORY;
-    }
-  }
+  const uint8_t *walk_data = NULL;
+  int walk_size = 0;
+  uint32_t walk_idx = 0;
+  uint32_t walk_num_entries = 0;
+  int err = AEE_SUCCESS;
 
-  // map and invalidate cache of all buffers used by the command buffer
-  hexagon_rt_prof_record_t *prof_invalidate_record =
-      profiler_measurement_start(prof_context, MEMORY_MANAGEMENT, NULL);
-  bool start_paged =
-      __atomic_load_n(&command_buffer->pages_constants, __ATOMIC_RELAXED);
-  if (!start_paged && command_buffer->num_const_bufs > 0) {
-    uint64_t budget = hexagon_dsp_residency_get_budget(bufs.residency);
-    uint64_t const_bytes = 0;
-    for (uint32_t idx = 0; idx < command_buffer->num_const_bufs; ++idx) {
-      if (command_buffer->const_bufs[idx].fd != -1) {
-        const_bytes += command_buffer->const_bufs[idx].alloc_size;
+  if (command_buffer->resume_active) {
+    bufs.mappings = (hexa_cmd_buf_mapping_t *)command_buffer->resume_mappings;
+    bufs.num_mappings = command_buffer->resume_num_mappings;
+    walk_data = command_buffer->resume_next_data;
+    walk_size = command_buffer->resume_next_size;
+    walk_idx = command_buffer->resume_next_idx;
+    walk_num_entries = command_buffer->resume_num_entries;
+    command_buffer->resume_active = false;
+    command_buffer->resume_mappings = NULL;
+    command_buffer->resume_num_mappings = 0;
+  } else {
+    const uint8_t *hdr_data = command_buffer->cmd_buf_data;
+    int hdr_size = (int)command_buffer->cmd_buf_size;
+    READ_SERIALIZED(hdr_data, hdr_size, hexagon_rt_arm_dsp_cmd_buf_t, cmd_buf);
+    walk_data = hdr_data;
+    walk_size = hdr_size;
+    walk_idx = 0;
+    walk_num_entries = cmd_buf->num_entries;
+
+    uint32_t max_mappings = bind_tab_num_ent + command_buffer->num_direct_bufs +
+                            command_buffer->num_const_bufs;
+    if (max_mappings > 0) {
+      err = HAP_malloc(max_mappings * sizeof(hexa_cmd_buf_mapping_t),
+                       (void **)&bufs.mappings);
+      if (err != AEE_SUCCESS) {
+        return err;
+      }
+      if (!bufs.mappings) {
+        return AEE_ENOMEMORY;
       }
     }
-    if (budget > 0 && const_bytes > budget) {
-      start_paged = true;
+
+    hexagon_rt_prof_record_t *prof_invalidate_record =
+        profiler_measurement_start(prof_context, MEMORY_MANAGEMENT, NULL);
+    bool start_paged =
+        __atomic_load_n(&command_buffer->pages_constants, __ATOMIC_RELAXED);
+    if (!start_paged && command_buffer->num_const_bufs > 0) {
+      uint64_t budget = hexagon_dsp_residency_get_budget(bufs.residency);
+      uint64_t const_bytes = 0;
+      for (uint32_t idx = 0; idx < command_buffer->num_const_bufs; ++idx) {
+        if (command_buffer->const_bufs[idx].fd != -1) {
+          const_bytes += command_buffer->const_bufs[idx].alloc_size;
+        }
+      }
+      if (budget > 0 && const_bytes > budget) {
+        start_paged = true;
+        __atomic_store_n(&command_buffer->pages_constants, true,
+                         __ATOMIC_RELAXED);
+      }
+    }
+    for (int attempt = start_paged ? 1 : 0; attempt < 2; ++attempt) {
+      // The second attempt pages the constants: each dispatch that reads one
+      // holds it.
+      bool page = attempt == 1;
+      hexa_cmd_buf_unmap_all(&bufs);
+      err = hexa_cmd_buf_map_all(&bufs, bufs.bind_tab, bind_tab_num_ent, false);
+      if (err == AEE_SUCCESS) {
+        err = hexa_cmd_buf_map_all(&bufs, command_buffer->direct_bufs,
+                                   command_buffer->num_direct_bufs, false);
+      }
+      if (err == AEE_SUCCESS) {
+        err = hexa_cmd_buf_map_all(&bufs, command_buffer->const_bufs,
+                                   command_buffer->num_const_bufs, page);
+      }
+      if (err != AEE_EWOULDBLOCK) {
+        if (page && err == AEE_SUCCESS) {
+          __atomic_store_n(&command_buffer->pages_constants, true,
+                           __ATOMIC_RELAXED);
+        }
+        break;
+      }
       __atomic_store_n(&command_buffer->pages_constants, true,
                        __ATOMIC_RELAXED);
     }
-  }
-  int err = AEE_SUCCESS;
-  for (int attempt = start_paged ? 1 : 0; attempt < 2; ++attempt) {
-    // The second attempt pages the constants: each dispatch that reads one
-    // holds it.
-    bool page = attempt == 1;
-    hexa_cmd_buf_unmap_all(&bufs);
-    err = hexa_cmd_buf_map_all(&bufs, bufs.bind_tab, bind_tab_num_ent, false);
-    if (err == AEE_SUCCESS) {
-      err = hexa_cmd_buf_map_all(&bufs, command_buffer->direct_bufs,
-                                 command_buffer->num_direct_bufs, false);
+    if (err == AEE_EWOULDBLOCK) {
+      err = hexa_cmd_buf_residency_exceeded("command buffer");
     }
     if (err == AEE_SUCCESS) {
-      err = hexa_cmd_buf_map_all(&bufs, command_buffer->const_bufs,
-                                 command_buffer->num_const_bufs, page);
+      err = hexa_cmd_buf_clean(&bufs, command_buffer->direct_bufs,
+                               command_buffer->num_direct_bufs, false, true);
     }
-    if (err != AEE_EWOULDBLOCK) {
-      if (page && err == AEE_SUCCESS) {
-        command_buffer->pages_constants = true;
-      }
-      break;
+    profiler_measurement_finish_and_record(prof_invalidate_record);
+    if (err != AEE_SUCCESS) {
+      hexa_cmd_buf_unmap_all(&bufs);
+      HAP_free(bufs.mappings);
+      return err;
     }
-    __atomic_store_n(&command_buffer->pages_constants, true, __ATOMIC_RELAXED);
-  }
-  if (err == AEE_EWOULDBLOCK) {
-    err = hexa_cmd_buf_residency_exceeded("command buffer");
-  }
-  if (err == AEE_SUCCESS) {
-    err = hexa_cmd_buf_clean(&bufs, command_buffer->direct_bufs,
-                             command_buffer->num_direct_bufs, false, true);
-  }
-  profiler_measurement_finish_and_record(prof_invalidate_record);
-  if (err != AEE_SUCCESS) {
-    hexa_cmd_buf_unmap_all(&bufs);
-    HAP_free(bufs.mappings);
-    return err;
   }
 
   err = hexa_cmd_buf_enter();
   if (err == AEE_SUCCESS) {
     err = hexa_cmd_buf_exec_cmds(
-        command_buffer->cmd_buf_data, command_buffer->cmd_buf_size, &bufs,
+        &walk_data, &walk_size, &walk_idx, walk_num_entries, &bufs,
         hexagon_dsp_get_max_concurrent_dispatches(command_buffer->rpc_handle),
         hexagon_dsp_get_worker_team(command_buffer->rpc_handle), prof_context);
     __atomic_store_n(&executing, 0, __ATOMIC_RELEASE);
+  }
+
+  if (err == HEXAGON_DSP_YIELD_STATUS) {
+    command_buffer->resume_active = true;
+    command_buffer->resume_next_idx = walk_idx;
+    command_buffer->resume_num_entries = walk_num_entries;
+    command_buffer->resume_next_data = walk_data;
+    command_buffer->resume_next_size = walk_size;
+    command_buffer->resume_mappings = bufs.mappings;
+    command_buffer->resume_num_mappings = bufs.num_mappings;
+    return HEXAGON_DSP_YIELD_STATUS;
   }
 
   // flush cache of all buffers used by the command buffer, also on error to

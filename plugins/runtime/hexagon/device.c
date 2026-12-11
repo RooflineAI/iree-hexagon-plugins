@@ -1100,14 +1100,18 @@ static iree_status_t iree_hal_hexagon_device_queue_execute_cmd_buf(
   IREE_TRACE_ZONE_BEGIN_NAMED(z0, "RPC call");
   const iree_time_t call_start_ns = record_dispatches ? iree_time_now() : 0;
   // Call RPC on DSP to execute the kernel, with the profiler if asked.
-  int dsp_err =
-      profiled
-          ? hexagon_dsp_command_buffer_execute_profiler(
-                device->rpc_session_handle, rpc_command_buffer_handle,
-                bind_tab_data, bind_tab_size, profiler_data, profiler_data_size)
-          : hexagon_dsp_command_buffer_execute(device->rpc_session_handle,
-                                               rpc_command_buffer_handle,
-                                               bind_tab_data, bind_tab_size);
+  int dsp_err;
+  do {
+    dsp_err =
+        profiled
+            ? hexagon_dsp_command_buffer_execute_profiler(
+                  device->rpc_session_handle, rpc_command_buffer_handle,
+                  bind_tab_data, bind_tab_size, profiler_data,
+                  profiler_data_size)
+            : hexagon_dsp_command_buffer_execute(device->rpc_session_handle,
+                                                 rpc_command_buffer_handle,
+                                                 bind_tab_data, bind_tab_size);
+  } while (dsp_err == 0x7FFF0001);
   const iree_time_t call_end_ns = record_dispatches ? iree_time_now() : 0;
   IREE_TRACE_ZONE_END(z0);
   iree_allocator_free(device->host_allocator, bind_tab_data);

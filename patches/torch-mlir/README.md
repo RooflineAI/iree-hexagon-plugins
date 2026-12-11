@@ -13,4 +13,4 @@ Bazel and CMake both build IREE's torch input conversion from that checkout.
 passes with `iree-opt --split-input-file
 --pass-pipeline='builtin.module(func.func(torch-decompose-complex-ops))'`
 piped into `FileCheck`. The plugin's lit suite covers both patches in
-[`input/torch_decompose_complex_ops.mlir`](../../plugins/compiler/hexagon/test/input/torch_decompose_complex_ops.mlir).
+[`dependencies/torch-mlir/torch_decompose_complex_ops.mlir`](../../plugins/compiler/hexagon/test/dependencies/torch-mlir/torch_decompose_complex_ops.mlir).

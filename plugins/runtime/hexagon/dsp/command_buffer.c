@@ -1175,6 +1175,29 @@ static void hexa_cmd_buf_store_pattern(uint8_t *bytes, uint64_t length,
 }
 
 /**
+ * @brief Store length bytes of a pattern of 1, 2 or 4 bytes repeated, one byte
+ *        at a time, starting at any address.
+ *
+ * Slow, but works for fills with any alignment, which
+ * hexa_cmd_buf_store_pattern does not handle.
+ *  Buffers allocated by the compiler are aligned, so
+ * this is a rare path.
+ */
+static void hexa_cmd_buf_store_pattern_unaligned(uint8_t *bytes,
+                                                 uint64_t length,
+                                                 const uint8_t *pattern,
+                                                 uint8_t pattern_length) {
+  uint8_t p = 0;
+  for (uint64_t i = 0; i < length; ++i) {
+    bytes[i] = pattern[p];
+    ++p;
+    if (p >= pattern_length) {
+      p = 0;
+    }
+  }
+}
+
+/**
  * @brief Bytes of the seed of a DMA fill of length bytes: a whole number of
  *        patterns, of at least length / (HEXA_CMD_BUF_FILL_MAX_ROWS + 1)
  *        bytes, else about sqrt(1024 * length).
@@ -1516,12 +1539,15 @@ static int hexa_cmd_buf_exec_fill(hexa_cmd_buf_sched_t *sched,
   if (err != AEE_SUCCESS) {
     return err;
   }
-  // the offsets IREE allows: a whole number of patterns into the buffer, which
-  // is mapped page-aligned
+  // a fill that does not start at a multiple of the pattern length (a subspan
+  // at an odd offset) is stored byte by byte, without DMA
   if (((uintptr_t)(dest.dsp_vaddr + dest.offset) &
        (cmd_fill->pattern_length - 1u)) != 0) {
+    hexa_cmd_buf_store_pattern_unaligned(dest.dsp_vaddr + dest.offset,
+                                         dest.length, cmd_fill->pattern,
+                                         cmd_fill->pattern_length);
     hexagon_dsp_residency_release(sched->residency, dest.fd);
-    return AEE_EBADITEM;
+    return AEE_SUCCESS;
   }
 
   // fill buffer with pattern (through the cache, see hexa_cmd_buf_exec_buf);

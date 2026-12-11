@@ -7,15 +7,14 @@
 """The files iree-run-vlm needs for a VLM model entry, the pixel values it
 gives an image, and the tokens it prefills for a turn.
 
-Next to its model.yaml, a VLM entry commits, written by
-dev_tools/vlm_config.py from the model's HF files (get_hf_model() in its
-model.py):
+Next to its model.yaml, a VLM entry commits, written by hand from the
+model's HF files (get_hf_model() in its model.py):
 
   * vlm.flags: all of iree-run-vlm's flags but the tokenizer, so it runs
     without --hf_dir: the image preprocessing, the image token, the stop
     tokens, and for an entry that generates --chat_template and
-    --image_prompt. Its last part holds the export's own flags (e.g. a fixed
-    image size), added by hand.
+    --image_prompt. Its last part, after "# Not from the HF files:", holds
+    the export's own flags (e.g. a fixed image size).
   * chat_template.txt: the model's chat template in iree-run-vlm's format
     (tools/llm/chat.h). Only for an entry that generates.
 
@@ -140,7 +139,7 @@ def snapshot(model_id: str, revision: str | None = None, files=HF_FILES) -> Path
 def _entry_file(spec, name: str) -> Path:
     path = spec.directory / name
     if not path.exists():
-        raise FileNotFoundError(f"{spec.name}: no {name}; see dev_tools/vlm_config.py")
+        raise FileNotFoundError(f"{spec.name}: no {name}")
     return path
 
 

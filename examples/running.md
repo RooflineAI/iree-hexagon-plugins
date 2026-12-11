@@ -201,8 +201,8 @@ The preprocessing, the image token and the stop tokens can come from the
 model's HuggingFace files (`--hf_dir`), with `--image_*` flags overriding
 them, e.g. for an export that takes one fixed image size. A model entry
 instead commits them as flags, with the chat template
-(`integration_tests/models/Qwen/Qwen3-VL-2B-Instruct-kv-cache/`, written by
-`dev_tools/vlm_config.py`), so only the tokenizer comes from HF:
+(`integration_tests/models/Qwen/Qwen3-VL-2B-Instruct-kv-cache/`), so only
+the tokenizer comes from HF:
 
 ```sh
 ENTRY=integration_tests/models/Qwen/Qwen3-VL-2B-Instruct-kv-cache

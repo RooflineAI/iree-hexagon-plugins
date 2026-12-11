@@ -8,9 +8,6 @@
 --image_token=<|image_pad|>
 --stop_token_id=151645
 --stop_token_id=151643
---image_min_pixels=65536
---image_max_pixels=16777216
---image_size_multiple=0
 --image_resample=bicubic
 --image_rescale_factor=0.0039215686274509803
 --image_mean=0.5,0.5,0.5

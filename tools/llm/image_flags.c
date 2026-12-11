@@ -118,23 +118,12 @@ typedef struct iree_llm_image_option_flag_t {
 static const iree_llm_image_option_flag_t
     iree_llm_image_option_flags[IREE_LLM_IMAGE_OPTION_COUNT] = {
         [IREE_LLM_IMAGE_OPTION_RESIZE] =
-            {"image_resize",
-             "How the image is resized: none, stretch (to --image_size), fit "
-             "(into --image_size, keeping the aspect ratio) or smart (Qwen's "
-             "smart_resize)."},
+            {"image_resize", "How the image is resized: none, stretch (to "
+                             "--image_size), or fit "
+                             "(into --image_size, keeping the aspect ratio)."},
         [IREE_LLM_IMAGE_OPTION_SIZE] =
             {"image_size", "WxH (or N for NxN): the stretch and fit target and "
                            "the --image_pad canvas."},
-        [IREE_LLM_IMAGE_OPTION_MIN_PIXELS] =
-            {"image_min_pixels",
-             "smart: the fewest pixels the resized image has."},
-        [IREE_LLM_IMAGE_OPTION_MAX_PIXELS] =
-            {"image_max_pixels",
-             "smart: the most pixels the resized image has."},
-        [IREE_LLM_IMAGE_OPTION_SIZE_MULTIPLE] =
-            {"image_size_multiple",
-             "smart: what the resized sides are multiples of; defaults to "
-             "--image_patch_size * --image_merge_size."},
         [IREE_LLM_IMAGE_OPTION_RESAMPLE] =
             {"image_resample",
              "Resize filter, as Pillow's: bilinear or bicubic."},
@@ -167,8 +156,7 @@ static const iree_llm_image_option_flag_t
              "Element type the vision function takes: f32, f16 or bf16."},
 };
 
-static const char *iree_llm_image_resize_names[] = {"none", "stretch", "fit",
-                                                    "smart"};
+static const char *iree_llm_image_resize_names[] = {"none", "stretch", "fit"};
 static const char *iree_llm_image_resample_names[] = {"bilinear", "bicubic"};
 static const char *iree_llm_image_layout_names[] = {"nchw", "patches"};
 static const char *iree_llm_image_dtype_names[] = {"f32", "f16", "bf16"};
@@ -250,15 +238,6 @@ iree_llm_image_options_parse(iree_llm_image_options_t *options,
       status = iree_llm_image_parse_size(height, &options->height);
     break;
   }
-  case IREE_LLM_IMAGE_OPTION_MIN_PIXELS:
-    status = iree_llm_image_parse_size(value, &options->min_pixels);
-    break;
-  case IREE_LLM_IMAGE_OPTION_MAX_PIXELS:
-    status = iree_llm_image_parse_size(value, &options->max_pixels);
-    break;
-  case IREE_LLM_IMAGE_OPTION_SIZE_MULTIPLE:
-    status = iree_llm_image_parse_size(value, &options->size_multiple);
-    break;
   case IREE_LLM_IMAGE_OPTION_RESAMPLE:
     status = iree_llm_image_parse_enum(
         value, iree_llm_image_resample_names,
@@ -356,15 +335,6 @@ iree_llm_image_option_print_value(const iree_llm_image_options_t *options,
   case IREE_LLM_IMAGE_OPTION_SIZE:
     fprintf(file, "%zux%zu", options->width, options->height);
     break;
-  case IREE_LLM_IMAGE_OPTION_MIN_PIXELS:
-    fprintf(file, "%zu", options->min_pixels);
-    break;
-  case IREE_LLM_IMAGE_OPTION_MAX_PIXELS:
-    fprintf(file, "%zu", options->max_pixels);
-    break;
-  case IREE_LLM_IMAGE_OPTION_SIZE_MULTIPLE:
-    fprintf(file, "%zu", options->size_multiple);
-    break;
   case IREE_LLM_IMAGE_OPTION_RESAMPLE:
     fputs(iree_llm_image_resample_names[options->resample], file);
     break;
@@ -428,6 +398,22 @@ static void iree_llm_image_option_print_source(iree_llm_option_source_t source,
     fputs("  # flag\n", file);
     break;
   }
+}
+
+// Sets |out_options| to the built-in defaults, below the --hf_dir values and
+// the flags: no resize, no pad, rescale by 1/255, no normalization, NCHW, f32;
+// Qwen2-VL's 14/2/2 patches.
+static void
+iree_llm_image_options_initialize(iree_llm_image_options_t *out_options) {
+  memset(out_options, 0, sizeof(*out_options));
+  out_options->resize = IREE_LLM_IMAGE_RESIZE_NONE;
+  out_options->resample = IREE_LLM_IMAGE_RESAMPLE_BICUBIC;
+  out_options->rescale_factor = 1.0 / 255.0;
+  out_options->layout = IREE_LLM_IMAGE_LAYOUT_NCHW;
+  out_options->patch_size = 14;
+  out_options->temporal_patch_size = 2;
+  out_options->merge_size = 2;
+  out_options->dtype = IREE_LLM_IMAGE_DTYPE_F32;
 }
 
 // The value of each --image_* flag given, by option. They are applied over

@@ -21,7 +21,6 @@ typedef struct iree_llm_hf_image_processor_t {
   iree_llm_image_layout_t layout;
   iree_llm_image_resample_t resample;
   iree_host_size_t width, height;
-  iree_host_size_t min_pixels, max_pixels;
   float mean[3];
   float std[3];
   iree_host_size_t patch_size, temporal_patch_size, merge_size;
@@ -30,13 +29,13 @@ typedef struct iree_llm_hf_image_processor_t {
 // The class defaults, as transformers 5 has them.
 static const iree_llm_hf_image_processor_t iree_llm_hf_image_processors[] = {
     {
-        // Qwen2-VL, Qwen2.5-VL and Qwen3-VL.
+        // Qwen2-VL, Qwen2.5-VL and Qwen3-VL. HF's smart_resize gives each
+        // image its own size, which a fixed-shape export cannot take, so the
+        // image is fitted into --image_size instead, which has to be set.
         .type = "Qwen2VLImageProcessor",
-        .resize = IREE_LLM_IMAGE_RESIZE_SMART,
+        .resize = IREE_LLM_IMAGE_RESIZE_FIT,
         .layout = IREE_LLM_IMAGE_LAYOUT_PATCHES,
         .resample = IREE_LLM_IMAGE_RESAMPLE_BICUBIC,
-        .min_pixels = 56 * 56,
-        .max_pixels = 28 * 28 * 1280,
         // OPENAI_CLIP_MEAN / OPENAI_CLIP_STD.
         .mean = {0.48145466f, 0.4578275f, 0.40821073f},
         .std = {0.26862954f, 0.26130258f, 0.27577711f},

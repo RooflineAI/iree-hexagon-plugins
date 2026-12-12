@@ -19,6 +19,16 @@ extern "C" {
 #define HEXAGON_RT_RING_CAPACITY 32
 #define HEXAGON_RT_RING_MASK (HEXAGON_RT_RING_CAPACITY - 1)
 
+// Gate and up weights arrive together. Other, usually small, operands
+// retain the existing token path.
+#define HEXAGON_RT_RING_STREAMS 2u
+typedef struct hexagon_rt_stream_s {
+  uint8_t *src;
+  uint8_t *dst;
+  uint32_t remaining;
+  bool bypass_src;
+} hexagon_rt_stream_t;
+
 typedef struct hexagon_rt_ring_entry_s {
   uint32_t workgroup;
   uint32_t offset;
@@ -26,12 +36,9 @@ typedef struct hexagon_rt_ring_entry_s {
   uint32_t reserved_bytes;
   uint32_t tokens[HEXAGON_RT_CHANNEL_TRANSFERS];
   uint32_t token_count;
-  // One large input may be issued in pieces. All other inputs use tokens.
-  uint8_t *src;
-  uint8_t *dst;
-  uint32_t remaining;
+  hexagon_rt_stream_t streams[HEXAGON_RT_RING_STREAMS];
+  uint32_t stream_count;
   uint32_t pending;
-  bool bypass_src;
   uint32_t ready;
   uint32_t released;
 } hexagon_rt_ring_entry_t;

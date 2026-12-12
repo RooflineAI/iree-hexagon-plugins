@@ -191,10 +191,10 @@ static int run(void *argument, uint32_t index, uint32_t worker,
 }
 
 // Wrap both queues and reuse VTCM. The final partial descriptor and the
-// second, direct transfer must both be visible when a worker returns from
-// await. Vary the source so reusing a stale slot fails the comparison.
+// second transfer must both be visible on return from await. Vary the
+// source so reusing a stale slot fails the comparison.
 #define STREAM_BYTES (128 * 1024 + 128)
-#define EXTRA_BYTES 128
+#define EXTRA_BYTES (64 * 1024 + 128)
 #define ENTRY_BYTES (STREAM_BYTES + EXTRA_BYTES)
 #define RING_BYTES (6 * (128 + 2) * 1024)
 static uint8_t inputs[7][ENTRY_BYTES] __attribute__((aligned(128)));
@@ -209,11 +209,16 @@ static uint32_t stream_bytes(uint32_t index) {
   }
 }
 
+// Alternate paired, single and direct transfers in the same ring.
+static uint32_t extra_bytes(uint32_t index) {
+  return index % 4 == 0 ? EXTRA_BYTES : 128;
+}
+
 static int ring_prepare(void *context, uint32_t index) {
   hexagon_rt_vtcm_partition_t partition = {.task = context};
   hexagon_executable_workgroup_state_t state = {.vtcm_partition = &partition};
   uint32_t length = stream_bytes(index);
-  if (!hexagon_runtime_ring_alloc(&state, length + EXTRA_BYTES, GROUPS))
+  if (!hexagon_runtime_ring_alloc(&state, length + extra_bytes(index), GROUPS))
     return 0;
   uint8_t *src = inputs[index % 7];
   char *dst = partition.input_base;
@@ -221,7 +226,7 @@ static int ring_prepare(void *context, uint32_t index) {
                                                  length, false);
   hexagon_runtime_workgroup_dma_save(&state, token, 0);
   token = hexagon_runtime_ring_dma_start(
-      &state, src + length, dst + length, EXTRA_BYTES, false);
+      &state, src + length, dst + length, extra_bytes(index), false);
   hexagon_runtime_workgroup_dma_save(&state, token, 0);
   return 0;
 }
@@ -240,7 +245,7 @@ static int ring_run(void *context, uint32_t index, uint32_t worker,
     return err;
   hexagon_runtime_workgroup_dma_await(&state, 0);
   int result = memcmp(partition.input_base, inputs[index % 7],
-                      stream_bytes(index) + EXTRA_BYTES);
+                      stream_bytes(index) + extra_bytes(index));
   hexagon_runtime_ring_release(&state);
   return result ? 31 : 0;
 }
@@ -266,6 +271,8 @@ static int test_ring(hexagon_rt_team_t *team, char *base, uint32_t groups,
     uint32_t bytes = stream_bytes(i);
     if (bytes > 65536)
       expected += (bytes + 65535) / 65536;
+    if (extra_bytes(i) > 65536)
+      expected += (extra_bytes(i) + 65535) / 65536;
   }
   if (task.error || task.ring.issued != expected || task.ring.retired != expected)
     return 31;

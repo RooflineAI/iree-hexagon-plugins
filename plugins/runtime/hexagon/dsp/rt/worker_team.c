@@ -517,13 +517,11 @@ uint32_t hexagon_runtime_ring_dma_start(
     hexagon_rt_ring_t *r = &task->ring;
     CHECK(r->base && r->alloc_called && !r->alloc_failed);
     hexagon_rt_ring_entry_t *e = &r->entries[r->active_idx];
-    if (!e->remaining) {
-      e->src = src;
-      e->dst = dst;
-      e->remaining = length;
-      e->bypass_src = bypass_src;
-      // The master gates ready on this stream separately from the other
-      // tokens. The handoff has no additional descriptor to wait on.
+    if (e->stream_count < HEXAGON_RT_RING_STREAMS) {
+      e->streams[e->stream_count++] = (hexagon_rt_stream_t){
+          .src = src, .dst = dst, .remaining = length, .bypass_src = bypass_src};
+      // The master gates ready on all the streams in addition to the direct
+      // tokens. There is no separate token for the worker to wait on.
       return HEXAGON_RT_DMA_DONE;
     }
   }
@@ -533,17 +531,24 @@ uint32_t hexagon_runtime_ring_dma_start(
 static void issue_ring_chunk(hexagon_rt_team_task_t *task,
                              hexagon_rt_ring_entry_t *e) {
   hexagon_rt_ring_t *r = &task->ring;
-  uint32_t bytes = e->remaining < RING_CHUNK_BYTES ? e->remaining
-                                                   : RING_CHUNK_BYTES;
-  uint32_t token = start_input(e->src, e->dst, bytes, e->bypass_src);
+  // Drain the newest stream in each lane first. Both inputs must be
+  // complete before the worker can acquire this slot.
+  hexagon_rt_stream_t *stream = &e->streams[e->stream_count - 1];
+  uint32_t bytes = stream->remaining < RING_CHUNK_BYTES
+                       ? stream->remaining
+                       : RING_CHUNK_BYTES;
+  uint32_t token =
+      start_input(stream->src, stream->dst, bytes, stream->bypass_src);
   if (token == HEXAGON_RT_DMA_ERROR) {
     record_error(task, AEE_EFAILED);
-    e->remaining = 0;
+    e->stream_count = 0;
     return;
   }
-  e->src += bytes;
-  e->dst += bytes;
-  e->remaining -= bytes;
+  stream->src += bytes;
+  stream->dst += bytes;
+  stream->remaining -= bytes;
+  if (!stream->remaining)
+    --e->stream_count;
   ++e->pending;
   r->chunks[r->issued++ % HEXAGON_RT_CHUNKS] =
       (hexagon_rt_chunk_t){.entry = e, .token = token};
@@ -567,6 +572,16 @@ static void master_ring_stream(hexagon_rt_team_task_t *task) {
          r->issued - r->retired < HEXAGON_RT_CHUNKS) {
     if (r->issue_idx == r->batch_end) {
       uint32_t count = r->head - r->issue_idx;
+      // A paired tile occupies the issue cursor twice as long. Give
+      // preparation a chance to fill its group while at least one round
+      // of transfers is outstanding. Always drain at low water, at the end
+      // of the dispatch or when VTCM cannot hold another tile.
+      hexagon_rt_ring_entry_t *first =
+          &r->entries[r->issue_idx & HEXAGON_RT_RING_MASK];
+      if (count < RING_WINDOW && first->stream_count > 1 &&
+          r->issued - r->retired >= RING_WINDOW &&
+          r->next_wg < task->workgroups && !r->needed_bytes)
+        break;
       r->batch_end += count < RING_WINDOW ? count : RING_WINDOW;
       r->cursor = r->issue_idx;
     }
@@ -574,11 +589,11 @@ static void master_ring_stream(hexagon_rt_team_task_t *task) {
       r->cursor = r->issue_idx;
     uint32_t lane = r->cursor++;
     hexagon_rt_ring_entry_t *e = &r->entries[lane & HEXAGON_RT_RING_MASK];
-    if (e->remaining)
+    if (e->stream_count)
       issue_ring_chunk(task, e);
     // Only retire a contiguous prefix. An earlier, longer stream can
     // still need another round after a short or direct transfer.
-    if (!e->remaining && lane == r->issue_idx)
+    if (!e->stream_count && lane == r->issue_idx)
       ++r->issue_idx;
   }
 }
@@ -670,7 +685,7 @@ static bool master_ring_pump(hexagon_rt_team_task_t *task, uint32_t max_steps) {
     e->usable_bytes = 0;
     e->reserved_bytes = 0;
     e->token_count = 0;
-    e->remaining = e->pending = 0;
+    e->stream_count = e->pending = 0;
     __atomic_store_n(&e->ready, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&e->released, 0, __ATOMIC_RELAXED);
     r->active_idx = idx;
@@ -712,7 +727,7 @@ static bool master_ring_pump(hexagon_rt_team_task_t *task, uint32_t max_steps) {
     __atomic_store_n(&r->next_wg, r->next_wg + 1, __ATOMIC_RELEASE);
     ++steps;
     // Fill the scheduling window only when preparing a streamed input.
-    if (e->remaining && r->head - r->batch_end < RING_WINDOW &&
+    if (e->stream_count && r->head - r->batch_end < RING_WINDOW &&
         steps == max_steps)
       ++max_steps;
   }

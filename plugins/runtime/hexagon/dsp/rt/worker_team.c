@@ -499,7 +499,7 @@ static void master_ring_reclaim(hexagon_rt_ring_t *r) {
 // descriptors expose independent DDR streams without filling the DMA queue
 // with an entire tile. Only the master touches the queue and stream cursors.
 #define RING_CHUNK_BYTES (64u * 1024u)
-#define RING_WINDOW 6u
+#define RING_WINDOW 4u
 
 static uint32_t start_input(void *src, void *dst, uint32_t length,
                             bool bypass_src) {
@@ -530,6 +530,25 @@ uint32_t hexagon_runtime_ring_dma_start(
   return start_input(src, dst, length, bypass_src);
 }
 
+static void issue_ring_chunk(hexagon_rt_team_task_t *task,
+                             hexagon_rt_ring_entry_t *e) {
+  hexagon_rt_ring_t *r = &task->ring;
+  uint32_t bytes = e->remaining < RING_CHUNK_BYTES ? e->remaining
+                                                   : RING_CHUNK_BYTES;
+  uint32_t token = start_input(e->src, e->dst, bytes, e->bypass_src);
+  if (token == HEXAGON_RT_DMA_ERROR) {
+    record_error(task, AEE_EFAILED);
+    e->remaining = 0;
+    return;
+  }
+  e->src += bytes;
+  e->dst += bytes;
+  e->remaining -= bytes;
+  ++e->pending;
+  r->chunks[r->issued++ % HEXAGON_RT_CHUNKS] =
+      (hexagon_rt_chunk_t){.entry = e, .token = token};
+}
+
 static void master_ring_stream(hexagon_rt_team_task_t *task) {
   hexagon_rt_ring_t *r = &task->ring;
   while (r->retired != r->issued) {
@@ -541,44 +560,36 @@ static void master_ring_stream(hexagon_rt_team_task_t *task) {
   }
   // An error stops preparation, but already published entries can have
   // workers waiting for ready. Finish servicing them even on failure.
-  uint32_t count = r->head - r->poll_idx;
-  if (count > RING_WINDOW)
-    count = RING_WINDOW;
-  uint32_t idle = 0;
-  while (idle < count && r->issued - r->retired < HEXAGON_RT_CHUNKS) {
-    if (r->cursor >= count)
-      r->cursor = 0;
-    hexagon_rt_ring_entry_t *e =
-        &r->entries[(r->poll_idx + r->cursor++) & HEXAGON_RT_RING_MASK];
-    if (!e->remaining) {
-      ++idle;
-      continue;
+  // Keep the issue order independent of the DMA completion cursor. Take
+  // one piece from each stripe before revisiting it. A partially filled
+  // ring (end of dispatch, throttling or VTCM pressure) must also drain.
+  while (r->issue_idx != r->head &&
+         r->issued - r->retired < HEXAGON_RT_CHUNKS) {
+    if (r->issue_idx == r->batch_end) {
+      uint32_t count = r->head - r->issue_idx;
+      r->batch_end += count < RING_WINDOW ? count : RING_WINDOW;
+      r->cursor = r->issue_idx;
     }
-    idle = 0;
-    uint32_t bytes = e->remaining < RING_CHUNK_BYTES ? e->remaining
-                                                     : RING_CHUNK_BYTES;
-    uint32_t token = start_input(e->src, e->dst, bytes, e->bypass_src);
-    if (token == HEXAGON_RT_DMA_ERROR) {
-      record_error(task, AEE_EFAILED);
-      e->remaining = 0;
-      continue;
-    }
-    e->src += bytes;
-    e->dst += bytes;
-    e->remaining -= bytes;
-    ++e->pending;
-    r->chunks[r->issued++ % HEXAGON_RT_CHUNKS] =
-        (hexagon_rt_chunk_t){.entry = e, .token = token};
+    if (r->cursor == r->batch_end)
+      r->cursor = r->issue_idx;
+    uint32_t lane = r->cursor++;
+    hexagon_rt_ring_entry_t *e = &r->entries[lane & HEXAGON_RT_RING_MASK];
+    if (e->remaining)
+      issue_ring_chunk(task, e);
+    // Only retire a contiguous prefix. An earlier, longer stream can
+    // still need another round after a short or direct transfer.
+    if (!e->remaining && lane == r->issue_idx)
+      ++r->issue_idx;
   }
 }
 
 static void master_ring_poll_dma(hexagon_rt_team_task_t *task) {
   hexagon_rt_ring_t *r = &task->ring;
   master_ring_stream(task);
-  while (r->poll_idx != r->head) {
+  while (r->poll_idx != r->issue_idx) {
     hexagon_rt_ring_entry_t *e =
         &r->entries[r->poll_idx & HEXAGON_RT_RING_MASK];
-    if (e->remaining || e->pending)
+    if (e->pending)
       break;
     bool all_done = true;
     for (uint32_t i = 0; i < e->token_count; ++i) {
@@ -701,7 +712,7 @@ static bool master_ring_pump(hexagon_rt_team_task_t *task, uint32_t max_steps) {
     __atomic_store_n(&r->next_wg, r->next_wg + 1, __ATOMIC_RELEASE);
     ++steps;
     // Fill the scheduling window only when preparing a streamed input.
-    if (e->remaining && r->head - r->poll_idx < RING_WINDOW &&
+    if (e->remaining && r->head - r->batch_end < RING_WINDOW &&
         steps == max_steps)
       ++max_steps;
   }
@@ -905,6 +916,7 @@ void hexagon_rt_team_submit(hexagon_rt_team_t *team,
     __atomic_store_n(&task->ring.next_wg, 0, __ATOMIC_RELAXED);
     task->ring.needed_bytes = 0;
     task->ring.issued = task->ring.retired = task->ring.cursor = 0;
+    task->ring.issue_idx = task->ring.batch_end = 0;
     for (uint32_t i = 0; i < HEXAGON_RT_RING_CAPACITY; ++i) {
       __atomic_store_n(&task->ring.entries[i].workgroup, UINT32_MAX,
                        __ATOMIC_RELAXED);

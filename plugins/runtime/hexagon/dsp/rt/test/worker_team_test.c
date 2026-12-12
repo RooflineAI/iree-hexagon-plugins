@@ -199,18 +199,29 @@ static int run(void *argument, uint32_t index, uint32_t worker,
 #define RING_BYTES (6 * (128 + 2) * 1024)
 static uint8_t inputs[7][ENTRY_BYTES] __attribute__((aligned(128)));
 
+// Alternate long and short inputs so completed lanes leave a batch at
+// different times, including an entry that uses only direct transfers.
+static uint32_t stream_bytes(uint32_t index) {
+  switch (index % 4) {
+    case 1: return 64 * 1024 + 128;
+    case 2: return 64 * 1024;
+    default: return STREAM_BYTES;
+  }
+}
+
 static int ring_prepare(void *context, uint32_t index) {
   hexagon_rt_vtcm_partition_t partition = {.task = context};
   hexagon_executable_workgroup_state_t state = {.vtcm_partition = &partition};
-  if (!hexagon_runtime_ring_alloc(&state, ENTRY_BYTES, GROUPS))
+  uint32_t length = stream_bytes(index);
+  if (!hexagon_runtime_ring_alloc(&state, length + EXTRA_BYTES, GROUPS))
     return 0;
   uint8_t *src = inputs[index % 7];
   char *dst = partition.input_base;
   uint32_t token = hexagon_runtime_ring_dma_start(&state, src, dst,
-                                                 STREAM_BYTES, false);
+                                                 length, false);
   hexagon_runtime_workgroup_dma_save(&state, token, 0);
   token = hexagon_runtime_ring_dma_start(
-      &state, src + STREAM_BYTES, dst + STREAM_BYTES, EXTRA_BYTES, false);
+      &state, src + length, dst + length, EXTRA_BYTES, false);
   hexagon_runtime_workgroup_dma_save(&state, token, 0);
   return 0;
 }
@@ -228,12 +239,14 @@ static int ring_run(void *context, uint32_t index, uint32_t worker,
   if (err)
     return err;
   hexagon_runtime_workgroup_dma_await(&state, 0);
-  int result = memcmp(partition.input_base, inputs[index % 7], ENTRY_BYTES);
+  int result = memcmp(partition.input_base, inputs[index % 7],
+                      stream_bytes(index) + EXTRA_BYTES);
   hexagon_runtime_ring_release(&state);
   return result ? 31 : 0;
 }
 
-static int test_ring(hexagon_rt_team_t *team, char *base) {
+static int test_ring(hexagon_rt_team_t *team, char *base, uint32_t groups,
+                     uint32_t capacity) {
   for (unsigned i = 0; i < 7; ++i)
     for (unsigned j = 0; j < ENTRY_BYTES; ++j)
       inputs[i][j] = i + j + (j >> 16);
@@ -241,14 +254,22 @@ static int test_ring(hexagon_rt_team_t *team, char *base) {
                                  .prepare = no_prepare,
                                  .ring_prepare = ring_prepare,
                                  .context = &task,
-                                 .workgroups = GROUPS,
+                                 .workgroups = groups,
                                  .workers = 4,
-                                 .ring = {.base = base, .cap = RING_BYTES}};
+                                 .ring = {.base = base, .cap = capacity}};
   hexagon_rt_team_begin(team);
   hexagon_rt_team_submit(team, &task);
   hexagon_rt_team_end(team);
   hexagon_rt_ring_drain(&task);
-  return task.error || task.ring.issued != GROUPS * 3 ? 31 : 0;
+  uint32_t expected = 0;
+  for (uint32_t i = 0; i < groups; ++i) {
+    uint32_t bytes = stream_bytes(i);
+    if (bytes > 65536)
+      expected += (bytes + 65535) / 65536;
+  }
+  if (task.error || task.ring.issued != expected || task.ring.retired != expected)
+    return 31;
+  return 0;
 }
 
 static int run_test(int argc, char **argv) {
@@ -273,7 +294,13 @@ static int run_test(int argc, char **argv) {
                                     "worker pipeline test", &storage);
   static struct outputs outputs[TASKS];
   static hexagon_rt_team_task_t tasks[TASKS];
-  int result = test_ring(team, (char *)storage.base);
+  int result = test_ring(team, (char *)storage.base, GROUPS, RING_BYTES);
+  // A partial final batch and a ring too small for a full stripe group
+  // must drain without waiting for another workgroup.
+  if (!result)
+    result = test_ring(team, (char *)storage.base, GROUPS - 1, RING_BYTES);
+  if (!result)
+    result = test_ring(team, (char *)storage.base, GROUPS - 3, RING_BYTES / 2);
   for (unsigned call = 0; call < 100 && !result; ++call) {
     memset(outputs, 0, sizeof(outputs));
     memset(tasks, 0, sizeof(tasks));

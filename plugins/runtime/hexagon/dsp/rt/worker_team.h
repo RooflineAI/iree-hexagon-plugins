@@ -59,6 +59,9 @@ typedef struct hexagon_rt_ring_s {
   // Master-only DMA queue, independent of workgroup retirement.
   uint32_t issued;
   uint32_t retired;
+  // [issue_idx, batch_end) is a fixed group of independent streams.
+  uint32_t issue_idx;
+  uint32_t batch_end;
   uint32_t cursor;
   hexagon_rt_chunk_t chunks[HEXAGON_RT_CHUNKS];
   // Active ring_prepare() call state (master only).

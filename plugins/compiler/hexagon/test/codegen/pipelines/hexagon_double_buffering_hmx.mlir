@@ -13,11 +13,26 @@
 // RUN:   --mlir-print-ir-after=iree-hexagon-pipeline-vtcm-transfers \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 
-// RUN: iree-opt \
+// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-report-hmx-vtcm \
 // RUN:   --iree-hexagon-enable-double-buffering --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 \
 // RUN:   --iree-hexagon-double-buffer-outer-tile-loops \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
-// RUN:   %s | FileCheck %s --check-prefix=LLVM
+// RUN:   %s 2>&1 | FileCheck %s --check-prefix=LLVM
+
+// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-report-hmx-vtcm \
+// RUN:   --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 --iree-hexagon-double-buffer-outer-tile-loops=false \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
+// RUN:   %s 2>&1 | FileCheck %s --check-prefix=INNER
+
+// With outer-loop prefetch disabled, A is synchronous while the inner N
+// loop still rotates the B and output buffers.
+// INNER-LABEL: HMX VTCM plan @mm
+// INNER: staged operand 0: 1 x
+// INNER: staged operand 1: 2 x
+// INNER: staged operand 2: 2 x
+// INNER: estimated VTCM bytes: [[INNER_BYTES:[0-9]+]]
+// INNER: hal.executable.export public @mm
+// INNER: vtcm_bytes = [[INNER_BYTES]]>
 
 // CHECK-LABEL: IR Dump After HexagonPipelineVTCMTransfersPass
 //   CHECK-DAG:   memref.alloc() : memref<2x{{[0-9]+}}x{{[0-9]+}}xf32, 1>
@@ -44,6 +59,13 @@
 //   CHECK-NOT:   llvm.loop_annotation
 
 // Both tile loops are rotated and keep their annotation down to the latch.
+// LLVM: HMX VTCM plan @mm
+// LLVM: staged operand 0: 2 x
+// LLVM: staged operand 1: 2 x
+// LLVM: staged operand 2: 2 x
+// LLVM: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
+// LLVM: hal.executable.export public @mm
+// LLVM: vtcm_bytes = [[ESTIMATE]]>
 // LLVM-LABEL: llvm.func @mm(
 //       LLVM:   llvm.br {{.+}} loop_annotation = #[[ANNOTATION:.+]] {
 //       LLVM:   llvm.br {{.+}} loop_annotation = #[[ANNOTATION]] {

@@ -430,7 +430,7 @@ func.func @convert_ragged_batches(
 
 // -----
 
-// A KV-cache decode attention matmul (Qwen3-0.6B, decode dispatch 27): K is the
+// In this KV-cache decode attention matmul, K is the
 // dynamic cache length, which VTCM tiling sizes with a `tensor.dim` of the
 // loaded cache. Its bound (128) is only visible once that `tensor.dim` is
 // resolved to the binding's dynamic size.

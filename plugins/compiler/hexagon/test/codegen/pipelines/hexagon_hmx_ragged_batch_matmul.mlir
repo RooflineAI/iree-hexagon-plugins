@@ -1,5 +1,5 @@
 // Ragged batches sharing one VTCM tile in the f16 attention shape
-// [16, 70, 128] x [16, 128, 70] of Qwen3-ASR. Before the batch kernels, every
+// [16, 70, 128] x [16, 128, 70]. Before the batch kernels, every
 // batch slice but the first was misaligned and the runtime ABI verifier
 // rejected the dispatch. The RUN line goes through the whole translation,
 // including that verifier.

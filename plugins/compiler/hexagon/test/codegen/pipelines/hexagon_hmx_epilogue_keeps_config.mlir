@@ -1,6 +1,6 @@
 // The HMX pipeline must keep an independently tiled epilogue's lowering_config.
 //
-// An M=1 matmul (Gemma-4 drafter GeGLU gate) with a fused tanh-GELU epilogue
+// An M=1 matmul with a fused tanh-GELU epilogue
 // on a unit dim. The planner tiles the epilogue independently of the 2048-wide
 // VTCM tile. linalg-fold-unit-extent-dims used to run around VTCM tiling in
 // this pipeline and rebuilt the generic without its lowering_config, so the

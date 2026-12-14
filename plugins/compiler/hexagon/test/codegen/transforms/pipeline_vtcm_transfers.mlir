@@ -201,6 +201,31 @@ func.func @packed_grid_blocks(%b: memref<64x512x32x2xf16>, %sum: memref<8x512x32
 
 // -----
 
+// Fixed tile sizes do not prove row contiguity when an inner stride is dynamic.
+// CHECK-LABEL: func.func @dynamic_inner_stride(
+//   CHECK-NOT:   memref.dma_start
+//       CHECK:   memref.copy
+//   CHECK-NOT:   memref.dma_start
+//       CHECK:   return
+!source = memref<4x3x4x8xf16, strided<[96, 32, ?, 1]>>
+!tile = memref<2x3x4x8xf16, strided<[96, 32, ?, 1], offset: ?>>
+!vtcm = memref<2x3x4x8xf16, 1>
+func.func @dynamic_inner_stride(%src: !source, %out: !vtcm) {
+  %c0 = arith.constant 0 : index
+  %c2 = arith.constant 2 : index
+  %c4 = arith.constant 4 : index
+  %buf = memref.alloc() : !vtcm
+  scf.for %i = %c0 to %c4 step %c2 {
+    %tile = memref.subview %src[%i, 0, 0, 0] [2, 3, 4, 8] [1, 1, 1, 1]
+        : !source to !tile
+    memref.copy %tile, %buf : !tile to !vtcm
+    linalg.copy ins(%buf : !vtcm) outs(%out : !vtcm)
+  } {iree_hexagon.vtcm_tile_loop}
+  return
+}
+
+// -----
+
 // A single tile has nothing to overlap.
 
 // CHECK-LABEL: func.func @single_iteration(

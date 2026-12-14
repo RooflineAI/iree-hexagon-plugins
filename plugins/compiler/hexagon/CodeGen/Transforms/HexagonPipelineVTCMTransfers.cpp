@@ -124,14 +124,14 @@ std::optional<int64_t> getRowStride(MemRefType type) {
   int64_t offset;
   if (failed(type.getStridesAndOffset(strides, offset)) || strides.back() != 1)
     return std::nullopt;
-  // Within a row of rank > 2, each dimension spans the next.
-  for (int64_t dim = 1; dim + 1 < type.getRank(); ++dim) {
-    if (strides[dim] != strides[dim + 1] * type.getDimSize(dim + 1))
-      return std::nullopt;
-  }
   std::optional<int64_t> width = getRowWidth(type);
   if (!width)
     return std::nullopt;
+  // Walk outwards so each stride is known before it is multiplied.
+  for (int64_t dim = type.getRank() - 1; dim > 1; --dim) {
+    if (strides[dim - 1] != strides[dim] * type.getDimSize(dim))
+      return std::nullopt;
+  }
   if (type.getRank() == 1 || type.getDimSize(0) == 1)
     return *width;
   if (ShapedType::isDynamic(strides.front()))

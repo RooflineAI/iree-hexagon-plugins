@@ -11,8 +11,6 @@ inside `third-party/`.
   `third_party/tracy` checkout.
 - [LLVM](llvm-project/README.md): no active source patches after the upgrade.
 
-[Hexagon MLIR](hexagon-mlir/README.md) patches supplement the pinned fork.
-
 Patches directly in this folder are applied by Bazel module overrides in
 [`MODULE.bazel`](../MODULE.bazel), rather than the submodule patch helper.
 

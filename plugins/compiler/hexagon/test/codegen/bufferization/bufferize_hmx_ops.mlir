@@ -201,7 +201,7 @@ func.func @bufferize_overwrite_unpack_dest(
 // CHECK-NOT:   memref.copy {{.*}}, %[[ALLOC]]
 // CHECK:       iree_hexagon.hmx.unpack
 // CHECK-SAME:  outs(%[[ALLOC]]
-// CHECK-SAME:  <mode = overwrite>
+// CHECK-SAME:  <mode = overwrite> {test.readout_tag = "keep"}
 func.func @bufferize_overwrite_f16_unpack_dest(
     %source_buffer: memref<1x1x16x32x2xf16, 1>,
     %dest_buffer: memref<32x32xf16, 1>,
@@ -214,7 +214,7 @@ func.func @bufferize_overwrite_f16_unpack_dest(
   %unpacked = iree_hexagon.hmx.tensor_unpack
       ins(%source : tensor<1x1x16x32x2xf16>)
       outs(%dest : tensor<32x32xf16>)
-      <mode = overwrite> -> tensor<32x32xf16>
+      <mode = overwrite> {test.readout_tag = "keep"} -> tensor<32x32xf16>
   bufferization.materialize_in_destination %unpacked in restrict writable
       %out_buffer : (tensor<32x32xf16>, memref<32x32xf16, 1>) -> ()
   bufferization.materialize_in_destination %dest in restrict writable
@@ -256,13 +256,13 @@ func.func @bufferize_overwrite_unpack_in_place(
 // CHECK: %[[PREFIX:.+]] = memref.subview %[[FLAT]][0] [1023] [1]
 // CHECK: %[[COMPACT:.+]] = memref.expand_shape %[[PREFIX]]
 // CHECK: memref.copy %arg0, %[[COMPACT]]
-// CHECK: iree_hexagon.hmx.pack ins(%[[GRID]] : {{.*}}) <dim = 1, rows = 33, cols = 31>
+// CHECK: iree_hexagon.hmx.pack ins(%[[GRID]] : {{.*}}) <dim = 1, rows = 33, cols = 31> {test.pack_tag = "keep"}
 // CHECK-NOT: memref.alloc
 // CHECK: return
 func.func @stage_transposed(%input: memref<31x33xf16>, %out: memref<2x1x16x32x2xf16, 1>) {
   %src = bufferization.to_tensor %input restrict : memref<31x33xf16> to tensor<31x33xf16>
   %dest = bufferization.alloc_tensor() <{memory_space = 1 : i64}> : tensor<2x1x16x32x2xf16>
-  %packed = iree_hexagon.hmx.tensor_pack ins(%src : tensor<31x33xf16>) outs(%dest : tensor<2x1x16x32x2xf16>) <dim = 1, stage_in_place> -> tensor<2x1x16x32x2xf16>
+  %packed = iree_hexagon.hmx.tensor_pack ins(%src : tensor<31x33xf16>) outs(%dest : tensor<2x1x16x32x2xf16>) <dim = 1, stage_in_place> {test.pack_tag = "keep"} -> tensor<2x1x16x32x2xf16>
   bufferization.materialize_in_destination %packed in writable %out : (tensor<2x1x16x32x2xf16>, memref<2x1x16x32x2xf16, 1>) -> ()
   return
 }

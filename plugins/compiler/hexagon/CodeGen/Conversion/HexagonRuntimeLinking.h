@@ -38,8 +38,6 @@ inline constexpr llvm::StringLiteral kHmxPackInPlaceFn =
     "iree_hexagon_hmx_pack_grid_in_place_f16";
 inline constexpr llvm::StringLiteral kHmxUnpackInPlaceFn =
     "iree_hexagon_hmx_unpack_grid_in_place_f16";
-inline constexpr llvm::StringLiteral kHmxUnpackTileInPlaceF32Fn =
-    "iree_hexagon_hmx_unpack_tile_in_place_f32";
 
 // Allocates VTCM from the dispatch's partition:
 //   void *(const hexagon_executable_dispatch_state_t *, size_t nbytes,

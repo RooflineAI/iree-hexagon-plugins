@@ -15,6 +15,7 @@
 #include "llvm/ADT/STLExtras.h"
 
 #include <array>
+#include <functional>
 
 namespace mlir::iree_compiler::IREE::Hexagon {
 
@@ -52,11 +53,12 @@ LoweringConfigAttr::verify(function_ref<InFlightDiagnostic()> emitError,
   for (NamedAttribute item : config) {
     if (item.getName() == kPackAtHmx || item.getName() == kStageAndPack) {
       auto inputs = dyn_cast<DenseI64ArrayAttr>(item.getValue());
-      if (!inputs || inputs.empty() || !llvm::is_sorted(inputs.asArrayRef()) ||
-          std::adjacent_find(inputs.asArrayRef().begin(),
-                             inputs.asArrayRef().end()) !=
-              inputs.asArrayRef().end() ||
-          inputs.asArrayRef().front() < 0 || inputs.asArrayRef().back() > 1)
+      ArrayRef<int64_t> indices =
+          inputs ? inputs.asArrayRef() : ArrayRef<int64_t>();
+      if (indices.empty() ||
+          llvm::adjacent_find(indices, std::greater_equal<>()) !=
+              indices.end() ||
+          indices.front() < 0 || indices.back() > 1)
         return emitError() << item.getName().getValue()
                            << " expects a sorted list of distinct "
                               "input indices 0 or 1";

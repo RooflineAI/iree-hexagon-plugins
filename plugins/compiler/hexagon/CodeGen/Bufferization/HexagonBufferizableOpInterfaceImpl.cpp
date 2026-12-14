@@ -36,8 +36,10 @@ static void alignTileAllocation(RewriterBase &rewriter, Value value) {
 
 // A staged pack uses the destination chosen by one-shot bufferization. Its
 // compact view covers only logical elements; the kernel writes the full grid.
-static LogicalResult stageAndPack(RewriterBase &rewriter, TensorHmxPackOp pack,
-                                  Value source, Value dest) {
+static LogicalResult buildStagedPack(RewriterBase &rewriter,
+                                     OperationState &state,
+                                     TensorHmxPackOp pack, Value source,
+                                     Value dest) {
   auto grid = dest.getDefiningOp<memref::AllocOp>();
   if (!grid || !grid.getType().getLayout().isIdentity())
     return pack.emitOpError("stage_in_place requires a full, privately "
@@ -52,9 +54,9 @@ static LogicalResult stageAndPack(RewriterBase &rewriter, TensorHmxPackOp pack,
   Value compact = createHmxCompactView(rewriter, loc, dest, logicalType);
   memref::CopyOp::create(rewriter, loc, source, compact);
   auto matrix = shape.take_back(2);
-  HmxPackOp::create(rewriter, loc, dest, Value{}, pack.getDimAttr(),
-                    rewriter.getI64IntegerAttr(matrix[pack.getDim()]),
-                    rewriter.getI64IntegerAttr(matrix[1 - pack.getDim()]));
+  HmxPackOp::build(rewriter, state, dest, Value{}, pack.getDimAttr(),
+                   rewriter.getI64IntegerAttr(matrix[pack.getDim()]),
+                   rewriter.getI64IntegerAttr(matrix[1 - pack.getDim()]));
   return success();
 }
 
@@ -116,25 +118,18 @@ struct HmxDpsOpInterface
     // The init is the last operand; the tensor result aliases its buffer.
     Value initBuffer = bufferOperands.back();
 
-    // The buffer op has the same inherent properties (layout, mode) as the
-    // tensor op. They are not in `getAttrs()`, so copy them explicitly: a
-    // dropped mode would silently default to accumulate.
+    OperationState newState(op->getLoc(), BufferOpTy::getOperationName());
     if constexpr (std::is_same_v<TensorOpTy, TensorHmxPackOp>) {
       auto pack = cast<TensorHmxPackOp>(op);
       if (pack.getStageInPlace()) {
-        if (failed(stageAndPack(rewriter, pack, bufferOperands.front(),
-                                initBuffer)))
+        if (failed(buildStagedPack(rewriter, newState, pack,
+                                   bufferOperands.front(), initBuffer)))
           return failure();
       } else {
-        HmxPackOp::create(rewriter, op->getLoc(), bufferOperands.front(),
-                          initBuffer, pack.getDimAttr(), IntegerAttr{},
-                          IntegerAttr{});
+        HmxPackOp::build(rewriter, newState, bufferOperands.front(), initBuffer,
+                         pack.getDimAttr(), IntegerAttr{}, IntegerAttr{});
       }
-      replaceOpWithBufferizedValues(rewriter, op, initBuffer);
-      return success();
-    }
-    OperationState newState(op->getLoc(), BufferOpTy::getOperationName());
-    if constexpr (std::is_same_v<TensorOpTy, TensorHmxUnpackOp>) {
+    } else if constexpr (std::is_same_v<TensorOpTy, TensorHmxUnpackOp>) {
       auto unpack = cast<TensorHmxUnpackOp>(op);
       if (auto permutation = unpack.getPermutation()) {
         auto map = inversePermutation(
@@ -142,13 +137,12 @@ struct HmxDpsOpInterface
         bufferOperands.back() = memref::TransposeOp::create(
             rewriter, op->getLoc(), initBuffer, AffineMapAttr::get(map));
       }
-      HmxUnpackOp::create(rewriter, op->getLoc(), bufferOperands.front(),
-                          bufferOperands.back(), unpack.getMode());
-      replaceOpWithBufferizedValues(rewriter, op, initBuffer);
-      return success();
+      HmxUnpackOp::build(rewriter, newState, bufferOperands.front(),
+                         bufferOperands.back(), unpack.getMode());
+    } else {
+      newState.propertiesAttr = op->getPropertiesAsAttribute();
+      newState.addOperands(bufferOperands);
     }
-    newState.propertiesAttr = op->getPropertiesAsAttribute();
-    newState.addOperands(bufferOperands);
     newState.addAttributes(llvm::to_vector(op->getDiscardableAttrs()));
     rewriter.create(newState);
 

@@ -23,3 +23,8 @@ tolerances:
 # The weights go to a parameter archive kept on the phone, so a run only
 # pushes them when they change.
 weights: [external]
+# Skipped: CI runs the larger sibling meta-llama/Llama-3.2-3B-Instruct, which has
+# the same architecture, so this entry adds little coverage there. It stays
+# for development, as a faster model to reproduce and bisect a failure on:
+# run it with --run-skipped.
+skip: "smaller sibling of meta-llama/Llama-3.2-3B-Instruct, which CI runs; use --run-skipped"

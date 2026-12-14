@@ -63,8 +63,8 @@ func.func @hmx_batch_matmul_shares_vtcm_tile(%lhs: tensor<4x32x32xf16>, %rhs: te
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", max_stack_allocation_size = 16384 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
 
 // VTCM tiling stages K whole. HMX planning keeps K = 7680 and picks the
-// HMX-aligned M/N tile with the least DDR <-> VTCM traffic within the budget
-// (Qwen3-ASR's audio projection): M = 52 stays whole, so the LHS is copied once.
+// HMX-aligned M/N tile with the least DDR <-> VTCM traffic within the budget.
+// M = 52 stays whole, so the LHS is copied once.
 func.func @hmx_deep_k_keeps_reduction_whole(%lhs: tensor<52x7680xf16>, %rhs: tensor<896x7680xf16>) -> tensor<52x896xf32> attributes {hal.executable.target = #target} {
   %zero = arith.constant 0.0 : f32
   %empty = tensor.empty() : tensor<52x896xf32>
@@ -81,7 +81,7 @@ func.func @hmx_deep_k_keeps_reduction_whole(%lhs: tensor<52x7680xf16>, %rhs: ten
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", max_stack_allocation_size = 16384 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
 
-// With K = 9728 staged whole (Qwen3-4B's down projection), no HMX-aligned tile
+// With K = 9728 staged whole, no HMX-aligned tile
 // fits the VTCM budget, so planning overruns the budget for the HMX-aligned
 // tile with the least DDR <-> VTCM traffic. Keeping M whole would make the LHS
 // loop-invariant, but with its packed grid it takes about 4.75 MB, over the
@@ -204,7 +204,7 @@ func.func @hmx_dynamic_n_bounded(%lhs: tensor<1024x2048xf16>, %rhs: tensor<2048x
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
 
-// Ragged batches (ROO-2548, the Qwen3-ASR attention shape 14x52x52x64) also
+// Ragged batches in the attention shape 14x52x52x64 also
 // share a VTCM tile: the batch kernels take each batch's slices at any element
 // address, so no batch tile has to keep slices aligned.
 func.func @hmx_ragged_batch_matmul_shares_vtcm_tile(%lhs: tensor<14x52x64xf16>, %rhs: tensor<14x64x52xf16>) -> tensor<14x52x52xf32> attributes {hal.executable.target = #target} {

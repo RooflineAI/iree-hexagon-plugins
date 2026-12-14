@@ -35,14 +35,14 @@ func.func @overwrite_zero_fill(
 // destination: the read-out writes that destination and replaces the
 // consumer. No f32 value is left.
 
-// CHECK-LABEL: func.func @narrow_into_consumer_destination(
+// CHECK-LABEL: func.func @f16_readout_into_consumer_destination(
 // CHECK-NOT:   xf32>
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
 // CHECK:       %[[RESULT:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<32x32xf16>) <mode = overwrite>
 // CHECK-NOT:   linalg.generic
 // CHECK-NOT:   linalg.fill
 // CHECK:       return %[[RESULT]]
-func.func @narrow_into_consumer_destination(
+func.func @f16_readout_into_consumer_destination(
     %lhs: tensor<32x64xf16>, %rhs: tensor<64x32xf16>) -> tensor<32x32xf16> {
   %zero = arith.constant 0.0 : f32
   %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<32x64xf16>
@@ -70,12 +70,12 @@ func.func @narrow_into_consumer_destination(
 
 // A batch matmul (attention QKᵀ) whose consumer only rounds it.
 
-// CHECK-LABEL: func.func @narrow_batch_matmul(
+// CHECK-LABEL: func.func @f16_readout_batch_matmul(
 // CHECK-NOT:   xf32>
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<8x32x32xf16>
 // CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<8x32x32xf16>) <mode = overwrite>
 // CHECK-NOT:   linalg.generic
-func.func @narrow_batch_matmul(
+func.func @f16_readout_batch_matmul(
     %lhs: tensor<8x32x64xf16>, %rhs: tensor<8x64x32xf16>)
     -> tensor<8x32x32xf16> {
   %zero = arith.constant 0.0 : f32
@@ -106,7 +106,7 @@ func.func @narrow_batch_matmul(
 // add as in an LLM projection. The read-out goes into a new f16 VTCM value
 // (unfilled for overwrite), and the consumer takes it as f16.
 
-// CHECK-LABEL: func.func @narrow_fused_epilogue(
+// CHECK-LABEL: func.func @f16_readout_fused_epilogue(
 // CHECK-SAME:    %{{[^:]+}}: tensor<32x64xf16>, %{{[^:]+}}: tensor<64x32xf16>, %[[RESIDUAL:[^:]+]]: tensor<32x32xf16>
 // CHECK-NOT:   xf32>
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
@@ -117,7 +117,7 @@ func.func @narrow_batch_matmul(
 // CHECK-NEXT:    linalg.yield %[[SUM]] : f16
 // CHECK-NOT:   arith.truncf
 // CHECK-NOT:   linalg.fill
-func.func @narrow_fused_epilogue(
+func.func @f16_readout_fused_epilogue(
     %lhs: tensor<32x64xf16>, %rhs: tensor<64x32xf16>,
     %residual: tensor<32x32xf16>) -> tensor<32x32xf16> {
   %zero = arith.constant 0.0 : f32
@@ -149,7 +149,7 @@ func.func @narrow_fused_epilogue(
 
 // Several consumers may each round the result, one of them twice.
 
-// CHECK-LABEL: func.func @narrow_multiple_consumers(
+// CHECK-LABEL: func.func @f16_readout_multiple_consumers(
 // CHECK-NOT:   xf32>
 // CHECK:       %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} <mode = overwrite> {{.*}} -> tensor<32x32xf16>
 // CHECK:       linalg.generic {{.*}} ins(%[[READ]] : tensor<32x32xf16>)
@@ -157,7 +157,7 @@ func.func @narrow_fused_epilogue(
 // CHECK-NEXT:  ^bb0(%[[IN:.+]]: f16, %{{.+}}: f16):
 // CHECK-NEXT:    %[[SQUARE:.+]] = arith.mulf %[[IN]], %[[IN]] : f16
 // CHECK-NOT:   arith.truncf
-func.func @narrow_multiple_consumers(
+func.func @f16_readout_multiple_consumers(
     %lhs: tensor<32x64xf16>, %rhs: tensor<64x32xf16>)
     -> (tensor<32x32xf16>, tensor<32x32xf16>) {
   %zero = arith.constant 0.0 : f32
@@ -197,12 +197,12 @@ func.func @narrow_multiple_consumers(
 
 // A dynamic boundary tile keeps its dynamic extent on the new f16 VTCM value.
 
-// CHECK-LABEL: func.func @narrow_bounded_dynamic_boundary(
+// CHECK-LABEL: func.func @f16_readout_bounded_dynamic_boundary(
 // CHECK:       %[[N:.+]] = affine.min
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty(%[[N]]) : tensor<64x?xf16>
 // CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<64x?xf16>) <mode = overwrite>
 // CHECK-NOT:   arith.truncf
-func.func @narrow_bounded_dynamic_boundary(
+func.func @f16_readout_bounded_dynamic_boundary(
     %lhs: tensor<64x64xf16>, %rhs: tensor<64x128xf16>, %bias: tensor<64x?xf16>,
     %requested: index) -> tensor<64x?xf16> {
   %zero = arith.constant 0.0 : f32
@@ -239,11 +239,11 @@ func.func @narrow_bounded_dynamic_boundary(
 // fill's destination. It equals accumulate on that +0.0-filled f16
 // destination up to the sign of zero (+0.0 + -0.0 is +0.0).
 
-// CHECK-LABEL: func.func @narrow_f16_result(
+// CHECK-LABEL: func.func @overwrite_f16_result(
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
 // CHECK-NOT:   linalg.fill
 // CHECK:       iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<32x32xf16>) <mode = overwrite>
-func.func @narrow_f16_result(
+func.func @overwrite_f16_result(
     %lhs: tensor<32x64xf16>, %rhs: tensor<64x32xf16>) -> tensor<32x32xf16> {
   %zero = arith.constant 0.0 : f16
   %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<32x64xf16>
@@ -296,17 +296,17 @@ func.func @overwrite_into_loop_output(
 // -----
 
 // A consumer that only rounds, but into a destination outside VTCM, cannot be
-// replaced by the read-out. The result is still narrow, read out into a new
-// f16 VTCM value, and the consumer copies it.
+// replaced by the read-out. The unpack writes a new f16 VTCM value, and the
+// consumer copies it.
 
-// CHECK-LABEL: func.func @narrow_consumer_outside_vtcm(
+// CHECK-LABEL: func.func @f16_readout_consumer_outside_vtcm(
 // CHECK-NOT:   xf32>
 // CHECK:       %[[DEST:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
 // CHECK:       %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[DEST]] : tensor<32x32xf16>) <mode = overwrite>
 // CHECK:       linalg.generic {{.*}} ins(%[[READ]] : tensor<32x32xf16>)
 // CHECK-NEXT:  ^bb0(%[[IN:.+]]: f16, %{{.+}}: f16):
 // CHECK-NEXT:    linalg.yield %[[IN]] : f16
-func.func @narrow_consumer_outside_vtcm(
+func.func @f16_readout_consumer_outside_vtcm(
     %lhs: tensor<32x64xf16>, %rhs: tensor<64x32xf16>) -> tensor<32x32xf16> {
   %zero = arith.constant 0.0 : f32
   %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<32x64xf16>
@@ -334,17 +334,16 @@ func.func @narrow_consumer_outside_vtcm(
 
 // The consumer's destination is a per-iteration slice of a loop's shared
 // output, defined after the matmul: the read-out writes it there, in the loop,
-// and the copy is gone (from the tilefuse branch's
-// read_out_f16_into_rounding_copy_output).
+// and the copy is gone.
 
-// CHECK-LABEL: func.func @narrow_into_loop_output_slice(
+// CHECK-LABEL: func.func @f16_readout_into_loop_output_slice(
 // CHECK:       scf.forall (%[[B:.+]]) in (4) shared_outs(%[[SHARED:.+]] = %{{.+}})
 // CHECK:         %[[SLICE:.+]] = tensor.extract_slice %[[SHARED]][%[[B]], 0, 0] [1, 32, 32]
 // CHECK:         %[[READ:.+]] = iree_hexagon.hmx.tensor_unpack {{.*}} outs(%[[SLICE]] : tensor<1x32x32xf16>) <mode = overwrite>
 // CHECK-NOT:     linalg.generic
 // CHECK:         tensor.parallel_insert_slice %[[READ]] into %[[SHARED]][%[[B]], 0, 0] [1, 32, 32]
 // CHECK-NOT:   xf32>
-func.func @narrow_into_loop_output_slice(
+func.func @f16_readout_into_loop_output_slice(
     %lhs: tensor<4x32x64xf16>, %rhs: tensor<4x64x32xf16>)
     -> tensor<4x32x32xf16> {
   %zero = arith.constant 0.0 : f32
@@ -388,16 +387,15 @@ func.func @narrow_into_loop_output_slice(
 
 // In a loop whose f32 init is one batch of a VTCM value outside it, the new
 // f16 VTCM value has that batch's shape and is created in the loop, so that a
-// consumer that also transposes (attention P·V) reads it per iteration (from
-// the tilefuse branch's read_out_f16_sliced_like_f32_accumulator).
+// consumer that also transposes (attention P·V) reads it per iteration.
 
-// CHECK-LABEL: func.func @narrow_transposing_consumer(
+// CHECK-LABEL: func.func @f16_readout_transposing_consumer(
 // CHECK:       scf.forall
 // CHECK:         iree_hexagon.hmx.tensor_unpack {{.*}} outs(%{{.*}} : tensor<32x1x32xf16>) <mode = overwrite, permutation = [1, 0, 2]>
 // CHECK-NOT:     linalg.generic
 // CHECK-NOT:     arith.truncf
 // CHECK-NOT:   xf32>
-func.func @narrow_transposing_consumer(
+func.func @f16_readout_transposing_consumer(
     %lhs: tensor<4x32x64xf16>, %rhs: tensor<4x64x32xf16>)
     -> tensor<32x4x32xf16> {
   %zero = arith.constant 0.0 : f32
@@ -598,10 +596,9 @@ func.func @accumulate_split_k(
 
 // -----
 
-// The external review's case: which half of K goes first is chosen at run
-// time (`arith.select`), so no slice shows which part of K a chunk takes. The
-// modes do not need to know: the first chunk is overwritten into its +0.0
-// init, the second accumulates into it, and the truncf of the sum stays.
+// arith.select chooses at run time which half of K goes first. The first
+// matmul overwrites its +0.0 init, the second accumulates into the first
+// result, and the final truncf rounds their sum.
 
 // CHECK-LABEL: func.func @split_k_selected_order(
 // CHECK:       %[[INIT:.+]] = iree_hexagon.vtcm_empty() : tensor<32x32xf32>

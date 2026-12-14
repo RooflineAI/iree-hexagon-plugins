@@ -29,7 +29,7 @@
 // CHECK: packed B: 2048
 // CHECK: read-out: 2048
 // CHECK: config: 2048
-// CHECK: estimated VTCM bytes: 1581056
+// CHECK: estimated VTCM bytes: [[$ESTIMATE:1581056]]
 // CHECK-LABEL: IR Dump After HexagonSelectLoweringStrategyPass
 // CHECK:       linalg.batch_matmul {{.*}}pack_at_hmx = [0, 1]{{.*}}vtcm = [4096, 8, 8, 4]
 // VTCM allocation             Calculation (bytes)       Bytes
@@ -42,7 +42,7 @@
 // Total                                             1,581,056
 // CHECK-LABEL: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK:       hal.executable.export public @tiny_batches
-// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<{{.*}}vtcm_bytes = 1581056>}
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<{{.*}}vtcm_bytes = [[$ESTIMATE]]>}
 // CHECK-DAG:   hexagonmem.alloc() <alignment = 2048> : memref<1x1x1x16x32x2xf16, 1>
 // CHECK-DAG:   hexagonmem.alloc() : memref<4096x8x4xf16, 1>
 // CHECK-NOT:   memref<4096x1x1x16x32x2xf16

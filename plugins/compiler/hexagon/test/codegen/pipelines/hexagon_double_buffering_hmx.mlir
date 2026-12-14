@@ -13,11 +13,11 @@
 // RUN:   --mlir-print-ir-after=iree-hexagon-pipeline-vtcm-transfers \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 
-// RUN: iree-opt \
+// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-report-hmx-vtcm \
 // RUN:   --iree-hexagon-enable-double-buffering --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 \
 // RUN:   --iree-hexagon-double-buffer-outer-tile-loops \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
-// RUN:   %s | FileCheck %s --check-prefix=LLVM
+// RUN:   %s 2>&1 | FileCheck %s --check-prefix=LLVM
 
 // CHECK-LABEL: IR Dump After HexagonPipelineVTCMTransfersPass
 //   CHECK-DAG:   memref.alloc() : memref<2x{{[0-9]+}}x{{[0-9]+}}xf32, 1>
@@ -44,6 +44,10 @@
 //   CHECK-NOT:   llvm.loop_annotation
 
 // Both tile loops are rotated and keep their annotation down to the latch.
+// LLVM: HMX VTCM plan @mm
+// LLVM: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
+// LLVM: hal.executable.export public @mm
+// LLVM: vtcm_bytes = [[ESTIMATE]]>
 // LLVM-LABEL: llvm.func @mm(
 //       LLVM:   llvm.br {{.+}} loop_annotation = #[[ANNOTATION:.+]] {
 //       LLVM:   llvm.br {{.+}} loop_annotation = #[[ANNOTATION]] {

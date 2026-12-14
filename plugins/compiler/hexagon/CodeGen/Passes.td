@@ -342,6 +342,14 @@ def HexagonCoalesceVTCMLoopsPass :
       they are. Every loop that directly stages tiles is marked with
       `iree_hexagon.vtcm_tile_loop` for iree-hexagon-pipeline-vtcm-transfers.
 
+      VTCM tiling initially stages both matmul inputs inside one scf.forall.
+      After it becomes nested M and N loops, OptimizeTensorInsertExtractSlices
+      can hoist the A slice and its stage_to_vtcm out of N: A[m, :] is reused
+      across N tiles, while B[:, n] changes with N and stays in the inner loop.
+      Bufferization materializes the copies at these levels. The outer-tile-loops
+      option controls whether to prefetch the next outer tile into a second
+      buffer. Hoisting and reuse also apply with outer prefetch disabled.
+
       A band is only marked if its loops carry nothing but the DDR result
       from one iteration to the next. This guarantees that a VTCM buffer of
       the tile never holds data of a previous tile, which is what makes
@@ -400,7 +408,7 @@ def HexagonPipelineVTCMTransfersPass :
   }];
   let options = [
     Option<"pipelineOuterTileLoops", "outer-tile-loops", "bool",
-           /*default=*/"false",
+           /*default=*/"true",
            "Also double-buffer the tile loops that contain another tile loop, "
            "e.g. the M loop of an HMX matmul tiled in M and N. Its prefetch "
            "is issued before the inner loop, so the first load of the inner "

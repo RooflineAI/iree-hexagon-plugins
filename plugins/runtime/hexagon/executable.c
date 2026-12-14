@@ -25,6 +25,7 @@ typedef struct iree_hal_hexagon_executable_t {
   iree_hal_resource_t resource;
   iree_allocator_t host_allocator;
   rpc_session_handle_t rpc_session_handle; // not owned, owner: device
+  /// path of the .so file, NULL once the file has been deleted
   char *so_file_path;
   rpc_executable_handle_t rpc_executable_handle;
 } iree_hal_hexagon_executable_t;
@@ -39,7 +40,7 @@ iree_hal_hexagon_executable_cast(iree_hal_executable_t *base_value) {
 
 static iree_status_t iree_hal_hexagon_executable_set_up(
     const iree_hal_executable_params_t *executable_params,
-    rpc_session_handle_t rpc_session_handle,
+    rpc_session_handle_t rpc_session_handle, int keep_executable_files,
     iree_hal_hexagon_executable_t *executable) {
   // To load the instructions to DSP memory and have it executable, it needs
   // to be written to an .so file which needs to be dlopen-ed on the DSP.
@@ -74,7 +75,13 @@ static iree_status_t iree_hal_hexagon_executable_set_up(
   strcat(executable->so_file_path, so_file_slash_name);
   int so_fd = mkstemps(executable->so_file_path, so_file_suffix_length);
   if (so_fd == -1) {
-    return IREE_HAL_HEXAGON_MAKE_STATUS_FROM_ERRNO("could not open .so file");
+    // No file was created, so there is nothing to delete later. Create the
+    // status first, as freeing might change errno.
+    iree_status_t status =
+        IREE_HAL_HEXAGON_MAKE_STATUS_FROM_ERRNO("could not open .so file");
+    iree_allocator_free(executable->host_allocator, executable->so_file_path);
+    executable->so_file_path = NULL;
+    return status;
   }
   ssize_t so_wr_ret = write(so_fd, elf_data, elf_length);
   close(so_fd);
@@ -86,6 +93,17 @@ static iree_status_t iree_hal_hexagon_executable_set_up(
   int dsp_err = hexagon_dsp_executable_load(executable->rpc_session_handle,
                                             executable->so_file_path,
                                             &executable->rpc_executable_handle);
+
+  // The DSP is done with the file once the load call returns (the loader has
+  // copied the code to DSP memory), so delete it right away, unless it should
+  // be kept for tools that read symbols from it. Otherwise, it is deleted when
+  // the executable is destroyed.
+  if (!keep_executable_files) {
+    unlink(executable->so_file_path);
+    iree_allocator_free(executable->host_allocator, executable->so_file_path);
+    executable->so_file_path = NULL;
+  }
+
   if (dsp_err != AEE_SUCCESS) {
     return IREE_HAL_HEXAGON_MAKE_STATUS_FROM_DSP_ERR(
         dsp_err, "could not load .so file on DSP");
@@ -97,7 +115,7 @@ static iree_status_t iree_hal_hexagon_executable_set_up(
 iree_status_t iree_hal_hexagon_executable_create(
     const iree_hal_executable_params_t *executable_params,
     iree_allocator_t host_allocator, rpc_session_handle_t rpc_session_handle,
-    iree_hal_executable_t **out_executable) {
+    int keep_executable_files, iree_hal_executable_t **out_executable) {
   IREE_ASSERT_ARGUMENT(executable_params);
   IREE_ASSERT_ARGUMENT(out_executable);
   IREE_TRACE_ZONE_BEGIN(z0);
@@ -134,7 +152,7 @@ iree_status_t iree_hal_hexagon_executable_create(
   // but you do you.
 
   iree_status_t status = iree_hal_hexagon_executable_set_up(
-      executable_params, rpc_session_handle, executable);
+      executable_params, rpc_session_handle, keep_executable_files, executable);
 
   if (iree_status_is_ok(status)) {
     *out_executable = (iree_hal_executable_t *)executable;

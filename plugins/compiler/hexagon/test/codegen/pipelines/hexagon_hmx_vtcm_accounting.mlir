@@ -1,6 +1,15 @@
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-enable-double-buffering=false \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
+// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SINGLE
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=3682304 \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
+// RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EDGE,FITS
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=3682303 \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
+// RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EDGE,BELOW
 
 // Keep the planner's VTCM estimate and codegen's lowered allocation total in
 // agreement. If an equality check fails, inspect the allocations and update
@@ -17,6 +26,17 @@
 // CHECK: vtcm_bytes = [[ESTIMATE]]>
 // CHECK-DAG: hexagonmem.alloc() : memref<128x384xf32, 1>
 // CHECK-DAG: hexagonmem.alloc() : memref<2x128x384xf16, 1>
+
+// Disabling double buffering releases one RHS slot and one store slot. The
+// search spends the freed space on a wider N tile (512 instead of 384).
+// SINGLE-LABEL: HMX VTCM plan @projection_128x3072x1024 tile=[128, 512, 1024]
+// SINGLE: staged operand 1: 1 x 1048576 = 1048576
+// SINGLE: staged operand 2: 1 x 262144 = 262144
+// SINGLE: consumer output: 1 x 131072 = 131072
+// SINGLE: estimated VTCM bytes: [[SINGLE_BYTES:[0-9]+]]
+// SINGLE: IR Dump After HexagonAnnotateDispatchResourcesPass
+// SINGLE: hal.executable.export public @projection_128x3072x1024
+// SINGLE: vtcm_bytes = [[SINGLE_BYTES]]>
 
 #layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, ReadOnly>, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>
 hal.executable public @projection_wide_n {
@@ -179,6 +199,19 @@ hal.executable private @partial_n_executable {
 // CHECK: vtcm_bytes = [[ESTIMATE]]>
 // CHECK-DAG: hexagonmem.alloc() : memref<32x128x64xf32, 1>
 // CHECK-DAG: hexagonmem.alloc() : memref<128x32x64xf16, 1>
+
+// At exactly 3,682,304 bytes the whole packed B grid fits. One byte below,
+// the same logical tile fits by packing B a strip at a time.
+// EDGE-LABEL: HMX VTCM plan @transpose_and_narrow tile=[32, 128, 64, 128]
+// FITS: packed B: 524288
+// BELOW: packed B: 8192
+// EDGE: estimated VTCM bytes: [[EDGE_BYTES:[0-9]+]]
+// EDGE: IR Dump After HexagonSelectLoweringStrategyPass
+// FITS: linalg.batch_matmul {{.*}}pack_at_hmx = [0]
+// BELOW: linalg.batch_matmul {{.*}}pack_at_hmx = [0, 1]
+// EDGE: IR Dump After HexagonAnnotateDispatchResourcesPass
+// EDGE: hal.executable.export public @transpose_and_narrow
+// EDGE: vtcm_bytes = [[EDGE_BYTES]]>
 
 #layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>
 hal.executable public @transpose_epilogue {

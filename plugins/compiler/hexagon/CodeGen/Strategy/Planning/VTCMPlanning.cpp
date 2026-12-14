@@ -307,225 +307,249 @@ static StagingTransfer getStagingTransfer(OpOperand &operand, AffineMap map,
           isOutput};
 }
 
-/// Returns VTCM tile sizes for an HMX matmul root, or std::nullopt if `op` is
-/// not a contraction with one M, N and K dimension each and at most one batch
-/// dimension, or if a loop has no upper bound in `loopUpperBounds`.
-///
-/// A dynamic loop is sized by its upper bound: M and N tiles are HMX-aligned
-/// divisors of their upper bounds (a dynamic extent leaves a partial last
-/// tile, which HMX pads) and K is staged whole. The tile with the least
-/// DDR <-> VTCM traffic wins: an operand whose dimensions are all untiled is
-/// the same in every iteration, so it is copied once and not double-buffered
-/// (keeping M whole does this for the LHS). Footprints follow hexagon-mlir's
-/// model, per operand the product of the tile extents its indexing map reads
-/// times its element size. The footprint also counts what the HMX lowering
-/// allocates in VTCM: with per-tile padding, a
-/// packed grid can be many times its operand (32x for an 8x4 f16 operand).
-///
-/// The budget is the HMX budget (`hmxVTCMTileBudgetBytes`), for everything
-/// this search counts; the HVX budget of other dispatches does not apply.
-/// Tiles within the budget win over tiles that overrun it. A deep K can leave
-/// no HMX-aligned tile within the budget, so overrunning it is allowed up to
-/// a fixed factor, and never past the VTCM capacity: the budget is not the
-/// VTCM size, and the runtime only runs a dispatch that declares more with
-/// fewer others at the same time.
+// Only the transferred f16 result of a direct narrowing epilogue needs DMA
+// slots. Its f32 producer is an intermediate with a single VTCM buffer.
+static bool hasDirectNarrowStore(linalg::LinalgOp op,
+                                 ArrayRef<ConsumerStore> stores) {
+  Value product = op->getResult(0);
+  if (stores.size() != 1 || !product.hasOneUse())
+    return false;
+  OpOperand *dest = stores.front().destination;
+  Value result = dest->getOwner()->getResult(0);
+  return cast<ShapedType>(product.getType()).getElementType().isF32() &&
+         cast<ShapedType>(dest->get().getType()).getElementType().isF16() &&
+         result.hasOneUse() &&
+         isa<IREE::TensorExt::DispatchTensorStoreOp>(
+             *result.getUsers().begin());
+}
+
+struct HmxTileStaging {
+  HmxVTCMEstimate estimate;
+  int64_t numTiles = 1;
+  int64_t trafficBytes = 0;
+  bool multipleDescriptors = false;
+  SmallVector<std::pair<unsigned, MemRefType>> nonDMA;
+
+  void recordTransfer(unsigned index, const StagingTransfer &transfer) {
+    if (!transfer.supportsDMA())
+      nonDMA.emplace_back(index, transfer.ddr);
+    else
+      multipleDescriptors |= transfer.needsMultipleDescriptors();
+  }
+};
+
+// Gather the root's maps, strides and consumer stores once for the tile search.
+struct HmxStagingModel {
+  explicit HmxStagingModel(linalg::LinalgOp op)
+      : op(op), maps(op.getIndexingMapsArray()),
+        staticRanges(op.getStaticLoopRanges()),
+        strides(llvm::map_to_vector(
+            op->getOperands(), [](Value v) { return getStagingStrides(v); })),
+        consumerStores(getConsumerStores(op)),
+        hasNarrowStore(hasDirectNarrowStore(op, consumerStores)) {}
+
+  HmxTileStaging costTile(ArrayRef<int64_t> tiles, ArrayRef<int64_t> ranges,
+                          bool doubleBuffering);
+
+  linalg::LinalgOp op;
+  SmallVector<AffineMap> maps;
+  SmallVector<int64_t> staticRanges;
+  SmallVector<SmallVector<int64_t>> strides;
+  SmallVector<ConsumerStore> consumerStores;
+  bool hasNarrowStore;
+};
+
+HmxTileStaging HmxStagingModel::costTile(ArrayRef<int64_t> tiles,
+                                         ArrayRef<int64_t> ranges,
+                                         bool doubleBuffering) {
+  HmxTileStaging cost;
+  for (auto [range, tile] : llvm::zip_equal(ranges, tiles))
+    cost.numTiles *= range / tile;
+  for (auto [i, store] : llvm::enumerate(consumerStores))
+    cost.recordTransfer(op->getNumOperands() + i,
+                        getStagingTransfer(*store.destination, store.rootMap,
+                                           store.strides, tiles, staticRanges,
+                                           /*isOutput=*/true));
+  for (auto &operand : op->getOpOperands()) {
+    unsigned idx = operand.getOperandNumber();
+    auto map = maps[idx];
+    auto type = operand.get().getType();
+    auto transfer = getStagingTransfer(operand, map, strides[idx], tiles,
+                                       staticRanges, op.isDpsInit(&operand));
+    cost.recordTransfer(idx, transfer);
+    int64_t bytes = *::mlir::hexagon::getElementSizeInBytes(type);
+    bool invariant = true;
+    for (AffineExpr expr : map.getResults()) {
+      if (auto dim = dyn_cast<AffineDimExpr>(expr)) {
+        unsigned pos = dim.getPosition();
+        bytes *= tiles[pos];
+        invariant &= tiles[pos] == ranges[pos];
+      }
+    }
+    int64_t slots = doubleBuffering && !invariant ? 2 : 1;
+    if (hasNarrowStore && op.isDpsInit(&operand)) {
+      // The input and output indexing maps of this consumer are
+      // permutations, so both tile views have the same element count.
+      cost.estimate.consumerOutput = {bytes / 2, slots};
+      slots = 1;
+    }
+    cost.estimate.staged.push_back({bytes, slots});
+    cost.trafficBytes += invariant ? bytes : bytes * cost.numTiles;
+  }
+
+  return cost;
+}
+
+using HmxTileRank = std::tuple<bool, bool, bool, int64_t, int64_t, int64_t>;
+struct HmxTileChoice {
+  SmallVector<int64_t> tiles;
+  HmxTileRank rank;
+  HmxVTCMEstimate estimate;
+  SmallVector<std::pair<unsigned, MemRefType>> nonDMA;
+  bool innerA;
+  bool innerB;
+};
+
+struct HmxTileSearch {
+  const TargetInfo &target;
+  ArrayRef<int64_t> ranges;
+  unsigned m, n;
+  std::optional<unsigned> batch;
+  int64_t stripBytes;
+  int64_t budgetBytes, maxBytes;
+  std::optional<HmxTileChoice> best;
+
+  void considerPackPlacements(ArrayRef<int64_t> tiles, HmxTileStaging staging) {
+    const int64_t batchTile = batch ? tiles[*batch] : 1;
+    const int64_t mTiles = llvm::divideCeil(tiles[m], target.hmxM);
+    const int64_t nTiles = llvm::divideCeil(tiles[n], target.hmxN);
+    const bool wholeBatch = !batch || batchTile == ranges[*batch];
+    const int64_t innerPacks = staging.numTiles * batchTile * mTiles * nTiles;
+    const int64_t aGridUses =
+        wholeBatch && tiles[m] == ranges[m] ? 1 : staging.numTiles;
+    const int64_t bGridUses =
+        wholeBatch && tiles[n] == ranges[n] ? 1 : staging.numTiles;
+    auto &estimate = staging.estimate;
+    estimate.readout = target.hmxTileBytes;
+    estimate.config = target.hmxConfigBytes;
+    for (bool innerA : {false, true}) {
+      for (bool innerB : {false, true}) {
+        int64_t aGrid = innerA ? 1 : batchTile * mTiles;
+        int64_t bGrid = innerB ? 1 : batchTile * nTiles;
+        estimate.packedA = aGrid * stripBytes;
+        estimate.packedB = bGrid * stripBytes;
+        int64_t bytes = estimate.totalBytes();
+        if (bytes > maxBytes)
+          continue;
+        // An inner pack runs per output tile. An outer pack reuses its grid
+        // across the other output dimension, and across VTCM tiles if
+        // invariant.
+        int64_t aPacks = innerA ? innerPacks : aGrid * aGridUses;
+        int64_t bPacks = innerB ? innerPacks : bGrid * bGridUses;
+        HmxTileRank rank{!staging.nonDMA.empty(),
+                         bytes > budgetBytes,
+                         staging.multipleDescriptors,
+                         staging.trafficBytes + (aPacks + bPacks) * stripBytes,
+                         staging.numTiles,
+                         -tiles[n]};
+        // Keep the first placement on a tie (outer packs are visited first).
+        if (!best || rank < best->rank)
+          best = HmxTileChoice{llvm::to_vector(tiles), rank,   estimate,
+                               staging.nonDMA,         innerA, innerB};
+      }
+    }
+  }
+};
+
+static void warnNonDMA(linalg::LinalgOp op, const HmxTileChoice &choice,
+                       const PlanningOptions &options) {
+  auto diag = op.emitWarning() << "no all-DMA HMX staging tile; selected [";
+  llvm::interleaveComma(choice.tiles, diag);
+  diag << "] with budget " << options.hmxVTCMTileBudgetBytes
+       << " bytes and capacity " << options.vtcmCapacityBytes
+       << " bytes; K is staged whole";
+  for (auto [index, slab] : choice.nonDMA) {
+    if (index < op->getNumOperands())
+      diag << "; operand " << index;
+    else
+      diag << "; fused result " << index - op->getNumOperands();
+    diag << " DDR slab " << slab;
+  }
+  diag << "; DMA requires static contiguous or 2-D strided transfers; "
+          "native 2-D stride and width are limited to 65535 bytes; "
+          "noncontiguous fallback uses scalar memrefCopy on the DSP";
+}
+
+/// Search batch/M/N tile sizes with K staged whole. Within the hard limit,
+/// prefer all-DMA candidates, then candidates within the HMX budget, then
+/// single-descriptor transfers, then less staging and packing traffic.
 std::optional<SmallVector<int64_t>>
 selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
-                   ArrayRef<int64_t> loopUpperBounds,
+                   ArrayRef<int64_t> ranges,
                    SmallVectorImpl<int64_t> &packAtHmx) {
-  // collect m and n dims
   FailureOr<linalg::ContractionDimensions> dimensions =
       linalg::inferContractionDims(op);
   if (failed(dimensions) || dimensions->m.size() != 1 ||
       dimensions->n.size() != 1 || dimensions->k.empty() ||
-      dimensions->batch.size() > 1)
-    return std::nullopt;
-  SmallVector<int64_t> ranges(loopUpperBounds);
-  if (llvm::any_of(ranges, ShapedType::isDynamic))
+      dimensions->batch.size() > 1 ||
+      llvm::any_of(ranges, ShapedType::isDynamic))
     return std::nullopt;
 
-  unsigned m = dimensions->m.front();
-  unsigned n = dimensions->n.front();
-  // K is staged whole.
+  unsigned m = dimensions->m.front(), n = dimensions->n.front();
   int64_t k = 1;
   for (unsigned dim : dimensions->k)
     k *= ranges[dim];
-  std::optional<unsigned> batch;
-  if (!dimensions->batch.empty())
-    batch = dimensions->batch.front();
-  SmallVector<int64_t> tiles(ranges);
-
-  // This search counts the second buffers per operand itself, so the HMX
-  // budget is the total, not halved for double buffering.
-  const bool doubleBuffering = context.options.doubleBuffering;
-  const int64_t budgetBytes = context.options.hmxVTCMTileBudgetBytes;
-  // if a double buffered tile does not fit HMX: allow overrun:
-  // "steal" vtcm from other dispatches, since the HMX part is on the critical
-  // path rt will manage vtcm and dont start other dispatches, if they dont fit
+  const auto &target = context.target;
+  const int64_t stripBytes =
+      llvm::divideCeil(k, target.hmxK) * target.hmxTileBytes;
+  const int64_t budget = context.options.hmxVTCMTileBudgetBytes;
+  // Reserve headroom for concurrent dispatches when possible. A deep K can
+  // require an over-budget tile, but the device capacity is a hard limit.
   constexpr int64_t kMaxBudgetOverrun = 2;
-  const int64_t maxBytes = std::min(kMaxBudgetOverrun * budgetBytes,
-                                    context.options.vtcmCapacityBytes);
-
-  std::optional<SmallVector<int64_t>> best;
-  HmxVTCMEstimate bestEstimate;
-  std::tuple<bool, bool, bool, int64_t, int64_t, int64_t> bestRank;
-  SmallVector<std::pair<unsigned, MemRefType>> bestNonDMA;
-  auto maps = op.getIndexingMapsArray();
-  auto staticRanges = op.getStaticLoopRanges();
-  auto strides = llvm::map_to_vector(
-      op->getOperands(), [](Value v) { return getStagingStrides(v); });
-  auto consumerStores = getConsumerStores(op);
-  // A type-changing, single-use epilogue with a direct store needs separate
-  // staging for the matmul result and the stored tile. Only the latter is
-  // transferred to DDR and participates in DMA double buffering.
-  bool hasNarrowStore = false;
-  if (consumerStores.size() == 1 && op->getResult(0).hasOneUse()) {
-    OpOperand *dest = consumerStores.front().destination;
-    Value result = dest->getOwner()->getResult(0);
-    hasNarrowStore =
-        cast<ShapedType>(op->getResult(0).getType()).getElementType().isF32() &&
-        cast<ShapedType>(dest->get().getType()).getElementType().isF16() &&
-        result.hasOneUse() &&
-        isa<IREE::TensorExt::DispatchTensorStoreOp>(*result.getUsers().begin());
-  }
-  // A dynamic batch extent is sized by its upper bound like M and N, but a
-  // partial batch tile cannot be padded, so it is tiled to 1.
+  const int64_t maxBytes =
+      std::min(kMaxBudgetOverrun * budget, context.options.vtcmCapacityBytes);
+  HmxStagingModel staging(op);
+  std::optional<unsigned> batch;
   SmallVector<int64_t> batchTiles{1};
-  if (batch && ShapedType::isStatic(op.getStaticLoopRanges()[*batch]))
-    batchTiles = getDivisors(ranges[*batch]);
+  if (!dimensions->batch.empty()) {
+    batch = dimensions->batch.front();
+    // A dynamic batch is bounded but cannot pad a partial batch tile.
+    if (ShapedType::isStatic(staging.staticRanges[*batch]))
+      batchTiles = getDivisors(ranges[*batch]);
+  }
+  HmxTileSearch search{target,     ranges, m,        n,           batch,
+                       stripBytes, budget, maxBytes, std::nullopt};
+  auto mCandidates = getHmxTileCandidates(ranges[m], target.hmxM);
+  auto nCandidates = getHmxTileCandidates(ranges[n], target.hmxN);
+  SmallVector<int64_t> tiles(ranges);
   for (int64_t batchTile : batchTiles) {
     if (batch)
       tiles[*batch] = batchTile;
-    for (int64_t mTile : getHmxTileCandidates(ranges[m], context.target.hmxM)) {
-      for (int64_t nTile :
-           getHmxTileCandidates(ranges[n], context.target.hmxN)) {
-        tiles[m] = mTile;
+    for (int64_t mTile : mCandidates) {
+      tiles[m] = mTile;
+      for (int64_t nTile : nCandidates) {
         tiles[n] = nTile;
-        int64_t numTiles = 1;
-        // collect metrict to compare against other tiles
-        // num tiles
-        for (auto [range, tile] : llvm::zip_equal(ranges, tiles))
-          numTiles *= range / tile;
-        HmxVTCMEstimate estimate;
-        estimate.readout = context.target.hmxTileBytes;
-        estimate.config = context.target.hmxConfigBytes;
-        int64_t trafficBytes = 0;
-        bool multipleDescriptors = false;
-        SmallVector<std::pair<unsigned, MemRefType>> nonDMA;
-        auto checkTransfer = [&](unsigned index,
-                                 const StagingTransfer &transfer) {
-          if (!transfer.supportsDMA())
-            nonDMA.emplace_back(index, transfer.ddr);
-          else
-            multipleDescriptors |= transfer.needsMultipleDescriptors();
-        };
-        for (auto [i, store] : llvm::enumerate(consumerStores))
-          checkTransfer(op->getNumOperands() + i,
-                        getStagingTransfer(*store.destination, store.rootMap,
-                                           store.strides, tiles, staticRanges,
-                                           /*isOutput=*/true));
-        for (auto &operand : op->getOpOperands()) {
-          unsigned idx = operand.getOperandNumber();
-          auto map = maps[idx];
-          auto type = operand.get().getType();
-          auto transfer =
-              getStagingTransfer(operand, map, strides[idx], tiles,
-                                 staticRanges, op.isDpsInit(&operand));
-          checkTransfer(idx, transfer);
-          int64_t bytes = *::mlir::hexagon::getElementSizeInBytes(type);
-          for (AffineExpr expression : map.getResults()) {
-            if (auto dim = dyn_cast<AffineDimExpr>(expression))
-              bytes *= tiles[dim.getPosition()];
-          }
-          // The operand's tile is the same in every iteration if every
-          // dimension it reads is untiled.
-          bool invariant =
-              llvm::all_of(map.getResults(), [&](AffineExpr expression) {
-                auto dim = dyn_cast<AffineDimExpr>(expression);
-                return !dim ||
-                       tiles[dim.getPosition()] == ranges[dim.getPosition()];
-              });
-          int64_t slots = doubleBuffering && !invariant ? 2 : 1;
-          if (hasNarrowStore && op.isDpsInit(&operand)) {
-            // The input and output indexing maps of this consumer are
-            // permutations, so both tile views have the same element count.
-            estimate.consumerOutput = {bytes / 2, slots};
-            slots = 1;
-          }
-          estimate.staged.push_back({bytes, slots});
-          trafficBytes += invariant ? bytes : bytes * numTiles;
-        }
-        const int64_t mTiles = llvm::divideCeil(mTile, context.target.hmxM);
-        const int64_t nTiles = llvm::divideCeil(nTile, context.target.hmxN);
-        const int64_t kTiles = llvm::divideCeil(k, context.target.hmxK);
-        const int64_t stripBytes = kTiles * context.target.hmxTileBytes;
-        for (bool innerA : {false, true}) {
-          for (bool innerB : {false, true}) {
-            int64_t aGrid = innerA ? 1 : batchTile * mTiles;
-            int64_t bGrid = innerB ? 1 : batchTile * nTiles;
-            estimate.packedA = aGrid * stripBytes;
-            estimate.packedB = bGrid * stripBytes;
-            int64_t bytes = estimate.totalBytes();
-            if (bytes > maxBytes)
-              continue;
-            // Each inner pack produces one strip per output tile. An outer
-            // pack shares all its strips across the other output dimension;
-            // a fully invariant operand can also move outside the VTCM loop.
-            bool wholeBatch = !batch || batchTile == ranges[*batch];
-            int64_t aPacks =
-                innerA
-                    ? numTiles * batchTile * mTiles * nTiles
-                    : aGrid *
-                          ((wholeBatch && mTile == ranges[m]) ? 1 : numTiles);
-            int64_t bPacks =
-                innerB
-                    ? numTiles * batchTile * mTiles * nTiles
-                    : bGrid *
-                          ((wholeBatch && nTile == ranges[n]) ? 1 : numTiles);
-            // Prefer a single descriptor within the same DMA and budget class.
-            // This models submission overhead without estimating ring
-            // occupancy.
-            auto rank = std::make_tuple(
-                !nonDMA.empty(), bytes > budgetBytes, multipleDescriptors,
-                trafficBytes + (aPacks + bPacks) * stripBytes, numTiles,
-                -nTile);
-            if (best && rank >= bestRank)
-              continue;
-            best = tiles;
-            bestRank = rank;
-            bestEstimate = estimate;
-            bestNonDMA = nonDMA;
-            packAtHmx.clear();
-            if (innerA)
-              packAtHmx.push_back(0);
-            if (innerB)
-              packAtHmx.push_back(1);
-          }
-        }
+        search.considerPackPlacements(
+            tiles,
+            staging.costTile(tiles, ranges, context.options.doubleBuffering));
       }
     }
   }
-  if (best)
-    context.trace.recordHmxVTCMEstimate(
-        op->getParentOfType<FunctionOpInterface>().getName(), *best,
-        bestEstimate, budgetBytes);
-  if (best && !bestNonDMA.empty()) {
-    auto diag = op.emitWarning() << "no all-DMA HMX staging tile; selected [";
-    llvm::interleaveComma(*best, diag);
-    diag << "] with budget " << budgetBytes << " bytes and capacity "
-         << context.options.vtcmCapacityBytes << " bytes; K is staged whole";
-    for (auto [index, slab] : bestNonDMA) {
-      if (index < op->getNumOperands())
-        diag << "; operand " << index;
-      else
-        diag << "; fused result " << index - op->getNumOperands();
-      diag << " DDR slab " << slab;
-    }
-    diag << "; DMA requires static contiguous or 2-D strided transfers; "
-            "native 2-D stride and width are limited to 65535 bytes; "
-            "noncontiguous fallback uses scalar memrefCopy on the DSP";
-  }
-  return best;
+  if (!search.best)
+    return std::nullopt;
+
+  HmxTileChoice &choice = *search.best;
+  packAtHmx.clear();
+  if (choice.innerA)
+    packAtHmx.push_back(0);
+  if (choice.innerB)
+    packAtHmx.push_back(1);
+  context.trace.recordHmxVTCMEstimate(
+      op->getParentOfType<FunctionOpInterface>().getName(), choice.tiles,
+      choice.estimate, budget);
+  if (!choice.nonDMA.empty())
+    warnNonDMA(op, choice, context.options);
+  return std::move(choice.tiles);
 }
 
 } // namespace

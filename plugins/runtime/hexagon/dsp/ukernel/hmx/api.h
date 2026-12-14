@@ -38,12 +38,6 @@ void iree_hexagon_hmx_pack_tile_in_place_f16(_Float16 *buffer, uint32_t rows,
 void iree_hexagon_hmx_unpack_tile_in_place_f16(_Float16 *buffer, uint32_t rows,
                                                uint32_t cols);
 
-// Widen the packed f16 tile to a compact f32 matrix in the same slot.
-// The allocation holds at least max(2048, rows * cols * sizeof(float)) bytes
-// and is 2048-byte aligned. Bytes beyond the f32 matrix are preserved.
-void iree_hexagon_hmx_unpack_tile_in_place_f32(void *slot, uint32_t rows,
-                                               uint32_t cols);
-
 // Pack from compact physical [cols][rows] into logical [rows][cols]
 // tile order, with the same shape and storage limits as normal in-place pack.
 void iree_hexagon_hmx_pack_tile_transposed_in_place_f16(_Float16 *slot,

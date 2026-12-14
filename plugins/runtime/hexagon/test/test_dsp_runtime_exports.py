@@ -43,7 +43,6 @@ SYMBOLS = [
     "hexkl_micro_hmx_mm_f16",
     "iree_hexagon_hmx_pack_tile_transposed_in_place_f16",
     "iree_hexagon_hmx_pack_tile_in_place_f16",
-    "iree_hexagon_hmx_unpack_tile_in_place_f32",
     "iree_hexagon_hmx_unpack_tile_in_place_f16",
     "iree_hexagon_hmx_acc_setup_read_f16",
     "iree_hexagon_hmx_acc_clear_f16",

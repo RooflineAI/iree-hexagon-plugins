@@ -2,6 +2,7 @@
 // for all 4096 batches. Allocating both whole grids used 16 MiB.
 
 // RUN: iree-opt \
+// RUN:   --iree-hexagon-report-hmx-vtcm \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
@@ -20,11 +21,28 @@
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=CAPACITY
 
+// CHECK: HMX VTCM plan @tiny_batches tile=[4096, 8, 8, 4] budget=4194304 bytes
+// CHECK: staged operand 0: 1 x 262144 = 262144
+// CHECK: staged operand 1: 1 x 262144 = 262144
+// CHECK: staged operand 2: 1 x 1048576 = 1048576
+// CHECK: packed A: 2048
+// CHECK: packed B: 2048
+// CHECK: read-out: 2048
+// CHECK: config: 2048
+// CHECK: estimated VTCM bytes: [[$ESTIMATE:1581056]]
 // CHECK-LABEL: IR Dump After HexagonSelectLoweringStrategyPass
 // CHECK:       linalg.batch_matmul {{.*}}pack_at_hmx = [0, 1]{{.*}}vtcm = [4096, 8, 8, 4]
+// VTCM allocation             Calculation (bytes)       Bytes
+// Staged A (f16)              4096 x 8 x 4 x 2        262,144
+// Staged B (f16)              4096 x 4 x 8 x 2        262,144
+// Output (f32)                4096 x 8 x 8 x 4      1,048,576
+// Two packed input strips     2 x 2,048                 4,096
+// Read-out tile               1 x 2,048                 2,048
+// HMX config                  1 x 2,048                 2,048
+// Total                                             1,581,056
 // CHECK-LABEL: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK:       hal.executable.export public @tiny_batches
-// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<{{.*}}vtcm_bytes = 1581056>}
+// CHECK:       } attributes {iree_hexagon.dispatch_resources = #iree_hexagon.dispatch_resources<{{.*}}vtcm_bytes = [[$ESTIMATE]]>}
 // CHECK-DAG:   hexagonmem.alloc() <alignment = 2048> : memref<1x1x1x16x32x2xf16, 1>
 // CHECK-DAG:   hexagonmem.alloc() : memref<4096x8x4xf16, 1>
 // CHECK-NOT:   memref<4096x1x1x16x32x2xf16

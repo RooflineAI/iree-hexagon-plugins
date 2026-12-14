@@ -1,5 +1,5 @@
-// RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-hexagon-pipeline-vtcm-transfers, canonicalize, cse))" --split-input-file %s | FileCheck %s
-// RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-hexagon-pipeline-vtcm-transfers{outer-tile-loops=true}, canonicalize, cse))" --split-input-file %s | FileCheck %s --check-prefix=OUTER
+// RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-hexagon-pipeline-vtcm-transfers{outer-tile-loops=false}, canonicalize, cse))" --split-input-file %s | FileCheck %s
+// RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-hexagon-pipeline-vtcm-transfers, canonicalize, cse))" --split-input-file %s | FileCheck %s --check-prefix=OUTER
 
 // Two loads and a store become DMAs into and out of two buffer slots. The
 // loop is rotated: the loads of the first tile are issued before it, each
@@ -344,10 +344,8 @@ func.func @ragged_tiles(%a: memref<81x2048xf16>, %b: memref<81x6144xf16>, %c: me
 
 // -----
 
-// Nested tile loops (an HMX matmul tiled in M and N): by default only the
-// inner loop is double-buffered and the load of the outer loop stays a copy.
-// With outer-tile-loops the outer loop is rotated as well, with the inner one
-// as part of its compute.
+// By default both eligible tile loops prefetch. With outer prefetch disabled,
+// the outer A load remains a copy while the inner B loop still rotates.
 
 // CHECK-LABEL: func.func @nested_tile_loops(
 //       CHECK:   scf.for

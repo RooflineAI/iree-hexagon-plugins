@@ -22,23 +22,19 @@ namespace mlir::iree_compiler::hexagon::codegen {
 static llvm::cl::opt<int64_t> clHexagonVTCMTileBudgetBytes(
     "iree-hexagon-vtcm-tile-budget-bytes",
     llvm::cl::desc(
-        "VTCM bytes the planner uses for dispatches other than HMX matmuls "
-        "(see --iree-hexagon-hmx-vtcm-tile-budget-bytes), halved when double "
-        "buffering. Not the VTCM size: smaller budgets allow for more "
-        "asynchronous dispatches"),
+        "VTCM budget for the generic staging search, including the fallback "
+        "when the HMX tile search finds no candidate. Halved when double "
+        "buffering. Smaller budgets leave room for concurrent dispatches."),
     llvm::cl::init(2 * 1024 * 1024));
 
 static llvm::cl::opt<int64_t> clHexagonHmxVTCMTileBudgetBytes(
     "iree-hexagon-hmx-vtcm-tile-budget-bytes",
     llvm::cl::desc(
-        "VTCM bytes the HMX matmul tile search plans for: every buffer of the "
-        "dispatch's root that it counts, i.e. the staged operands (with their "
-        "second buffers when double-buffered), the packed HMX grids, the "
-        "read-out tile and the HMX config. Not halved for double buffering. "
-        "A tile may overrun it, up to twice the budget but never past "
-        "--iree-hexagon-vtcm-capacity-bytes, only when no HMX-aligned tile "
-        "fits. The other dispatches keep "
-        "--iree-hexagon-vtcm-tile-budget-bytes."),
+        "VTCM budget for HMX matmuls, including staging, second buffers for "
+        "varying operands, packed grids, the read-out tile and HMX config. "
+        "The search prefers DMA-legal candidates, then candidates within this "
+        "budget. It considers at most twice the budget, capped at "
+        "--iree-hexagon-vtcm-capacity-bytes."),
     llvm::cl::init(4 * 1024 * 1024));
 
 // 8 MiB is what the DSP runtime's VTCM pool reports on the v79 test device
@@ -57,7 +53,8 @@ static llvm::cl::opt<bool> clHexagonEnableDoubleBuffering(
     llvm::cl::desc(
         "Double-buffer the DDR <-> VTCM transfers of the VTCM tile loops, so "
         "that they overlap with the compute of the neighbouring tiles. The "
-        "VTCM tile budget is halved to leave room for the second buffers."),
+        "generic staging budget is halved. HMX counts second buffers "
+        "directly."),
     llvm::cl::init(true));
 
 static llvm::cl::opt<bool> clHexagonDoubleBufferOuterTileLoops(

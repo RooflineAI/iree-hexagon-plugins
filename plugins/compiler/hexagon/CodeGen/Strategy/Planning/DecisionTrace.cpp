@@ -9,6 +9,8 @@
 #include "DispatchPlanTypes.h"
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallString.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
@@ -84,6 +86,45 @@ void DecisionTrace::recordTilePlan(DecisionStage stage, DecisionKind kind,
         tiles, output, [&](const TileDecision &tile) { output << tile.size; });
     output << "]\n";
   });
+}
+
+// This report is also available in optimized compilers for lit and model runs.
+static llvm::cl::opt<bool> reportHmxVTCM(
+    "iree-hexagon-report-hmx-vtcm",
+    llvm::cl::desc(
+        "Print the selected HMX tile and its estimated VTCM allocations"),
+    llvm::cl::init(false));
+
+void DecisionTrace::recordHmxVTCMEstimate(llvm::StringRef function,
+                                          llvm::ArrayRef<int64_t> tiles,
+                                          const HmxVTCMEstimate &estimate,
+                                          int64_t budgetBytes) {
+  bool enabled = reportHmxVTCM;
+  LLVM_DEBUG(enabled = true);
+  if (!enabled)
+    return;
+  llvm::SmallString<512> buffer;
+  llvm::raw_svector_ostream os(buffer);
+  os << "HMX VTCM plan @" << function << " tile=[";
+  llvm::interleaveComma(tiles, os);
+  os << "] budget=" << budgetBytes << " bytes\n";
+  os << "  allocation           bytes\n";
+  for (auto [i, operand] : llvm::enumerate(estimate.staged))
+    os << "  staged operand " << i << ": " << operand.buffers << " x "
+       << operand.bytesPerBuffer << " = "
+       << operand.buffers * operand.bytesPerBuffer << '\n';
+  if (estimate.consumerOutput.buffers) {
+    auto output = estimate.consumerOutput;
+    os << "  consumer output: " << output.buffers << " x "
+       << output.bytesPerBuffer << " = "
+       << output.buffers * output.bytesPerBuffer << '\n';
+  }
+  os << "  packed A: " << estimate.packedA
+     << "\n  packed B: " << estimate.packedB
+     << "\n  read-out: " << estimate.readout
+     << "\n  config: " << estimate.config
+     << "\n  estimated VTCM bytes: " << estimate.totalBytes() << '\n';
+  llvm::errs() << buffer;
 }
 
 void DecisionTrace::recordAdjustment(DecisionStage stage, uint32_t opOrdinal,

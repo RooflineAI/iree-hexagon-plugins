@@ -10,6 +10,12 @@
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=3682303 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EDGE,BELOW
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=602112 \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
+// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SLOTS
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
+// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=TIGHT
 
 // Keep the planner's VTCM estimate and codegen's lowered allocation total in
 // agreement. If an equality check fails, inspect the allocations and update
@@ -200,6 +206,28 @@ hal.executable private @partial_n_executable {
 // CHECK-DAG: hexagonmem.alloc() : memref<32x128x64xf32, 1>
 // CHECK-DAG: hexagonmem.alloc() : memref<128x32x64xf16, 1>
 
+// A batch tile and an N tile give two nested staging loops. The inner
+// loop's rank-three copies stay synchronous, which also prevents outer
+// prefetch. At this budget both the selected tile and pack placement are
+// pinned: the total includes one slot each for A, B and the narrow output.
+// SLOTS-LABEL: HMX VTCM plan @transpose_and_narrow tile=[8, 128, 32, 128]
+// SLOTS: staged operand 0: 1 x 262144
+// SLOTS: staged operand 1: 1 x 65536
+// SLOTS: staged operand 2: 1 x 131072
+// SLOTS: consumer output: 1 x 65536
+// SLOTS: packed A: 8192
+// SLOTS: packed B: 65536
+// SLOTS: estimated VTCM bytes: 602112
+// SLOTS: hal.executable.export public @transpose_and_narrow
+// SLOTS: vtcm_bytes = 602112>
+
+// At 1 MiB the search can spend the released slots on a different pack
+// placement. Check the allocation total for whichever configuration wins.
+// TIGHT-LABEL: HMX VTCM plan @transpose_and_narrow
+// TIGHT: estimated VTCM bytes: [[TIGHT_BYTES:[0-9]+]]
+// TIGHT: hal.executable.export public @transpose_and_narrow
+// TIGHT: vtcm_bytes = [[TIGHT_BYTES]]>
+
 // At exactly 3,682,304 bytes the whole packed B grid fits. One byte below,
 // the same logical tile fits by packing B a strip at a time.
 // EDGE-LABEL: HMX VTCM plan @transpose_and_narrow tile=[32, 128, 64, 128]
@@ -241,6 +269,50 @@ hal.executable public @transpose_epilogue {
           linalg.yield %10 : f16
         } -> tensor<128x32x64xf16>
         iree_tensor_ext.dispatch.tensor.store %9, %2, offsets = [0, 0, 0], sizes = [128, 32, 64], strides = [1, 1, 1] : tensor<128x32x64xf16> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<128x32x64xf16>>
+        return
+      }
+    }
+  }
+}
+
+// -----
+
+// Each B tile is contiguous and varies with N. The f16 store in the same
+// loop has a 65536-byte DDR row stride, one greater than the descriptor
+// field permits. Both transfers must stay single buffered.
+// CHECK-LABEL: HMX VTCM plan @strided_output
+// CHECK: staged operand 1: 1 x
+// CHECK: consumer output: 1 x
+// CHECK: estimated VTCM bytes: [[STRIDED_BYTES:[0-9]+]]
+// CHECK: hal.executable.export public @strided_output
+// CHECK: vtcm_bytes = [[STRIDED_BYTES]]>
+
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, ReadOnly>, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>
+hal.executable public @projection_wide_n {
+  hal.executable.variant public @embedded_elf_hexagon target(<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>) {
+    hal.executable.export public @strided_output ordinal(0) layout(#layout) count(%arg0: !hal.device) -> (index, index, index) {
+      %x, %y, %z = iree_tensor_ext.dispatch.workgroup_count_from_slice()
+      hal.return %x, %y, %z : index, index, index
+    }
+    builtin.module {
+      func.func @strided_output() {
+        %cst = arith.constant 0.000000e+00 : f32
+        %c0 = arith.constant 0 : index
+        %5 = hal.interface.binding.subspan layout(#layout) binding(0) alignment(128) offset(%c0) flags("ReadOnly|Indirect") : !iree_tensor_ext.dispatch.tensor<readonly:tensor<128x1024xf16>>
+        %6 = hal.interface.binding.subspan layout(#layout) binding(1) alignment(128) offset(%c0) flags(ReadOnly) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<3072x1024xf16>>
+        %7 = hal.interface.binding.subspan layout(#layout) binding(2) alignment(128) offset(%c0) flags(Indirect) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<128x32768xf16>>
+        %8 = iree_tensor_ext.dispatch.tensor.load %5, offsets = [0, 0], sizes = [128, 1024], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<128x1024xf16>> -> tensor<128x1024xf16>
+        %9 = iree_tensor_ext.dispatch.tensor.load %6, offsets = [0, 0], sizes = [3072, 1024], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<3072x1024xf16>> -> tensor<3072x1024xf16>
+        %10 = tensor.empty() : tensor<128x3072xf16>
+        %11 = tensor.empty() : tensor<128x3072xf32>
+        %12 = linalg.fill ins(%cst : f32) outs(%11 : tensor<128x3072xf32>) -> tensor<128x3072xf32>
+        %13 = linalg.matmul indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>] ins(%8, %9 : tensor<128x1024xf16>, tensor<3072x1024xf16>) outs(%12 : tensor<128x3072xf32>) -> tensor<128x3072xf32>
+        %14 = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%13 : tensor<128x3072xf32>) outs(%10 : tensor<128x3072xf16>) {
+        ^bb0(%in: f32, %out: f16):
+          %15 = arith.truncf %in : f32 to f16
+          linalg.yield %15 : f16
+        } -> tensor<128x3072xf16>
+        iree_tensor_ext.dispatch.tensor.store %14, %7, offsets = [0, 0], sizes = [128, 3072], strides = [1, 1] : tensor<128x3072xf16> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<128x32768xf16>>
         return
       }
     }

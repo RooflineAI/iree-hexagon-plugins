@@ -10,6 +10,7 @@
 #include "Strategies/Strategy.h"
 #include "Strategies/StrategySupport.h"
 
+#include "hexagon/CodeGen/DMAShape.h"
 #include "hexagon/Common/Common.h"
 #include "hexagon/Conversion/LinalgToLLVM/Common.h"
 #include "hexagon/Conversion/LinalgToLLVM/VTCMTilingOptions.h"
@@ -17,6 +18,7 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/Twine.h"
 
 #include <tuple>
@@ -307,6 +309,15 @@ static StagingTransfer getStagingTransfer(OpOperand &operand, AffineMap map,
           isOutput};
 }
 
+// A root stored directly to DDR uses the strides of the store target. A
+// fused or multiply-used result may have a different staging layout.
+static IREE::TensorExt::DispatchTensorStoreOp getDirectStore(Value result) {
+  if (!result.hasOneUse())
+    return {};
+  return dyn_cast<IREE::TensorExt::DispatchTensorStoreOp>(
+      *result.getUsers().begin());
+}
+
 // Only the transferred f16 result of a direct narrowing epilogue needs DMA
 // slots. Its f32 producer is an intermediate with a single VTCM buffer.
 static bool hasDirectNarrowStore(linalg::LinalgOp op,
@@ -318,9 +329,7 @@ static bool hasDirectNarrowStore(linalg::LinalgOp op,
   Value result = dest->getOwner()->getResult(0);
   return cast<ShapedType>(product.getType()).getElementType().isF32() &&
          cast<ShapedType>(dest->get().getType()).getElementType().isF16() &&
-         result.hasOneUse() &&
-         isa<IREE::TensorExt::DispatchTensorStoreOp>(
-             *result.getUsers().begin());
+         getDirectStore(result);
 }
 
 struct HmxTileStaging {
@@ -338,6 +347,51 @@ struct HmxTileStaging {
   }
 };
 
+// VTCM tiling builds its loops in root iteration order. A direct load is
+// hoisted until the innermost tiled coordinate used by its slice. A final
+// store stays in the innermost loop that contributes to its output.
+static int getStagingLoop(AffineMap map, ArrayRef<int64_t> tiles,
+                          ArrayRef<int64_t> ranges) {
+  int loop = -1;
+  for (AffineExpr expr : map.getResults()) {
+    if (auto dim = dyn_cast<AffineDimExpr>(expr)) {
+      unsigned pos = dim.getPosition();
+      if (tiles[pos] != ranges[pos])
+        loop = std::max(loop, static_cast<int>(pos));
+    }
+  }
+  return loop;
+}
+
+struct StagingLoops {
+  // A synchronous copy prevents pipelining its loop and every enclosing one.
+  int innermostSynchronous = -1;
+  int innermostLoad = -1;
+
+  void record(int loop, const StagingTransfer &transfer) {
+    if (loop < 0)
+      return;
+    if (!transfer.isOutput)
+      innermostLoad = std::max(innermostLoad, loop);
+    // Dynamic bounds/strides and rank-reducing unit dimensions can change
+    // the descriptor seen after bufferization. Keep the reservation then.
+    if (!transfer.ddr.hasStaticShape() ||
+        llvm::is_contained(transfer.ddr.getShape(), 1) ||
+        llvm::any_of(transfer.ddr.getStridesAndOffset().first,
+                     ShapedType::isDynamic))
+      return;
+    if (!getSingleDMAShape(transfer.ddr, transfer.vtcm, transfer.vtcm))
+      innermostSynchronous = std::max(innermostSynchronous, loop);
+  }
+
+  int64_t slots(int loop, const PlanningOptions &options) const {
+    if (!options.doubleBuffering || loop < 0 || loop <= innermostSynchronous ||
+        (!options.doubleBufferOuterTileLoops && loop < innermostLoad))
+      return 1;
+    return 2;
+  }
+};
+
 // Gather the root's maps, strides and consumer stores once for the tile search.
 struct HmxStagingModel {
   explicit HmxStagingModel(linalg::LinalgOp op)
@@ -346,10 +400,25 @@ struct HmxStagingModel {
         strides(llvm::map_to_vector(
             op->getOperands(), [](Value v) { return getStagingStrides(v); })),
         consumerStores(getConsumerStores(op)),
-        hasNarrowStore(hasDirectNarrowStore(op, consumerStores)) {}
+        hasNarrowStore(hasDirectNarrowStore(op, consumerStores)),
+        directCopies(op->getNumOperands()) {
+    for (OpOperand *input : op.getDpsInputOperands())
+      if (input->get().getDefiningOp<IREE::TensorExt::DispatchTensorLoadOp>())
+        directCopies.set(input->getOperandNumber());
+    if (auto directStore = getDirectStore(op->getResult(0))) {
+      OpOperand *init = op.getDpsInitOperand(0);
+      directCopies.set(init->getOperandNumber());
+      strides[init->getOperandNumber()] =
+          getStagingStrides(init->get(), directStore);
+    }
+  }
 
+  StagingLoops analyzeTransfers(ArrayRef<int64_t> tiles,
+                                ArrayRef<int64_t> ranges,
+                                ArrayRef<int> operandLoops,
+                                HmxTileStaging &cost);
   HmxTileStaging costTile(ArrayRef<int64_t> tiles, ArrayRef<int64_t> ranges,
-                          bool doubleBuffering);
+                          const PlanningOptions &options);
 
   linalg::LinalgOp op;
   SmallVector<AffineMap> maps;
@@ -357,36 +426,61 @@ struct HmxStagingModel {
   SmallVector<SmallVector<int64_t>> strides;
   SmallVector<ConsumerStore> consumerStores;
   bool hasNarrowStore;
+  llvm::SmallBitVector directCopies;
 };
+
+StagingLoops HmxStagingModel::analyzeTransfers(ArrayRef<int64_t> tiles,
+                                               ArrayRef<int64_t> ranges,
+                                               ArrayRef<int> operandLoops,
+                                               HmxTileStaging &cost) {
+  StagingLoops loops;
+  // Only actual DDR copies can block other transfers. In particular a fill
+  // or an intermediate produced by fusion is not an input DMA.
+  bool staticNest = llvm::none_of(staticRanges, ShapedType::isDynamic);
+  for (auto [i, store] : llvm::enumerate(consumerStores)) {
+    auto transfer =
+        getStagingTransfer(*store.destination, store.rootMap, store.strides,
+                           tiles, staticRanges, true);
+    cost.recordTransfer(op->getNumOperands() + i, transfer);
+    if (staticNest && hasNarrowStore)
+      loops.record(getStagingLoop(store.rootMap, tiles, ranges), transfer);
+  }
+  for (auto &operand : op->getOpOperands()) {
+    unsigned idx = operand.getOperandNumber();
+    auto transfer = getStagingTransfer(operand, maps[idx], strides[idx], tiles,
+                                       staticRanges, op.isDpsInit(&operand));
+    cost.recordTransfer(idx, transfer);
+    if (staticNest && directCopies.test(idx))
+      loops.record(operandLoops[idx], transfer);
+  }
+  return loops;
+}
 
 HmxTileStaging HmxStagingModel::costTile(ArrayRef<int64_t> tiles,
                                          ArrayRef<int64_t> ranges,
-                                         bool doubleBuffering) {
+                                         const PlanningOptions &options) {
   HmxTileStaging cost;
   for (auto [range, tile] : llvm::zip_equal(ranges, tiles))
     cost.numTiles *= range / tile;
-  for (auto [i, store] : llvm::enumerate(consumerStores))
-    cost.recordTransfer(op->getNumOperands() + i,
-                        getStagingTransfer(*store.destination, store.rootMap,
-                                           store.strides, tiles, staticRanges,
-                                           /*isOutput=*/true));
+  auto operandLoops = llvm::map_to_vector(
+      maps, [&](AffineMap map) { return getStagingLoop(map, tiles, ranges); });
+  const int innermostLoop = *llvm::max_element(operandLoops);
+  StagingLoops loops = analyzeTransfers(tiles, ranges, operandLoops, cost);
   for (auto &operand : op->getOpOperands()) {
     unsigned idx = operand.getOperandNumber();
     auto map = maps[idx];
     auto type = operand.get().getType();
-    auto transfer = getStagingTransfer(operand, map, strides[idx], tiles,
-                                       staticRanges, op.isDpsInit(&operand));
-    cost.recordTransfer(idx, transfer);
     int64_t bytes = *::mlir::hexagon::getElementSizeInBytes(type);
-    bool invariant = true;
     for (AffineExpr expr : map.getResults()) {
-      if (auto dim = dyn_cast<AffineDimExpr>(expr)) {
-        unsigned pos = dim.getPosition();
-        bytes *= tiles[pos];
-        invariant &= tiles[pos] == ranges[pos];
-      }
+      if (auto dim = dyn_cast<AffineDimExpr>(expr))
+        bytes *= tiles[dim.getPosition()];
     }
-    int64_t slots = doubleBuffering && !invariant ? 2 : 1;
+    int loop = operandLoops[idx];
+    // For a fused producer the indexing map alone does not establish where
+    // its staging copy lands. Budget for the innermost possible loop.
+    int possibleLoop =
+        loop >= 0 && !directCopies.test(idx) ? innermostLoop : loop;
+    int64_t slots = loops.slots(possibleLoop, options);
     if (hasNarrowStore && op.isDpsInit(&operand)) {
       // The input and output indexing maps of this consumer are
       // permutations, so both tile views have the same element count.
@@ -394,7 +488,7 @@ HmxTileStaging HmxStagingModel::costTile(ArrayRef<int64_t> tiles,
       slots = 1;
     }
     cost.estimate.staged.push_back({bytes, slots});
-    cost.trafficBytes += invariant ? bytes : bytes * cost.numTiles;
+    cost.trafficBytes += loop < 0 ? bytes : bytes * cost.numTiles;
   }
 
   return cost;
@@ -530,8 +624,7 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
       for (int64_t nTile : nCandidates) {
         tiles[n] = nTile;
         search.considerPackPlacements(
-            tiles,
-            staging.costTile(tiles, ranges, context.options.doubleBuffering));
+            tiles, staging.costTile(tiles, ranges, context.options));
       }
     }
   }

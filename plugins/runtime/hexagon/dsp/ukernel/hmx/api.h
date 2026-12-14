@@ -27,12 +27,6 @@ void iree_hexagon_hmx_acc_setup_read_f16(uint8_t *config);
 // Clears the hardware accumulator.
 void iree_hexagon_hmx_acc_clear_f16(void);
 
-// Widen the packed f16 tile to a compact f32 matrix in the same slot.
-// The allocation holds at least max(2048, rows * cols * sizeof(float)) bytes
-// and is 2048-byte aligned. Bytes beyond the f32 matrix are preserved.
-void iree_hexagon_hmx_unpack_tile_in_place_f32(void *slot, uint32_t rows,
-                                               uint32_t cols);
-
 // Destructively transform a compact f16 matrix and its minimal padded tile
 // grid in one 2048-byte aligned VTCM allocation. Rows and cols must both
 // be positive. The grid holds one to IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES

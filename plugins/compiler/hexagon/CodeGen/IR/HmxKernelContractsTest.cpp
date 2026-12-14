@@ -17,8 +17,8 @@ namespace {
 
 using ::testing::HasSubstr;
 
-// Three ragged 33x33 batches, as in ROO-2548: 2x2 tiles per batch, grids four
-// tiles apart.
+// Three ragged 33x33 batches use 2x2 tiles each. Their grids are four tiles
+// apart.
 HmxPackKernelCall validPack() {
   HmxPackKernelCall call;
   call.batchCount = 3;

@@ -1,4 +1,5 @@
 // RUN: iree-opt --mlir-print-assume-verified --split-input-file --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' %s | FileCheck %s
+// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-hmx-vtcm-tile-budget-bytes=6291456 --split-input-file --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' %s | FileCheck %s --check-prefix=BUDGET6
 
 // RUN: iree-opt --mlir-print-assume-verified --split-input-file --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=WARN
 
@@ -37,6 +38,9 @@ func.func @ragged(%a: tensor<16x70x128xf16>, %b: tensor<16x128x70xf16>, %init: t
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", target_triple = "hexagon-unknown-unknown-elf"}>
 
+// At 6 MiB the planner can stage all 128 rows of A and reuse them across N.
+// BUDGET6: vtcm = [128, 32, 8192]
+// BUDGET6: func.func @deep_k(
 // CHECK: vtcm = [32, 32, 8192]
 // CHECK: func.func @deep_k(
 func.func @deep_k(%a: tensor<128x8192xf16>, %b: tensor<8192x2048xf16>, %init: tensor<128x2048xf32>) -> tensor<128x2048xf32> attributes {hal.executable.target = #target} {

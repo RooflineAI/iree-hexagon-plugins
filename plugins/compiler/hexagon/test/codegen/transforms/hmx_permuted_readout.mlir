@@ -2,8 +2,8 @@
 // RUN:   --pass-pipeline='builtin.module(func.func(iree-hexagon-convert-matmul-to-hmx,iree-hexagon-tile-and-fuse-producer-consumer{tiling-level=hmx},canonicalize,cse))' \
 // RUN:   %s | FileCheck %s
 
-// Attention P·V writes its [batch, M, N] product as [M, batch, N] (Qwen3-0.6B
-// dispatch 21). The tiled unpack writes the transposed destination slice.
+// The batched matmul produces [batch, M, N]. The tiled unpack writes each
+// tile directly into the [M, batch, N] destination slice.
 
 // CHECK-LABEL: func.func @readout_into_permuted_copy(
 // CHECK:       scf.forall (%[[B:.+]], %[[M:.+]], %[[N:.+]]) in (4, 2, 2) shared_outs(%[[OUT:.+]] = %{{.+}}) -> (tensor<64x4x64xf16>)

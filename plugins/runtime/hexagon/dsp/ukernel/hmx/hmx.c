@@ -710,31 +710,6 @@ iree_hexagon_hmx_unpack_grid_f16(_Float16 *dest, const _Float16 *source,
   }
 }
 
-void iree_hexagon_hmx_unpack_tile_in_place_f32(void *slot, uint32_t rows,
-                                               uint32_t cols) {
-  HVX_Vector *tile = (HVX_Vector *)slot;
-  if (rows == HMX_TILE && cols == HMX_TILE) {
-    for (uint32_t p = HMX_TILE_VECTORS; p-- > 0;) {
-      HVX_VectorPair pair = Q6_Wsf_vcvt_Vhf(tile[p]);
-      tile[2u * p] = Q6_V_lo_W(pair);
-      tile[2u * p + 1u] = Q6_V_hi_W(pair);
-    }
-    return;
-  }
-  uint32_t count = (rows + 1u) / 2u;
-  uint32_t bytes = cols * sizeof(float);
-  for (uint32_t i = 0; i < count; ++i) {
-    // When the compact output pair exceeds one packed vector, expansion
-    // must proceed backwards. Narrow row pairs instead compact forwards.
-    uint32_t p = 2u * bytes > HMX_VECTOR_BYTES ? count - 1u - i : i;
-    HVX_VectorPair pair = Q6_Wsf_vcvt_Vhf(tile[p]);
-    uint8_t *row0 = (uint8_t *)slot + 2u * p * bytes;
-    iree_hexagon_hmx_store_bytes(row0, Q6_V_lo_W(pair), 0, bytes);
-    if (2u * p + 1u < rows)
-      iree_hexagon_hmx_store_bytes(row0 + bytes, Q6_V_hi_W(pair), 0, bytes);
-  }
-}
-
 void iree_hexagon_hmx_unpack_f16_to_f32(
     float *dest, const _Float16 *source, uint32_t batch_count,
     uint32_t dest_batch_stride, uint32_t source_batch_stride,

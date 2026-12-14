@@ -19,6 +19,8 @@ LogicalResult initHexagonLaunchConfig(FunctionOpInterface funcOp) {
   // doubled.
   options.enableHmxInPlace = isHexagonHmxInPlaceEnabled();
   options.doubleBuffering = isHexagonDoubleBufferingEnabled();
+  options.doubleBufferOuterTileLoops =
+      isHexagonDoubleBufferingOfOuterTileLoopsEnabled();
   if (options.doubleBuffering)
     options.vtcmTileBudgetBytes /= 2;
   options.hmxVTCMTileBudgetBytes = getHexagonHmxVTCMTileBudgetBytes();

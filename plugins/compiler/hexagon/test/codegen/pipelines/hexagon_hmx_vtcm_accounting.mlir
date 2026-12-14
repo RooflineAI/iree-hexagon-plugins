@@ -7,9 +7,10 @@
 // the estimate or lowering to restore the contract.
 //
 // A 128x3072 projection with K=1024, a transposed RHS and f16 output.
-// One f32 accumulator tile and two f16 store slots occupy the same space
-// as two f32 output slots.
+// The accumulator stays local while two f16 slots stage the stored result.
 // CHECK-LABEL: HMX VTCM plan @projection_128x3072x1024
+// CHECK: staged operand 2: 1 x 196608 = 196608
+// CHECK: consumer output: 2 x 98304 = 196608
 // CHECK: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
 // CHECK: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK: hal.executable.export public @projection_128x3072x1024
@@ -53,6 +54,8 @@ hal.executable public @projection_wide_n {
 
 // A 128x2048 projection with K=640 and the same narrowing epilogue.
 // CHECK-LABEL: HMX VTCM plan @projection_128x2048x640
+// CHECK: staged operand 2: 1 x 262144 = 262144
+// CHECK: consumer output: 2 x 131072 = 262144
 // CHECK: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
 // CHECK: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK: hal.executable.export public @projection_128x2048x640
@@ -158,6 +161,53 @@ hal.executable private @partial_n_executable {
         %init = linalg.fill ins(%zero : f32) outs(%empty : tensor<64x16xf32>) -> tensor<64x16xf32>
         %product = linalg.matmul ins(%a, %b : tensor<64x64xf16>, tensor<64x16xf16>) outs(%init : tensor<64x16xf32>) -> tensor<64x16xf32>
         iree_tensor_ext.dispatch.tensor.store %product, %out, offsets = [0, 0], sizes = [64, 16], strides = [1, 1] : tensor<64x16xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<64x16xf32>>
+        return
+      }
+    }
+  }
+}
+
+// -----
+
+// With B, M and N staged whole, the f32 destination and the transposed
+// f16 store tile are simultaneously live. Neither needs a second slot.
+// CHECK-LABEL: HMX VTCM plan @transpose_and_narrow
+// CHECK: consumer output: 1 x 524288 = 524288
+// CHECK: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
+// CHECK: IR Dump After HexagonAnnotateDispatchResourcesPass
+// CHECK: hal.executable.export public @transpose_and_narrow
+// CHECK: vtcm_bytes = [[ESTIMATE]]>
+// CHECK-DAG: hexagonmem.alloc() : memref<32x128x64xf32, 1>
+// CHECK-DAG: hexagonmem.alloc() : memref<128x32x64xf16, 1>
+
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>
+hal.executable public @transpose_epilogue {
+  hal.executable.variant public @embedded_elf_hexagon target(<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>) {
+    hal.executable.export public @transpose_and_narrow ordinal(0) layout(#layout) count(%arg0: !hal.device) -> (index, index, index) {
+      %x, %y, %z = iree_tensor_ext.dispatch.workgroup_count_from_slice()
+      hal.return %x, %y, %z : index, index, index
+    }
+    builtin.module {
+      func.func @transpose_and_narrow() {
+        %cst = arith.constant 0.000000e+00 : f32
+        %c524416 = arith.constant 524416 : index
+        %c1966208 = arith.constant 1966208 : index
+        %c2490496 = arith.constant 2490496 : index
+        %0 = hal.interface.binding.subspan layout(#layout) binding(0) alignment(128) offset(%c524416) flags("ReadOnly|Indirect") : !iree_tensor_ext.dispatch.tensor<readonly:tensor<32x128x128xf16>>
+        %1 = hal.interface.binding.subspan layout(#layout) binding(0) alignment(128) offset(%c1966208) flags("ReadOnly|Indirect") : !iree_tensor_ext.dispatch.tensor<readonly:tensor<32x128x64xf16>>
+        %2 = hal.interface.binding.subspan layout(#layout) binding(1) alignment(128) offset(%c2490496) flags(Indirect) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<128x32x64xf16>>
+        %3 = iree_tensor_ext.dispatch.tensor.load %0, offsets = [0, 0, 0], sizes = [32, 128, 128], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<32x128x128xf16>> -> tensor<32x128x128xf16>
+        %4 = iree_tensor_ext.dispatch.tensor.load %1, offsets = [0, 0, 0], sizes = [32, 128, 64], strides = [1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<32x128x64xf16>> -> tensor<32x128x64xf16>
+        %5 = tensor.empty() : tensor<128x32x64xf16>
+        %6 = tensor.empty() : tensor<32x128x64xf32>
+        %7 = linalg.fill ins(%cst : f32) outs(%6 : tensor<32x128x64xf32>) -> tensor<32x128x64xf32>
+        %8 = linalg.batch_matmul ins(%3, %4 : tensor<32x128x128xf16>, tensor<32x128x64xf16>) outs(%7 : tensor<32x128x64xf32>) -> tensor<32x128x64xf32>
+        %9 = linalg.generic {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d1, d2)>, affine_map<(d0, d1, d2) -> (d1, d0, d2)>], iterator_types = ["parallel", "parallel", "parallel"]} ins(%8 : tensor<32x128x64xf32>) outs(%5 : tensor<128x32x64xf16>) {
+        ^bb0(%in: f32, %out: f16):
+          %10 = arith.truncf %in : f32 to f16
+          linalg.yield %10 : f16
+        } -> tensor<128x32x64xf16>
+        iree_tensor_ext.dispatch.tensor.store %9, %2, offsets = [0, 0, 0], sizes = [128, 32, 64], strides = [1, 1, 1] : tensor<128x32x64xf16> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<128x32x64xf16>>
         return
       }
     }

@@ -27,6 +27,7 @@ struct HmxVTCMEstimate {
     int64_t buffers;
   };
   SmallVector<StagedOperand, 3> staged;
+  StagedOperand consumerOutput{0, 0};
   int64_t packedA = 0;
   int64_t packedB = 0;
   int64_t readout = 0;
@@ -36,7 +37,7 @@ struct HmxVTCMEstimate {
     int64_t total = packedA + packedB + readout + config;
     for (auto operand : staged)
       total += operand.bytesPerBuffer * operand.buffers;
-    return total;
+    return total + consumerOutput.bytesPerBuffer * consumerOutput.buffers;
   }
 };
 

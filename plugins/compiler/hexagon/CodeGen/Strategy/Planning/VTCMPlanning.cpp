@@ -375,6 +375,19 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
   auto strides = llvm::map_to_vector(
       op->getOperands(), [](Value v) { return getStagingStrides(v); });
   auto consumerStores = getConsumerStores(op);
+  // A type-changing, single-use epilogue with a direct store needs separate
+  // staging for the matmul result and the stored tile. Only the latter is
+  // transferred to DDR and participates in DMA double buffering.
+  bool hasNarrowStore = false;
+  if (consumerStores.size() == 1 && op->getResult(0).hasOneUse()) {
+    OpOperand *dest = consumerStores.front().destination;
+    Value result = dest->getOwner()->getResult(0);
+    hasNarrowStore =
+        cast<ShapedType>(op->getResult(0).getType()).getElementType().isF32() &&
+        cast<ShapedType>(dest->get().getType()).getElementType().isF16() &&
+        result.hasOneUse() &&
+        isa<IREE::TensorExt::DispatchTensorStoreOp>(*result.getUsers().begin());
+  }
   // A dynamic batch extent is sized by its upper bound like M and N, but a
   // partial batch tile cannot be padded, so it is tiled to 1.
   SmallVector<int64_t> batchTiles{1};
@@ -432,9 +445,14 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
                 return !dim ||
                        tiles[dim.getPosition()] == ranges[dim.getPosition()];
               });
-          // count invariant tiles only once
-          estimate.staged.push_back(
-              {bytes, doubleBuffering && !invariant ? 2 : 1});
+          int64_t slots = doubleBuffering && !invariant ? 2 : 1;
+          if (hasNarrowStore && op.isDpsInit(&operand)) {
+            // The input and output indexing maps of this consumer are
+            // permutations, so both tile views have the same element count.
+            estimate.consumerOutput = {bytes / 2, slots};
+            slots = 1;
+          }
+          estimate.staged.push_back({bytes, slots});
           trafficBytes += invariant ? bytes : bytes * numTiles;
         }
         const int64_t mTiles = llvm::divideCeil(mTile, context.target.hmxM);

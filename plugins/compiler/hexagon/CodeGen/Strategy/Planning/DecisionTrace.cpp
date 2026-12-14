@@ -113,6 +113,12 @@ void DecisionTrace::recordHmxVTCMEstimate(llvm::StringRef function,
     os << "  staged operand " << i << ": " << operand.buffers << " x "
        << operand.bytesPerBuffer << " = "
        << operand.buffers * operand.bytesPerBuffer << '\n';
+  if (estimate.consumerOutput.buffers) {
+    auto output = estimate.consumerOutput;
+    os << "  consumer output: " << output.buffers << " x "
+       << output.bytesPerBuffer << " = "
+       << output.buffers * output.bytesPerBuffer << '\n';
+  }
   os << "  packed A: " << estimate.packedA
      << "\n  packed B: " << estimate.packedB
      << "\n  read-out: " << estimate.readout

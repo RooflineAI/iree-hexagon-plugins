@@ -136,9 +136,7 @@ struct PlanningOptions {
   /// then already halved.
   bool doubleBuffering = false;
   /// With double buffering enabled, also consider VTCM tile loops that
-  /// contain another VTCM tile loop. The compiler option
-  /// --iree-hexagon-double-buffer-outer-tile-loops=false restricts prefetch
-  /// to eligible innermost tile loops.
+  /// contain another VTCM tile loop.
   bool doubleBufferOuterTileLoops = true;
   /// VTCM bytes the HMX matmul tile search plans for, in total: it counts
   /// second buffers and the HMX lowering's buffers itself, so this is not

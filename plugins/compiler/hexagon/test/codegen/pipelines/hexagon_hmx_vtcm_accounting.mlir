@@ -1,6 +1,9 @@
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-defer-hmx-unpack \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
+// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=DEFER
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-enable-hmx-in-place=false \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=DISJOINT
@@ -45,6 +48,12 @@
 // SINGLE: IR Dump After HexagonAnnotateDispatchResourcesPass
 // SINGLE: hal.executable.export public @projection_128x3072x1024
 // SINGLE: vtcm_bytes = [[SINGLE_BYTES]]>
+
+// The deferred grid can write the f16 store destination directly.
+// DEFER-LABEL: HMX VTCM plan @projection_128x3072x1024
+// DEFER: estimated VTCM bytes: [[BYTES:[0-9]+]]
+// DEFER: hal.executable.export public @projection_128x3072x1024
+// DEFER: vtcm_bytes = [[BYTES]]>
 
 #layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, ReadOnly>, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>
 hal.executable public @projection_wide_n {
@@ -91,6 +100,12 @@ hal.executable public @projection_wide_n {
 // CHECK: vtcm_bytes = [[ESTIMATE]]>
 // CHECK-DAG: hexagonmem.alloc() : memref<128x512xf32, 1>
 // CHECK-DAG: hexagonmem.alloc() : memref<2x128x512xf16, 1>
+
+// The deferred unpack reads the hoisted f32 fill and updates a private copy.
+// DEFER-LABEL: HMX VTCM plan @projection_128x2048x640
+// DEFER: estimated VTCM bytes: [[BYTES:[0-9]+]]
+// DEFER: hal.executable.export public @projection_128x2048x640
+// DEFER: vtcm_bytes = [[BYTES]]>
 
 #layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, ReadOnly>, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>
 hal.executable public @projection_short_k {

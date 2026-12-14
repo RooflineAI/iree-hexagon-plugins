@@ -612,6 +612,7 @@ struct HmxTileSearch {
   int64_t budgetBytes, maxBytes;
   bool deferUnpack;
   bool mayNeedUnpackDestination;
+  int64_t preservedFillElementBytes;
   std::array<InputPackCost, 2> packCosts;
   std::optional<HmxTileChoice> best;
 
@@ -628,9 +629,16 @@ struct HmxTileSearch {
     auto &estimate = staging.estimate;
     int64_t readoutTiles = deferUnpack ? mTiles * nTiles : 1;
     estimate.readout = readoutTiles * target.hmxTileBytes;
-    if (mayNeedUnpackDestination && readoutTiles > 1)
-      estimate.readout += llvm::alignTo(tiles[m] * tiles[n] * 2,
+    if (readoutTiles > 1) {
+      // A repeated init fill can be hoisted out of the VTCM loops.
+      // Accumulating into it then needs a writable copy for each iteration.
+      int64_t extraElementBytes =
+          staging.numTiles > 1 ? preservedFillElementBytes : 0;
+      if (mayNeedUnpackDestination)
+        extraElementBytes = std::max<int64_t>(extraElementBytes, 2);
+      estimate.readout += llvm::alignTo(tiles[m] * tiles[n] * extraElementBytes,
                                         HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES);
+    }
     estimate.config = target.hmxConfigBytes;
     for (bool innerA : {false, true}) {
       for (bool innerB : {false, true}) {
@@ -734,16 +742,34 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
                         context.options.enableHmxInPlace)};
   // The grid kernel requires disjoint destination batch spans.
   bool deferUnpack = requestDeferred && !batch;
+  auto resultType = cast<ShapedType>(op->getResult(0).getType());
+  auto fill = op.getDpsInitOperand(0)->get().getDefiningOp<linalg::FillOp>();
+  FloatAttr fillValue;
+  bool overwritesFill =
+      fill && fill->hasOneUse() &&
+      matchPattern(fill.getInputs().front(), m_Constant(&fillValue)) &&
+      fillValue.getValue().isPosZero();
+  int64_t preservedFillElementBytes =
+      fill && !overwritesFill ? resultType.getElementTypeBitWidth() / 8 : 0;
   bool mayNeedUnpackDestination =
-      deferUnpack &&
-      cast<ShapedType>(op->getResult(0).getType()).getElementType().isF32() &&
+      !staging.forwardsReadout && overwritesFill &&
+      resultType.getElementType().isF32() &&
       llvm::any_of(op->getResult(0).getUsers(), [](Operation *user) {
         return isa<linalg::GenericOp>(user);
       });
-  HmxTileSearch search{
-      target,     ranges,      m,        n,           batch,
-      stripBytes, budget,      maxBytes, deferUnpack, mayNeedUnpackDestination,
-      packCosts,  std::nullopt};
+  HmxTileSearch search{target,
+                       ranges,
+                       m,
+                       n,
+                       batch,
+                       stripBytes,
+                       budget,
+                       maxBytes,
+                       deferUnpack,
+                       mayNeedUnpackDestination,
+                       preservedFillElementBytes,
+                       packCosts,
+                       std::nullopt};
   auto mCandidates = getHmxTileCandidates(ranges[m], target.hmxM);
   auto nCandidates = getHmxTileCandidates(ranges[n], target.hmxN);
   SmallVector<int64_t> tiles(ranges);

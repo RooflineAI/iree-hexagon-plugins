@@ -17,6 +17,7 @@
 #include "iree/compiler/Dialect/TensorExt/IR/TensorExtOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/Matchers.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/Twine.h"
@@ -332,6 +333,21 @@ static bool hasDirectNarrowStore(linalg::LinalgOp op,
          getDirectStore(result);
 }
 
+// VTCM tiling creates a compact destination for a direct store. If the
+// consumer is a foldable truncation, unpack writes that destination directly.
+static bool forwardsNarrowStore(linalg::LinalgOp op,
+                                ArrayRef<ConsumerStore> stores) {
+  if (!hasDirectNarrowStore(op, stores) || !isHmxLowerableMatmul(op))
+    return false;
+  auto fill = op.getDpsInitOperand(0)->get().getDefiningOp<linalg::FillOp>();
+  FloatAttr init;
+  return fill && fill->hasOneUse() &&
+         matchPattern(fill.getInputs().front(), m_Constant(&init)) &&
+         init.getValue().isPosZero() &&
+         getHmxTruncatingCopyMap(dyn_cast<linalg::GenericOp>(
+             stores.front().destination->getOwner()));
+}
+
 struct HmxTileStaging {
   HmxVTCMEstimate estimate;
   int64_t numTiles = 1;
@@ -405,6 +421,7 @@ struct HmxStagingModel {
             op->getOperands(), [](Value v) { return getStagingStrides(v); })),
         consumerStores(getConsumerStores(op)),
         hasNarrowStore(hasDirectNarrowStore(op, consumerStores)),
+        forwardsReadout(forwardsNarrowStore(op, consumerStores)),
         directCopies(op->getNumOperands()) {
     for (OpOperand *input : op.getDpsInputOperands())
       if (input->get().getDefiningOp<IREE::TensorExt::DispatchTensorLoadOp>())
@@ -430,6 +447,7 @@ struct HmxStagingModel {
   SmallVector<SmallVector<int64_t>> strides;
   SmallVector<ConsumerStore> consumerStores;
   bool hasNarrowStore;
+  bool forwardsReadout;
   llvm::SmallBitVector directCopies;
 };
 
@@ -489,7 +507,7 @@ HmxTileStaging HmxStagingModel::costTile(ArrayRef<int64_t> tiles,
       // The input and output indexing maps of this consumer are
       // permutations, so both tile views have the same element count.
       cost.estimate.consumerOutput = {bytes / 2, slots};
-      slots = 1;
+      slots = forwardsReadout ? 0 : 1;
     }
     cost.estimate.staged.push_back({bytes, slots});
     cost.trafficBytes += loop < 0 ? bytes : bytes * cost.numTiles;

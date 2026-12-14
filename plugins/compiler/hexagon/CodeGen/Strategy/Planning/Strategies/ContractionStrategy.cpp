@@ -132,6 +132,43 @@ SmallVector<TileDecision> inferContractionComputeTile(
 
 } // namespace
 
+AffineMap getHmxTruncatingCopyMap(linalg::GenericOp generic) {
+  if (!generic || generic.getNumDpsInputs() != 1 ||
+      generic.getNumDpsInits() != 1 || generic.getNumReductionLoops() != 0) {
+    return {};
+  }
+  Value input = generic.getDpsInputOperand(0)->get();
+  Value init = generic.getDpsInitOperand(0)->get();
+  auto initType = cast<ShapedType>(init.getType());
+  auto maps = generic.getIndexingMapsArray();
+  if (!maps.front().isPermutation() || !maps.back().isPermutation())
+    return {};
+  AffineMap perm = maps.back().compose(inversePermutation(maps.front()));
+  auto inputType = cast<ShapedType>(input.getType());
+  if (!initType.getElementType().isF16() || !initType.getRank() ||
+      perm.getNumResults() != initType.getRank() ||
+      perm.getDimPosition(initType.getRank() - 1) != initType.getRank() - 1 ||
+      !llvm::all_of(llvm::seq<unsigned>(0, perm.getNumResults()),
+                    [&](unsigned axis) {
+                      return initType.getDimSize(axis) ==
+                             inputType.getDimSize(perm.getDimPosition(axis));
+                    })) {
+    return {};
+  }
+  Block *body = generic.getBody();
+  if (body->getOperations().size() != 2) {
+    return {};
+  }
+  auto truncf = dyn_cast<arith::TruncFOp>(body->front());
+  auto yield = cast<linalg::YieldOp>(body->getTerminator());
+  if (!truncf || truncf.getRoundingmodeAttr() ||
+      truncf.getIn() != body->getArgument(0) ||
+      yield.getValues().front() != truncf.getResult()) {
+    return {};
+  }
+  return perm;
+}
+
 bool isHmxCandidateContraction(linalg::LinalgOp op) {
   return linalg::isaContractionOpInterface(op) &&
          analyzeSupportedContraction(op).has_value() && hasHmxElementTypes(op);

@@ -1,6 +1,9 @@
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s
+// RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-enable-hmx-in-place=false \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
+// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=DISJOINT
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-enable-double-buffering=false \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SINGLE
@@ -123,12 +126,24 @@ hal.executable public @projection_short_k {
 
 // -----
 
-// A single aligned tile with no output conversion.
+// A single aligned tile has two private f16 inputs. Sharing removes their
+// compact staging allocations. Each input still needs its packed grid.
 // CHECK-LABEL: HMX VTCM plan @single_tile
+// CHECK: staged operand 0: 0 x 2048 = 0
+// CHECK: staged operand 1: 0 x 2048 = 0
+// CHECK: packed A: 2048
+// CHECK: packed B: 2048
 // CHECK: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
+// CHECK: linalg.matmul {{.*}}stage_and_pack = [0, 1]
 // CHECK: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK: hal.executable.export public @single_tile
 // CHECK: vtcm_bytes = [[ESTIMATE]]>
+// DISJOINT-LABEL: HMX VTCM plan @single_tile
+// DISJOINT: staged operand 0: 1 x 2048 = 2048
+// DISJOINT: staged operand 1: 1 x 2048 = 2048
+// DISJOINT: estimated VTCM bytes: [[DISJOINT_BYTES:[0-9]+]]
+// DISJOINT: hal.executable.export public @single_tile
+// DISJOINT: vtcm_bytes = [[DISJOINT_BYTES]]>
 
 #layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer, ReadOnly>, #hal.pipeline.binding<storage_buffer, ReadOnly>, #hal.pipeline.binding<storage_buffer>]>
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>

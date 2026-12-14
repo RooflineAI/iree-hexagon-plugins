@@ -364,7 +364,11 @@ static int getStagingLoop(AffineMap map, ArrayRef<int64_t> tiles,
 }
 
 struct StagingLoops {
-  // A synchronous copy prevents pipelining its loop and every enclosing one.
+  // The DMA pipeliner skips a loop and its enclosing loops when a
+  // synchronous copy would remain.
+  // TODO: Explore prefetching the next input tile during HMX compute when
+  // the output store needs multiple DMA descriptors. If lowering supports
+  // that schedule, count a second slot here for the prefetched input.
   int innermostSynchronous = -1;
   int innermostLoad = -1;
 

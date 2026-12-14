@@ -20,6 +20,26 @@ namespace mlir::iree_compiler::hexagon::codegen::planning {
 
 using GlobalDimId = uint32_t;
 
+/// Root allocations costed by the HMX tile search, before bufferization.
+struct HmxVTCMEstimate {
+  struct StagedOperand {
+    int64_t bytesPerBuffer;
+    int64_t buffers;
+  };
+  SmallVector<StagedOperand, 3> staged;
+  int64_t packedA = 0;
+  int64_t packedB = 0;
+  int64_t readout = 0;
+  int64_t config = 0;
+
+  int64_t totalBytes() const {
+    int64_t total = packedA + packedB + readout + config;
+    for (auto operand : staged)
+      total += operand.bytesPerBuffer * operand.buffers;
+    return total;
+  }
+};
+
 /// One tile decision before it is assigned to an encoded tiling level.
 struct TileDecision {
   /// Zero means that this dimension has no explicit tile at the selected

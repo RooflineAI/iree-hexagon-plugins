@@ -2,6 +2,7 @@
 // for all 4096 batches. Allocating both whole grids used 16 MiB.
 
 // RUN: iree-opt \
+// RUN:   --iree-hexagon-report-hmx-vtcm \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
@@ -20,6 +21,15 @@
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=CAPACITY
 
+// CHECK: HMX VTCM plan @tiny_batches tile=[4096, 8, 8, 4] budget=4194304 bytes
+// CHECK: staged operand 0: 1 x 262144 = 262144
+// CHECK: staged operand 1: 1 x 262144 = 262144
+// CHECK: staged operand 2: 1 x 1048576 = 1048576
+// CHECK: packed A: 2048
+// CHECK: packed B: 2048
+// CHECK: read-out: 2048
+// CHECK: config: 2048
+// CHECK: estimated VTCM bytes: 1581056
 // CHECK-LABEL: IR Dump After HexagonSelectLoweringStrategyPass
 // CHECK:       linalg.batch_matmul {{.*}}pack_at_hmx = [0, 1]{{.*}}vtcm = [4096, 8, 8, 4]
 // VTCM allocation             Calculation (bytes)       Bytes

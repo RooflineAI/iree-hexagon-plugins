@@ -367,6 +367,7 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
                                     context.options.vtcmCapacityBytes);
 
   std::optional<SmallVector<int64_t>> best;
+  HmxVTCMEstimate bestEstimate;
   std::tuple<bool, bool, bool, int64_t, int64_t, int64_t> bestRank;
   SmallVector<std::pair<unsigned, MemRefType>> bestNonDMA;
   auto maps = op.getIndexingMapsArray();
@@ -392,7 +393,10 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
         // num tiles
         for (auto [range, tile] : llvm::zip_equal(ranges, tiles))
           numTiles *= range / tile;
-        int64_t vtcmBytes = 0, trafficBytes = 0;
+        HmxVTCMEstimate estimate;
+        estimate.readout = context.target.hmxTileBytes;
+        estimate.config = context.target.hmxConfigBytes;
+        int64_t trafficBytes = 0;
         bool multipleDescriptors = false;
         SmallVector<std::pair<unsigned, MemRefType>> nonDMA;
         auto checkTransfer = [&](unsigned index,
@@ -429,7 +433,8 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
                        tiles[dim.getPosition()] == ranges[dim.getPosition()];
               });
           // count invariant tiles only once
-          vtcmBytes += (doubleBuffering && !invariant) ? 2 * bytes : bytes;
+          estimate.staged.push_back(
+              {bytes, doubleBuffering && !invariant ? 2 : 1});
           trafficBytes += invariant ? bytes : bytes * numTiles;
         }
         const int64_t mTiles = llvm::divideCeil(mTile, context.target.hmxM);
@@ -440,9 +445,9 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
           for (bool innerB : {false, true}) {
             int64_t aGrid = innerA ? 1 : batchTile * mTiles;
             int64_t bGrid = innerB ? 1 : batchTile * nTiles;
-            int64_t bytes = vtcmBytes + (aGrid + bGrid) * stripBytes +
-                            context.target.hmxTileBytes +
-                            context.target.hmxConfigBytes;
+            estimate.packedA = aGrid * stripBytes;
+            estimate.packedB = bGrid * stripBytes;
+            int64_t bytes = estimate.totalBytes();
             if (bytes > maxBytes)
               continue;
             // Each inner pack produces one strip per output tile. An outer
@@ -470,6 +475,7 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
               continue;
             best = tiles;
             bestRank = rank;
+            bestEstimate = estimate;
             bestNonDMA = nonDMA;
             packAtHmx.clear();
             if (innerA)
@@ -481,6 +487,10 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
       }
     }
   }
+  if (best)
+    context.trace.recordHmxVTCMEstimate(
+        op->getParentOfType<FunctionOpInterface>().getName(), *best,
+        bestEstimate, budgetBytes);
   if (best && !bestNonDMA.empty()) {
     auto diag = op.emitWarning() << "no all-DMA HMX staging tile; selected [";
     llvm::interleaveComma(*best, diag);

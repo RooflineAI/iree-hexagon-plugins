@@ -10,6 +10,9 @@ repos:
       - id: check-yaml
         args: [--allow-multiple-documents]
       - id: end-of-file-fixer
+        # A chat template's last character is part of the prompt (e.g. a base
+        # model's template ends right after the prompt).
+        exclude: /chat_template\.txt$
       - id: mixed-line-ending
         args: [--fix=lf]
       - id: trailing-whitespace

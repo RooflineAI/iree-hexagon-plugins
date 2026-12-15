@@ -1,0 +1,4 @@
+{turn}
+{begin}<|im_start|>user
+{media}{prompt}<|im_end|>
+<|im_start|>assistant

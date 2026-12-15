@@ -45,6 +45,16 @@ int64_t iree_llm_tokenizer_eos_token(const iree_tokenizer_t *tokenizer);
 // Returns the tokenizer's pad token, or 0 if it has none.
 int64_t iree_llm_tokenizer_pad_token(const iree_tokenizer_t *tokenizer);
 
+// Returns the ID of the vocabulary entry |text| (e.g. a special token such as
+// "<|image_pad|>"), or -1 if it has none.
+int64_t iree_llm_tokenizer_token_id(const iree_tokenizer_t *tokenizer,
+                                    iree_string_view_t text);
+
+// Returns the vocabulary text of token |id| (e.g. "<|image_pad|>"), valid as
+// long as |tokenizer| is; empty if it has no such token.
+iree_string_view_t
+iree_llm_tokenizer_token_text(const iree_tokenizer_t *tokenizer, int64_t id);
+
 // Receives a piece of detokenized text. |text| is only valid during the call.
 typedef iree_status_t (*iree_llm_text_callback_fn_t)(void *user_data,
                                                      iree_string_view_t text);

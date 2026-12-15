@@ -847,6 +847,7 @@ class CustomTargetConverter(bazel_to_cmake_targets.TargetConverter):
                 # this specific ":ld.lld" binary sub-target that the plugin's
                 # lit tests reference directly as a tool.
                 "@llvm-project//lld:ld.lld": ["${IREE_LLD_TARGET}"],
+                "@llvm-project//llvm:split-file": ["split-file"],
                 # MLIR's Bazel overlay (third_party/llvm-project/utils/bazel/
                 # llvm-project-overlay/mlir/BUILD.bazel) names this library
                 # "ConvertToLLVM" (wrapping
@@ -869,6 +870,8 @@ class CustomTargetConverter(bazel_to_cmake_targets.TargetConverter):
                 "@hexagon_sdk//:qhl_hvx_headers": ["hexagon_sdk::qhl_hvx_headers"],
                 # HexKL (fetched/exposed by cmake/HexKL.cmake).
                 "@hexkl//:hexkl_micro_v79": ["hexkl::hexkl_micro_v79"],
+                # stb_image.h (third-party/stb, exposed by cmake/Stb.cmake).
+                "@stb//:stb_image": ["stb::stb_image"],
             }
         )
 

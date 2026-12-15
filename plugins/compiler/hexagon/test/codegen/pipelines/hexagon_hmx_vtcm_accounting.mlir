@@ -1,28 +1,32 @@
+// RUN: split-file %s %t
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s
+// RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %t/accounting.mlir -o /dev/null 2>&1 | FileCheck %s
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-defer-hmx-unpack \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=DEFER
+// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %t/accounting.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=DEFER
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-enable-hmx-in-place=false \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=DISJOINT
+// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %t/accounting.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=DISJOINT
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-enable-double-buffering=false \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SINGLE
+// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %t/accounting.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=SINGLE
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=2633728 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EDGE,FITS
+// RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %t/accounting.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EDGE,FITS
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=2633727 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EDGE,BELOW
+// RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %t/accounting.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EDGE,BELOW
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=471040 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SLOTS
+// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %t/accounting.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=SLOTS
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
-// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=TIGHT
+// RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %t/accounting.mlir -o /dev/null 2>&1 | FileCheck %s --check-prefix=TIGHT
+// RUN: iree-compile %t/ragged.mlir --iree-hal-target-device=hexagon --iree-hexagon-report-hmx-vtcm --iree-hexagon-v=79 --iree-opt-data-tiling=false --iree-hexagon-enable-hmx-in-place --iree-hexagon-vtcm-capacity-bytes=34500 --mlir-disable-threading --mlir-print-assume-verified --mlir-print-ir-before=iree-hexagon-vtcm-tiling --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources -o %t/ragged.vmfb 2>&1 | FileCheck %s --check-prefix=RAGGED
+// RUN: iree-compile %t/ragged.mlir --iree-hal-target-device=hexagon --iree-hexagon-v=79 --iree-opt-data-tiling=false --iree-hexagon-enable-hmx-in-place --iree-hexagon-vtcm-capacity-bytes=4194304 --mlir-print-assume-verified --compile-to=executable-configurations -o - | FileCheck %s --check-prefix=ROOMY
 
+//--- accounting.mlir
 // Keep the planner's VTCM estimate and codegen's lowered allocation total in
 // agreement. If an equality check fails, inspect the allocations and update
 // the estimate or lowering to restore the contract.
@@ -149,7 +153,7 @@ hal.executable public @projection_short_k {
 // CHECK: packed A: 2048
 // CHECK: packed B: 2048
 // CHECK: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
-// CHECK: linalg.matmul {{.*}}stage_and_pack = [0, 1]
+// CHECK: linalg.matmul {{.*}}pack_in_staging_buffer = [0, 1]
 // CHECK: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK: hal.executable.export public @single_tile
 // CHECK: vtcm_bytes = [[ESTIMATE]]>
@@ -345,4 +349,64 @@ hal.executable public @projection_wide_n {
       }
     }
   }
+}
+
+// -----
+
+// Widening needs one f16 intermediate and a separate f32 store destination.
+// The chosen tile must fit the hard capacity after both are allocated.
+// CHECK-LABEL: HMX VTCM plan @widening_store
+// CHECK: estimated VTCM bytes: [[WIDEN:[0-9]+]]
+// CHECK: hal.executable.export public @widening_store
+// CHECK: vtcm_bytes = [[WIDEN]]>
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, ReadOnly>, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>
+hal.executable public @widening_dispatch {
+  hal.executable.variant public @embedded_elf_hexagon target(<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>) {
+    hal.executable.export public @widening_store ordinal(0) layout(#layout) count(%arg0: !hal.device) -> (index, index, index) {
+      %x, %y, %z = iree_tensor_ext.dispatch.workgroup_count_from_slice()
+      hal.return %x, %y, %z : index, index, index
+    }
+    builtin.module {
+      func.func @widening_store() {
+        %cst = arith.constant 0.000000e+00 : f16
+        %c0 = arith.constant 0 : index
+        %5 = hal.interface.binding.subspan layout(#layout) binding(0) alignment(128) offset(%c0) flags("ReadOnly|Indirect") : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1024x16xf16>>
+        %6 = hal.interface.binding.subspan layout(#layout) binding(1) alignment(128) offset(%c0) flags(ReadOnly) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1536x16xf16>>
+        %7 = hal.interface.binding.subspan layout(#layout) binding(2) alignment(128) offset(%c0) flags(Indirect) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1024x1536xf32>>
+        %8 = iree_tensor_ext.dispatch.tensor.load %5, offsets = [0, 0], sizes = [1024, 16], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1024x16xf16>> -> tensor<1024x16xf16>
+        %9 = iree_tensor_ext.dispatch.tensor.load %6, offsets = [0, 0], sizes = [1536, 16], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1536x16xf16>> -> tensor<1536x16xf16>
+        %10 = tensor.empty() : tensor<1024x1536xf32>
+        %11 = tensor.empty() : tensor<1024x1536xf16>
+        %12 = linalg.fill ins(%cst : f16) outs(%11 : tensor<1024x1536xf16>) -> tensor<1024x1536xf16>
+        %13 = linalg.matmul indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>] ins(%8, %9 : tensor<1024x16xf16>, tensor<1536x16xf16>) outs(%12 : tensor<1024x1536xf16>) -> tensor<1024x1536xf16>
+        %14 = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%13 : tensor<1024x1536xf16>) outs(%10 : tensor<1024x1536xf32>) {
+        ^bb0(%in: f16, %out: f32):
+          %15 = arith.extf %in : f16 to f32
+          linalg.yield %15 : f32
+        } -> tensor<1024x1536xf32>
+        iree_tensor_ext.dispatch.tensor.store %14, %7, offsets = [0, 0], sizes = [1024, 1536], strides = [1, 1] : tensor<1024x1536xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1024x1536xf32>>
+        return
+      }
+    }
+  }
+}
+
+//--- ragged.mlir
+
+// The compact buffers occupy 3968, 12288 and 6016 bytes after rounding
+// their individual payloads. Omitting that rounding would select a schedule
+// requiring 34560 bytes at a hard limit of 34500.
+// RAGGED: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
+// RAGGED: linalg.matmul {{.*}}pack_at_hmx = [1], pack_in_staging_buffer = [0]
+// RAGGED: vtcm_bytes = [[ESTIMATE]]>
+// ROOMY: linalg.matmul
+// ROOMY-NOT: pack_in_staging_buffer
+// ROOMY-SAME: vtcm = [31, 97, 63]
+
+func.func @ragged(%a: tensor<31x63xf16>, %b: tensor<63x97xf16>) -> tensor<31x97xf16> {
+   %zero = arith.constant 0.0 : f16
+   %e = tensor.empty() : tensor<31x97xf16>
+   %i = linalg.fill ins(%zero : f16) outs(%e : tensor<31x97xf16>) -> tensor<31x97xf16>
+   %v = linalg.matmul  ins(%a, %b : tensor<31x63xf16>, tensor<63x97xf16>) outs(%i : tensor<31x97xf16>) -> tensor<31x97xf16>
+   return %v : tensor<31x97xf16>
 }

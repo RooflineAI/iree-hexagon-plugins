@@ -10,11 +10,11 @@
 // DEFER-LABEL: HMX VTCM plan @main_dispatch
 // DEFER: staged operand 2: 1 x [[#COMPACT:]] = 8192
 // DEFER: estimated VTCM bytes: [[#PLAN:]]
-// DEFER: linalg.matmul {{.*}}stage_and_pack = [0, 1]{{.*}}unpack_after_hmx
+// DEFER: linalg.matmul {{.*}}pack_in_staging_buffer = [0, 1]{{.*}}unpack_after_hmx
 // DEFER-COUNT-2: iree_hexagon.hmx.tensor_pack {{.*}}stage_in_place
 // DEFER: vtcm_bytes = [[#PLAN - COMPACT]]>
 
-// CHECK: linalg.matmul {{.*}}stage_and_pack = [0, 1]{{.*}}vtcm = [64, 64, 64]
+// CHECK: linalg.matmul {{.*}}pack_in_staging_buffer = [0, 1]{{.*}}vtcm = [64, 64, 64]
 // CHECK: vtcm_bytes = 28672
 // OFF: linalg.matmul {{.*}}vtcm = [32, 32, 64]
 
@@ -29,7 +29,7 @@ func.func @main(%a: tensor<64x64xf16>, %b: tensor<64x64xf16>) -> tensor<64x64xf1
 // Both operands use the same compact staging value. The planner retains the
 // disjoint estimate even with sharing enabled.
 // REUSED-LABEL: func.func @reused_dispatch_0_matmul
-// REUSED-NOT: stage_and_pack
+// REUSED-NOT: pack_in_staging_buffer
 // REUSED: vtcm = [32, 32, 64]
 func.func @reused(%a: tensor<64x64xf16>) -> tensor<64x64xf16> {
   %z = arith.constant 0.0 : f16

@@ -322,18 +322,20 @@ static IREE::TensorExt::DispatchTensorStoreOp getDirectStore(Value result) {
       *result.getUsers().begin());
 }
 
-// Only the transferred f16 result of a direct narrowing epilogue needs DMA
-// slots. Its f32 producer is an intermediate with a single VTCM buffer.
-static bool hasDirectNarrowStore(linalg::LinalgOp op,
-                                 ArrayRef<ConsumerStore> stores) {
+// A type-changing epilogue stores a separately typed tile. The producer
+// remains a single intermediate unless unpack can forward the store.
+static std::optional<unsigned>
+getConsumerElementBytes(linalg::LinalgOp op, ArrayRef<ConsumerStore> stores) {
   Value product = op->getResult(0);
   if (stores.size() != 1 || !product.hasOneUse())
-    return false;
+    return std::nullopt;
   OpOperand *dest = stores.front().destination;
-  Value result = dest->getOwner()->getResult(0);
-  return cast<ShapedType>(product.getType()).getElementType().isF32() &&
-         cast<ShapedType>(dest->get().getType()).getElementType().isF16() &&
-         getDirectStore(result);
+  auto sourceType = cast<ShapedType>(product.getType());
+  auto destType = cast<ShapedType>(dest->get().getType());
+  if (sourceType.getElementType() == destType.getElementType() ||
+      !getDirectStore(dest->getOwner()->getResult(0)))
+    return std::nullopt;
+  return ::mlir::hexagon::getElementSizeInBytes(destType);
 }
 
 enum class InputPackCost { Disjoint, Specialized, General };
@@ -404,7 +406,7 @@ selectInputStorage(int64_t disjointBytes, int64_t budget, int64_t limit,
 // consumer is a foldable truncation, unpack writes that destination directly.
 static bool forwardsNarrowStore(linalg::LinalgOp op,
                                 ArrayRef<ConsumerStore> stores) {
-  if (!hasDirectNarrowStore(op, stores) || !isHmxLowerableMatmul(op))
+  if (!getConsumerElementBytes(op, stores) || !isHmxLowerableMatmul(op))
     return false;
   auto fill = op.getDpsInitOperand(0)->get().getDefiningOp<linalg::FillOp>();
   FloatAttr init;
@@ -488,7 +490,7 @@ struct HmxStagingModel {
         strides(llvm::map_to_vector(
             op->getOperands(), [](Value v) { return getStagingStrides(v); })),
         consumerStores(getConsumerStores(op)),
-        hasNarrowStore(hasDirectNarrowStore(op, consumerStores)),
+        consumerElementBytes(getConsumerElementBytes(op, consumerStores)),
         forwardsReadout(forwardsNarrowStore(op, consumerStores)),
         directCopies(op->getNumOperands()) {
     for (OpOperand *input : op.getDpsInputOperands())
@@ -514,7 +516,7 @@ struct HmxStagingModel {
   SmallVector<int64_t> staticRanges;
   SmallVector<SmallVector<int64_t>> strides;
   SmallVector<ConsumerStore> consumerStores;
-  bool hasNarrowStore;
+  std::optional<unsigned> consumerElementBytes;
   bool forwardsReadout;
   llvm::SmallBitVector directCopies;
 };
@@ -532,7 +534,7 @@ StagingLoops HmxStagingModel::analyzeTransfers(ArrayRef<int64_t> tiles,
         getStagingTransfer(*store.destination, store.rootMap, store.strides,
                            tiles, staticRanges, true);
     cost.recordTransfer(op->getNumOperands() + i, transfer);
-    if (staticNest && hasNarrowStore)
+    if (staticNest && consumerElementBytes)
       loops.record(getStagingLoop(store.rootMap, tiles, ranges), transfer);
   }
   for (auto &operand : op->getOpOperands()) {
@@ -560,24 +562,25 @@ HmxTileStaging HmxStagingModel::costTile(ArrayRef<int64_t> tiles,
     unsigned idx = operand.getOperandNumber();
     auto map = maps[idx];
     auto type = operand.get().getType();
-    int64_t bytes = *::mlir::hexagon::getElementSizeInBytes(type);
+    int64_t elements = 1;
     for (AffineExpr expr : map.getResults()) {
       if (auto dim = dyn_cast<AffineDimExpr>(expr))
-        bytes *= tiles[dim.getPosition()];
+        elements *= tiles[dim.getPosition()];
     }
+    int64_t bytes = elements * *::mlir::hexagon::getElementSizeInBytes(type);
     int loop = operandLoops[idx];
     // For a fused producer the indexing map alone does not establish where
     // its staging copy lands. Budget for the innermost possible loop.
     int possibleLoop =
         loop >= 0 && !directCopies.test(idx) ? innermostLoop : loop;
     int64_t slots = loops.slots(possibleLoop, options);
-    if (hasNarrowStore && op.isDpsInit(&operand)) {
+    if (consumerElementBytes && op.isDpsInit(&operand)) {
       // The input and output indexing maps of this consumer are
       // permutations, so both tile views have the same element count.
-      cost.estimate.consumerOutput = {
-          static_cast<int64_t>(
-              llvm::alignTo(bytes / 2, HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES)),
-          slots};
+      int64_t consumerBytes =
+          llvm::alignTo(elements * *consumerElementBytes,
+                        HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES);
+      cost.estimate.consumerOutput = {consumerBytes, slots};
       slots = forwardsReadout ? 0 : 1;
     }
     int64_t slotBytes =
@@ -794,10 +797,10 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
   HmxTileChoice &choice = *search.best;
   plan.unpackAfterHmx =
       deferUnpack && choice.estimate.readout > target.hmxTileBytes;
-  plan.stageAndPack.clear();
+  plan.packInStagingBuffer.clear();
   for (auto [i, shared] : llvm::enumerate(choice.shared))
     if (shared)
-      plan.stageAndPack.push_back(i);
+      plan.packInStagingBuffer.push_back(i);
   plan.packAtHmx.clear();
   if (choice.innerA)
     plan.packAtHmx.push_back(0);

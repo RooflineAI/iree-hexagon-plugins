@@ -109,8 +109,8 @@ func.func @live_staging(%a: tensor<32x32xf16>, %b: tensor<32x32xf16>)
   %lhs = iree_hexagon.stage_to_vtcm %a : tensor<32x32xf16>
   %rhs = iree_hexagon.stage_to_vtcm %b : tensor<32x32xf16>
   %init = iree_hexagon.vtcm_empty() : tensor<32x32xf16>
-  // expected-error @+1 {{stage_and_pack requires a private stage_to_vtcm for input 0}}
-  %out = linalg.matmul {lowering_config = #iree_hexagon.lowering_config<stage_and_pack = [0]>}
+  // expected-error @+1 {{pack_in_staging_buffer requires a private stage_to_vtcm for input 0}}
+  %out = linalg.matmul {lowering_config = #iree_hexagon.lowering_config<pack_in_staging_buffer = [0]>}
     ins(%lhs, %rhs : tensor<32x32xf16>, tensor<32x32xf16>)
     outs(%init : tensor<32x32xf16>) -> tensor<32x32xf16>
   return %out, %lhs : tensor<32x32xf16>, tensor<32x32xf16>

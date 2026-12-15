@@ -24,7 +24,7 @@
 iree_status_t iree_hal_hexagon_executable_create(
     const iree_hal_executable_params_t *executable_params,
     iree_allocator_t host_allocator, rpc_session_handle_t rpc_session_handle,
-    iree_hal_executable_t **out_executable);
+    int keep_executable_files, iree_hal_executable_t **out_executable);
 
 // Return the RPC executable handle.
 // If the passed executable is not a Hexagon executable, return 0.

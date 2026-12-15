@@ -260,15 +260,15 @@ static LogicalResult rewriteMatmulToHmx(IRRewriter &rewriter,
         .getResult();
   };
   auto config = getLoweringConfig<IREE::Hexagon::LoweringConfigAttr>(matmulOp);
-  auto shared = config ? config.getStageAndPack() : DenseI64ArrayAttr{};
+  auto shared = config ? config.getPackInStagingBuffer() : DenseI64ArrayAttr{};
   SmallVector<IREE::Hexagon::StageToVTCMOp, 2> replacedStages;
   if (shared) {
     for (int64_t index : shared.asArrayRef()) {
       Value input = matmulOp.getDpsInputOperand(index)->get();
       if (!input.hasOneUse() ||
           !input.getDefiningOp<IREE::Hexagon::StageToVTCMOp>())
-        return matmulOp.emitOpError(
-                   "stage_and_pack requires a private stage_to_vtcm for input ")
+        return matmulOp.emitOpError("pack_in_staging_buffer requires a private "
+                                    "stage_to_vtcm for input ")
                << index;
       replacedStages.push_back(
           input.getDefiningOp<IREE::Hexagon::StageToVTCMOp>());

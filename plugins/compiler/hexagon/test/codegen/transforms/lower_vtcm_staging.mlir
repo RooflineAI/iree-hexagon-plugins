@@ -78,7 +78,7 @@ func.func @lower_vtcm_empty_dynamic(%arg0: index) -> tensor<?x4xf32> {
 // SHARE: %[[READ_DEST:.+]] = bufferization.alloc_tensor()
 // SHARE: %[[READ:.+]] = scf.for {{.*}}iter_args({{.*}} = %[[READ_DEST]])
 // SHARE: %[[GRID:.+]] = bufferization.to_buffer %[[READ]]
-// SHARE: iree_hexagon.hmx.unpack_in_place %[[GRID]] <rows = 32, cols = 64>
+// SHARE: iree_hexagon.hmx.unpack ins(%[[GRID]] : {{[^)]+}}) <mode = overwrite, rows = 32, cols = 64>
 // SHARE: memref.collapse_shape %[[GRID]]
 // SHARE: %[[ROWS:.+]] = memref.expand_shape
 // SHARE: memref.copy %[[ROWS]], %arg2
@@ -106,7 +106,7 @@ func.func @deferred_overwrite(%lhs: tensor<1x1x16x32x2xf16>, %rhs: tensor<1x1x16
 // -----
 
 // SHARE-LABEL: func.func @packed_reader(
-// SHARE-NOT: unpack_in_place
+// SHARE-NOT: iree_hexagon.hmx.unpack ins
 // SHARE: iree_hexagon.hmx.tensor_unpack
 // SHARE: iree_codegen.store_to_buffer
 // SHARE: iree_codegen.store_to_buffer
@@ -123,7 +123,7 @@ func.func @packed_reader(%lhs: tensor<1x1x16x32x2xf16>, %rhs: tensor<1x1x16x32x2
 // -----
 
 // SHARE-LABEL: func.func @prior_grid_reader(
-// SHARE-NOT: unpack_in_place
+// SHARE-NOT: iree_hexagon.hmx.unpack ins
 // SHARE: iree_hexagon.hmx.tensor_unpack
 func.func @prior_grid_reader(%lhs: tensor<1x1x16x32x2xf16>, %rhs: tensor<1x1x16x32x2xf16>, %out: memref<32x32xf16>, %keep: memref<1x1x16x32x2xf16>) {
   %init = iree_hexagon.vtcm_empty() : tensor<1x1x16x32x2xf16>
@@ -138,7 +138,7 @@ func.func @prior_grid_reader(%lhs: tensor<1x1x16x32x2xf16>, %rhs: tensor<1x1x16x
 // -----
 
 // SHARE-LABEL: func.func @accumulating(
-// SHARE-NOT: unpack_in_place
+// SHARE-NOT: iree_hexagon.hmx.unpack ins
 // SHARE: iree_hexagon.hmx.tensor_unpack
 func.func @accumulating(%lhs: tensor<1x1x16x32x2xf16>, %rhs: tensor<1x1x16x32x2xf16>, %out: memref<32x32xf16>, %keep: memref<1x1x16x32x2xf16>) {
   %init = iree_hexagon.vtcm_empty() : tensor<1x1x16x32x2xf16>
@@ -158,7 +158,7 @@ func.func @accumulating(%lhs: tensor<1x1x16x32x2xf16>, %rhs: tensor<1x1x16x32x2x
 // FITS-LABEL: func.func @general_overwrite(
 // FITS: iree_hexagon.hmx.tensor_unpack
 // TIGHT-LABEL: func.func @general_overwrite(
-// TIGHT: iree_hexagon.hmx.unpack_in_place {{.*}} <rows = 65, cols = 97>
+// TIGHT: iree_hexagon.hmx.unpack ins({{.*}}) <mode = overwrite, rows = 65, cols = 97>
 // TIGHT: memref.copy
 func.func @general_overwrite(%a: tensor<3x1x16x32x2xf16>, %b: tensor<1x4x16x32x2xf16>, %out: memref<65x97xf16>) {
   %acc = iree_hexagon.vtcm_empty() : tensor<3x4x16x32x2xf16>

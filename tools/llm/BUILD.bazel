@@ -13,7 +13,7 @@ package(
 )
 
 # LLM inference engine: runs an LLM exported as prefill/decode
-# (integration_tests/models/kv_cache.py) token by token. Shared by
+# (integration_tests/models/kv_cache/llm.py) token by token. Shared by
 # iree-run-llm and other frontends; reads no flags of its own: the caller
 # creates the VM context and HAL device(s).
 cc_library(
@@ -27,6 +27,64 @@ cc_library(
         "@iree//runtime/src/iree/modules/hal:types",
         "@iree//runtime/src/iree/tooling:function_util",
         "@iree//runtime/src/iree/vm",
+    ],
+)
+
+# Chat templates: put each prompt of a conversation into the text the model
+# was trained on.
+cc_library(
+    name = "chat",
+    srcs = ["chat.c"],
+    hdrs = ["chat.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/io:file_handle",
+    ],
+)
+
+# The command line frontend shared by iree-run-llm and the tools built like it:
+# common flags, runtime setup from them, and the conversation loop. Unlike the
+# libraries above, it reads flags.
+cc_library(
+    name = "cli",
+    srcs = ["cli.c"],
+    hdrs = ["cli.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        ":chat",
+        ":engine",
+        ":text_flags",
+        ":tokenizer",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/tooling:flags",
+        "@iree//runtime/src/iree/hal",
+        "@iree//runtime/src/iree/hal/replay:recorder",
+        "@iree//runtime/src/iree/io:file_handle",
+        "@iree//runtime/src/iree/io:stream",
+        "@iree//runtime/src/iree/modules/hal:types",
+        "@iree//runtime/src/iree/tokenizer",
+        "@iree//runtime/src/iree/tooling:context_util",
+        "@iree//runtime/src/iree/tooling:function_util",
+        "@iree//runtime/src/iree/tooling:numpy_io",
+        "@iree//runtime/src/iree/vm",
+    ],
+)
+
+# The text flags: the tokenizer, the chat template and the stop tokens, in one
+# struct that the cli loads.
+cc_library(
+    name = "text_flags",
+    srcs = ["text_flags.c"],
+    hdrs = ["text_flags.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        ":chat",
+        ":hf_config",
+        ":tokenizer",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/tooling:flags",
+        "@iree//runtime/src/iree/tokenizer",
     ],
 )
 
@@ -45,4 +103,32 @@ cc_library(
         "@iree//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
         "@iree//runtime/src/iree/tokenizer/vocab",
     ],
+)
+
+# Reads a model's settings from its HuggingFace JSON files (tokenizer, stop
+# tokens, image processor), for the values flags leave open. Reads no flags.
+cc_library(
+    name = "hf_config",
+    srcs = [
+        "hf_config.c",
+        "hf_image_processors.h",
+    ],
+    hdrs = ["hf_config.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        "//tools/image",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/internal:json",
+        "@iree//runtime/src/iree/io:file_handle",
+    ],
+)
+
+# Media placeholders in a prompt: one token that becomes as many as the
+# encoder returned embeddings. The same for every modality.
+cc_library(
+    name = "media",
+    srcs = ["media.c"],
+    hdrs = ["media.h"],
+    strip_include_prefix = "/tools",
+    deps = ["@iree//runtime/src/iree/base"],
 )

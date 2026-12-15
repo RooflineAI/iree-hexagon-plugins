@@ -9,7 +9,7 @@ inside `third-party/`.
   APIs needed by the plugin.
 - [Tracy](tracy/README.md): client bug fixes, applied to IREE's nested
   `third_party/tracy` checkout.
-- [LLVM](llvm-project/README.md): no active source patches after the upgrade.
+- [torch-mlir](torch-mlir/README.md): torch input decomposition fixes (f16 layer norm, bool mask indexing) not yet upstream.
 
 Patches directly in this folder are applied by Bazel module overrides in
 [`MODULE.bazel`](../MODULE.bazel), rather than the submodule patch helper.

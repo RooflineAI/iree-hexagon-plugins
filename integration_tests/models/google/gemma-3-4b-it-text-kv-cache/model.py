@@ -6,7 +6,7 @@
 
 """Gemma 3 4B's language model exported for token generation, text only.
 
-KvCacheLM (models/kv_cache.py) around the multimodal model, which the text
+KvCacheLM (models/kv_cache/llm.py) around the multimodal model, which the text
 prompts never send an image to. The residual stream is carried divided by
 _RESIDUAL_SCALE, as in google/gemma-3-4b-it/model.py, because in f16 it
 would overflow (peak |x| about 101k in f32).

@@ -10,7 +10,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import AutoModelForCausalLM
 
-from integration_tests.models.kv_cache import KvCacheLM
+from integration_tests.models.kv_cache.llm import KvCacheLM
 
 _MODEL_ID = "meta-llama/Llama-3.2-3B-Instruct"
 _REVISION = "0cb88a4f764b7a12671c53f0838cd831a0843b95"

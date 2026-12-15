@@ -445,22 +445,24 @@ static FailureOr<LLVM::LLVMFuncOp> getCoroFreeFn(OpBuilder &builder,
                                 LLVM::LLVMVoidType::get(builder.getContext()));
 }
 
-/// ConvertAsyncToLLVM allocates each coroutine frame with libc `aligned_alloc`
-/// and frees it with `free`; the names are hard-coded there. Retargets exactly
-/// these calls, the allocation that feeds `llvm.intr.coro.begin` and the free
-/// of `llvm.intr.coro.free`, to the runtime's frame allocator. The libc
-/// declarations take the 64 bit index of the async lowering, which does not
-/// match the 32 bit size_t of Hexagon.
+/// ConvertAsyncToLLVM allocates each coroutine frame with
+/// `mlirAsyncRuntimeAlignedAlloc` and frees it with
+/// `mlirAsyncRuntimeAlignedFree`; the names are hard-coded there. Retargets
+/// exactly these calls, the allocation that feeds `llvm.intr.coro.begin` and
+/// the free of `llvm.intr.coro.free`, to the runtime's frame allocator, which
+/// takes the same arguments.
 static LogicalResult useRuntimeCoroFrameAllocator(ModuleOp moduleOp) {
   SmallVector<LLVM::CallOp> allocCalls, freeCalls;
   moduleOp.walk([&](LLVM::CallOp callOp) {
     std::optional<StringRef> callee = callOp.getCallee();
     if (!callee)
       return;
-    if (*callee == "aligned_alloc" && callOp.getNumResults() == 1 &&
+    if (*callee == "mlirAsyncRuntimeAlignedAlloc" &&
+        callOp.getNumResults() == 1 &&
         llvm::any_of(callOp->getUsers(), llvm::IsaPred<LLVM::CoroBeginOp>))
       allocCalls.push_back(callOp);
-    else if (*callee == "free" && callOp.getArgOperands().size() == 1 &&
+    else if (*callee == "mlirAsyncRuntimeAlignedFree" &&
+             callOp.getArgOperands().size() == 1 &&
              callOp.getArgOperands()[0].getDefiningOp<LLVM::CoroFreeOp>())
       freeCalls.push_back(callOp);
   });
@@ -824,7 +826,7 @@ void HexagonConvertToLLVMPass::runOnOperation() {
         patterns, defaultOptions.vectorContractLowering);
     vector::populateVectorMaskMaterializationPatterns(
         patterns, /*force32BitVectorIndices=*/false);
-    vector::populateVectorMaskOpLoweringPatterns(patterns);
+    vector::populateVectorCreateMaskAndConstantMaskOpLoweringPatterns(patterns);
     // FIXME: This pass is run twice unneccessarily, once here and another time
     // in addHexagonPreLLVMConversionPasses in LoweringPipelines.cpp. Related to
     // ROO-1458.

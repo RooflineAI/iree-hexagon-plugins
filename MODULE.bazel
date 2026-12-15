@@ -137,15 +137,12 @@ local_repository(
     path = "third-party/iree",
 )
 
-# "llvm-raw" and "torch-mlir-raw", pointed at this repo's own top-level
-# llvm-project/torch-mlir submodules. IREE's own extensions.bzl only creates
-# these itself when IREE is Bazel's root module (it isn't, here) - we create
-# them ourselves and inject_repo() them into IREE's extension below instead,
-# so every consumer of "@llvm-project" (including stablehlo's BUILD files)
-# shares the exact same repo instance and TdInfo provider, without needing
-# IREE to patch that gating out of its own extensions.bzl. (stablehlo doesn't
-# get the same treatment - see the comment on "stablehlo" in IREE's own
-# extensions.bzl, patched in the submodule checkout, for why.)
+# "llvm-raw", "torch-mlir-raw" and "stablehlo", pointed at this repo's own
+# top-level submodules. IREE's own extensions.bzl only creates these itself
+# when IREE is Bazel's root module (it isn't, here) - we create them ourselves
+# and inject_repo() them into IREE's extension below instead, so every
+# consumer of "@llvm-project" (including stablehlo's BUILD files) shares the
+# exact same repo instance and TdInfo provider.
 new_local_repository(
     name = "llvm-raw",
     build_file_content = "# empty",
@@ -156,6 +153,11 @@ new_local_repository(
     name = "torch-mlir-raw",
     build_file_content = "# empty - BUILD files overlaid by torch_mlir_configure",
     path = "third-party/torch-mlir",
+)
+
+local_repository(
+    name = "stablehlo",
+    path = "third-party/stablehlo",
 )
 
 # "hexagon-mlir-raw", pointed at this repo's own top-level hexagon-mlir
@@ -170,16 +172,16 @@ new_local_repository(
 )
 
 ###############################################################################
-# Wire "llvm-raw"/"torch-mlir-raw" into IREE's and the LLVM overlay's own
-# module extensions.
+# Wire "llvm-raw"/"torch-mlir-raw"/"stablehlo" into IREE's and the LLVM
+# overlay's own module extensions.
 #
 # Both @iree_core//build_tools/bazel:extensions.bzl's iree_extension and
 # @llvm-project-overlay//:extensions.bzl's llvm_repos_extension unconditionally
-# import "llvm-raw" (iree_extension also imports "torch-mlir-raw"), but only
-# create it themselves when their own module is Bazel's root (neither is,
-# here) - inject_repo() feeds them the repos we created above instead,
-# satisfying those modules' own MODULE.bazel-level use_repo() calls for the
-# same extension.
+# import "llvm-raw" (iree_extension also imports "torch-mlir-raw" and
+# "stablehlo"), but only create them themselves when their own module is
+# Bazel's root (neither is, here) - inject_repo() feeds them the repos we
+# created above instead, satisfying those modules' own MODULE.bazel-level
+# use_repo() calls for the same extension.
 ###############################################################################
 
 iree_ext = use_extension(
@@ -190,6 +192,8 @@ iree_ext = use_extension(
 inject_repo(iree_ext, "llvm-raw")
 
 inject_repo(iree_ext, "torch-mlir-raw")
+
+inject_repo(iree_ext, "stablehlo")
 
 # Register the Hexagon HAL driver with IREE's runtime (statically linked into
 # iree-run-module/iree-benchmark-module). See
@@ -215,19 +219,25 @@ use_repo(
     # Loaded by IREE's runtime/src/iree/hal/drivers/BUILD.bazel. Needed in
     # this module's repo mapping because "@iree" inherits it (see above).
     "iree_external_hal_drivers",
-    "llvm-project",
     "nccl",
     "rccl",
     "spirv_cross",
     "spirv_headers",
     "spirv_tools",
-    "stablehlo",
-    "torch-mlir",
     "tracy_client",
     "vulkan_headers",
     "wasi_sdk",
     "webgpu_headers",
 )
+
+# Configured "llvm-project" and "torch-mlir", built from the injected raw
+# sources. Taking IREE's own instances makes IREE and our plugins link against
+# the same LLVM/MLIR libraries.
+iree_compiler_deps = use_extension(
+    "@iree_core//build_tools/bazel:compiler_dependencies.bzl",
+    "iree_compiler_dependencies",
+)
+use_repo(iree_compiler_deps, "llvm-project", "torch-mlir")
 
 llvm_repos_ext = use_extension(
     "@llvm-project-overlay//:extensions.bzl",

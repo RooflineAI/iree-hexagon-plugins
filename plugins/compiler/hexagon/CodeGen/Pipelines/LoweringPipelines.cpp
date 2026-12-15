@@ -414,8 +414,8 @@ void addHexagonHmxMatmulExpertPassPipeline(
 
   // `hmx.tensor_unpack` carries a derived lowering config in the packed
   // [batch?, M, N] tile-grid domain. Sink the unpack, tensor hmx.matmul, and
-  // f32 init producer into the per-HMX-tile loop while leaving the operand
-  // packs outside: each packs every batch of its VTCM tile once.
+  // f32 init producer into the per-HMX-tile loop and any packs
+  // selected for this level by the VTCM planner.
   funcPassManager.addPass(createHexagonTileAndFuseProducerConsumerPass(
       IREE::Hexagon::TilingLevel::HmxTiles));
   funcPassManager.addPass(createCanonicalizerPass());

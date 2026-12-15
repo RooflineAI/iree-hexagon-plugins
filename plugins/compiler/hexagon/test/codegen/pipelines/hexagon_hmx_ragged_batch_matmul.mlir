@@ -26,7 +26,7 @@
 // CHECK:             iree_hexagon.hmx.mma
 // CHECK:             iree_hexagon.hmx.acc.read %{{.+}}, %{{.+}} : !iree_hexagon.hmx.acc<32x32xf32>, memref<16x32x2xf16, {{.*}}>
 // CHECK:             %[[DEST:.+]] = memref.subview %{{.+}}[%[[BATCH]], %{{.+}}, %{{.+}}] [1, %{{.+}}, %{{.+}}] [1, 1, 1] : memref<16x70x70xf32, 1> to memref<1x?x?xf32, {{.*}}>
-// CHECK:             iree_hexagon.hmx.unpack ins(%[[TILE]] : memref<1x1x1x16x32x2xf16, 1>) outs(%[[DEST]] : {{.*}}) <mode = accumulate>
+// CHECK:             iree_hexagon.hmx.unpack ins(%[[TILE]] : memref<1x1x1x16x32x2xf16, 1>) outs(%[[DEST]] : {{.*}}) <mode = overwrite>
 
 // CHECK-LABEL: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK: hal.executable.export public @attention_scores

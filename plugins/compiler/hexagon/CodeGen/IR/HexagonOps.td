@@ -404,14 +404,21 @@ def IREEHexagon_TensorHmxUnpackOp :
     - `accumulate`: dest + read-out, the read-out widened to an f32
       destination or added in f16 to an f16 one. The destination is read:
       this is how a matmul's initial value (zero, a bias) enters the result.
-    - `overwrite`: the read-out widened to the f32 destination, which is not
-      read. Equal to `accumulate` on a +0.0-filled destination, except that a
-      -0.0 read-out stays -0.0 (+0.0 + -0.0 is +0.0).
-    - `narrow`: the read-out stored as is into the f16 destination, which is
-      not read. Equal to rounding `accumulate`'s f32 result on a +0.0-filled
-      destination to f16 (default rounding), with the same exception for
-      -0.0: that result is the widened f16 read-out, which rounds back to
-      itself.
+    - `overwrite`: store the read-out directly into f16 or widen it into
+      f32. On a +0.0-filled destination this preserves the value except
+      for the sign of a negative zero read-out.
+
+    The optional permutation lists logical axes in destination order. The
+    contiguous column axis must remain last. For example [1, 0, 2] writes
+    each logical [batch, row, column] at [row, batch, column].
+
+    The HMX conversion selects overwrite for a matmul whose init is a +0.0
+    fill used only by that matmul. It can write f16 when every use of an f32
+    result only rounds it to f16, or when the result is already f16. Both
+    conditions are local to the matmul, so they hold for one chunk of a split
+    K as well: overwriting a +0.0 init equals accumulating into it for any K,
+    and a chunk's result feeds the next chunk or a combining add, never only
+    a rounding.
 
     A rank-3 source ([16, 32, 2]) is one tile. The iteration domain is the
     outer grid, in tiles: [B?, M_tiles, N_tiles], all parallel. Tile sizes must
@@ -422,7 +429,8 @@ def IREEHexagon_TensorHmxUnpackOp :
   let arguments = (ins
     AnyRankedTensor:$source,
     AnyRankedTensor:$dest,
-    IREEHexagon_HmxReadoutModeProp:$mode
+    IREEHexagon_HmxReadoutModeProp:$mode,
+    OptionalAttr<DenseI64ArrayAttr>:$permutation
   );
 
   let results = (outs AnyRankedTensor:$result);
@@ -433,6 +441,8 @@ def IREEHexagon_TensorHmxUnpackOp :
   }];
 
   let extraClassDeclaration = [{
+    unsigned getDestDim(unsigned logicalDim);
+    ::mlir::RankedTensorType getLogicalDestType();
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDestMutable(); }
   }];
 

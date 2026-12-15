@@ -73,11 +73,14 @@ def HexagonConvertMatmulToHmxPass :
     InterfacePass<"iree-hexagon-convert-matmul-to-hmx",
                   "mlir::FunctionOpInterface"> {
   let summary = [{
-      Convert eligible f16 linalg.matmul operations into tensor-level HMX ops.
-      Runs after VTCM tiling, inside its loop nest, and before HMX tile-grid
-      tiling, so operands are slices of values staged into VTCM. Static, ragged, and
-      bounded dynamic dimensions are padded to complete HMX tiles by the pack
-      kernels. Results may be f16 or f32.
+      Convert eligible f16 linalg.matmul and linalg.batch_matmul operations
+      into tensor-level HMX ops. Runs after VTCM tiling, inside its loop nest,
+      and before HMX tile-grid tiling, so operands are slices of values staged
+      into VTCM. Static, ragged, and bounded dynamic dimensions are padded to
+      complete HMX tiles by the pack kernels. Results may be f16 or f32.
+      Decides each read-out's mode: with a +0.0 fill init and K whole, an f32
+      result is overwritten and a result only rounded to f16 is narrowed (its
+      truncf absorbed), the fill erased; otherwise it accumulates.
   }];
 }
 

@@ -180,14 +180,14 @@ func.func @tile_matmul_block(
 // CHECK:           scf.for
 // CHECK:             %[[SOURCE_TILE:.+]] = tensor.extract_slice %{{.+}}[%[[B]], {{.+}}, {{.+}}, 0, 0, 0] [1, 1, 1, 16, 32, 2]
 // CHECK:             %[[DEST_TILE:.+]] = tensor.extract_slice %{{.+}}[%[[B]], {{.+}}, {{.+}}] [1, 32, 32] [1, 1, 1]
-// CHECK:             iree_hexagon.hmx.tensor_unpack ins(%[[SOURCE_TILE]] : tensor<1x1x1x16x32x2xf16>) outs(%[[DEST_TILE]] : tensor<1x32x32xf16>) <mode = narrow>
+// CHECK:             iree_hexagon.hmx.tensor_unpack ins(%[[SOURCE_TILE]] : tensor<1x1x1x16x32x2xf16>) outs(%[[DEST_TILE]] : tensor<1x32x32xf16>) <mode = overwrite>
 func.func @tile_batched_unpack(
     %source: tensor<3x2x2x16x32x2xf16>,
     %dest: tensor<3x64x64xf16>) -> tensor<3x64x64xf16> {
   %result = iree_hexagon.hmx.tensor_unpack
       ins(%source : tensor<3x2x2x16x32x2xf16>)
       outs(%dest : tensor<3x64x64xf16>)
-      <mode = narrow> {lowering_config = #tile_config}
+      <mode = overwrite> {lowering_config = #tile_config}
       -> tensor<3x64x64xf16>
   return %result : tensor<3x64x64xf16>
 }

@@ -92,12 +92,21 @@ struct HmxDpsOpInterface
     // The init is the last operand; the tensor result aliases its buffer.
     Value initBuffer = bufferOperands.back();
 
-    // The buffer op has the same inherent properties (layout, mode) as the
-    // tensor op. They are not in `getAttrs()`, so copy them explicitly: a
-    // dropped mode would silently default to accumulate.
     OperationState newState(op->getLoc(), BufferOpTy::getOperationName());
-    newState.addOperands(bufferOperands);
-    newState.propertiesAttr = op->getPropertiesAsAttribute();
+    if constexpr (std::is_same_v<TensorOpTy, TensorHmxUnpackOp>) {
+      auto unpack = cast<TensorHmxUnpackOp>(op);
+      if (auto permutation = unpack.getPermutation()) {
+        auto map = inversePermutation(
+            AffineMap::getPermutationMap(*permutation, rewriter.getContext()));
+        bufferOperands.back() = memref::TransposeOp::create(
+            rewriter, op->getLoc(), initBuffer, AffineMapAttr::get(map));
+      }
+      HmxUnpackOp::build(rewriter, newState, bufferOperands.front(),
+                         bufferOperands.back(), unpack.getMode());
+    } else {
+      newState.propertiesAttr = op->getPropertiesAsAttribute();
+      newState.addOperands(bufferOperands);
+    }
     newState.addAttributes(llvm::to_vector(op->getDiscardableAttrs()));
     rewriter.create(newState);
 

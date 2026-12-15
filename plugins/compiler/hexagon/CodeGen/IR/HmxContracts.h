@@ -122,11 +122,9 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
                                       bool allowSingleTileAccumulator);
 
 /// Verifies an HMX unpack: an f16 read-out grid [B?, M_t, N_t, 16, 32, 2] (or
-/// one rank-3 tile) and a destination [B?, M, N] whose element type `mode`
-/// allows: f16 or f32 for `accumulate`, f32 for `overwrite`, f16 for
-/// `narrow`.
+/// one rank-3 tile) and an f16 or f32 destination [B?, M, N].
 LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
-                                      ShapedType destType, HmxReadoutMode mode);
+                                      ShapedType destType);
 
 /// Verifies that every buffer operand of an HMX buffer op lives in VTCM
 /// (memory space 1), which HMX and the kernels address directly.

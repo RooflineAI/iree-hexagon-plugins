@@ -110,6 +110,11 @@ FailureOr<int64_t> getDimensionUpperBound(Value value, int64_t dim) {
   if (!type.isDynamicDim(dim)) {
     return type.getDimSize(dim);
   }
+  // Transposition changes dimension numbers but preserves each extent,
+  // including the bounds proved for a ragged tile of the original view.
+  if (auto transpose = value.getDefiningOp<memref::TransposeOp>())
+    return getDimensionUpperBound(
+        transpose.getIn(), transpose.getPermutation().getDimPosition(dim));
   FailureOr<int64_t> upperBound =
       ValueBoundsConstraintSet::computeConstantBound(
           presburger::BoundType::UB, {value, dim}, /*stopCondition=*/nullptr,

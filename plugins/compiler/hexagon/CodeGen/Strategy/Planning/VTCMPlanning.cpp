@@ -749,10 +749,10 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
     return std::nullopt;
 
   HmxTileChoice &choice = *search.best;
-  plan.stageAndPack.clear();
+  plan.packInStagingBuffer.clear();
   for (auto [i, shared] : llvm::enumerate(choice.shared))
     if (shared)
-      plan.stageAndPack.push_back(i);
+      plan.packInStagingBuffer.push_back(i);
   plan.packAtHmx.clear();
   if (choice.innerA)
     plan.packAtHmx.push_back(0);

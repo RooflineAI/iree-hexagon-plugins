@@ -190,7 +190,7 @@ func.func @in_place_requires_tile_alignment(%grid: memref<1x1x16x32x2xf16, 1>) {
 func.func @in_place_allocation_needs_explicit_alignment() {
   %grid = memref.alloc() : memref<16x32x2xf16, 1>
   // expected-error @+1 {{tile must be known to be 2048-byte aligned}}
-  iree_hexagon.hmx.unpack_in_place %grid <rows = 32, cols = 32> : memref<16x32x2xf16, 1>
+  iree_hexagon.hmx.unpack ins(%grid : memref<16x32x2xf16, 1>) <mode = overwrite, rows = 32, cols = 32>
   return
 }
 

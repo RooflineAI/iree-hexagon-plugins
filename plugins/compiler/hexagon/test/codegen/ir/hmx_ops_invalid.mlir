@@ -436,7 +436,7 @@ func.func @in_place_requires_exact_grid(%grid: memref<2x1x16x32x2xf16, 1>) {
 
 func.func @in_place_requires_vtcm(%grid: memref<1x1x16x32x2xf16>) {
   // expected-error @+1 {{tile must be in VTCM}}
-  iree_hexagon.hmx.unpack_in_place %grid <cols = 32, rows = 32> : memref<1x1x16x32x2xf16>
+  iree_hexagon.hmx.unpack ins(%grid : memref<1x1x16x32x2xf16>) <mode = overwrite, cols = 32, rows = 32>
   return
 }
 
@@ -444,7 +444,7 @@ func.func @in_place_requires_vtcm(%grid: memref<1x1x16x32x2xf16>) {
 
 func.func @in_place_over_kernel_capacity(%grid: memref<5x13x16x32x2xf16, 1>) {
   // expected-error @+1 {{requires a contiguous f16 HMX grid matching the logical extents within the in-place kernel limit}}
-  iree_hexagon.hmx.unpack_in_place %grid <cols = 416, rows = 160> : memref<5x13x16x32x2xf16, 1>
+  iree_hexagon.hmx.unpack ins(%grid : memref<5x13x16x32x2xf16, 1>) <mode = overwrite, cols = 416, rows = 160>
   return
 }
 
@@ -461,6 +461,30 @@ func.func @dynamic_stage_pack(%src: tensor<?x32x32xf16>) {
 
 func.func @conflicting_pack_placement() attributes {
   // expected-error @+1 {{an input cannot be both staged and packed as one grid and packed at the HMX loop}}
-  lowering_config = #iree_hexagon.lowering_config<pack_at_hmx = [0], stage_and_pack = [0]>} {
+  lowering_config = #iree_hexagon.lowering_config<pack_at_hmx = [0], pack_in_staging_buffer = [0]>} {
+  return
+}
+
+// -----
+
+func.func @in_place_unpack_accumulate(%grid: memref<16x32x2xf16, 1>) {
+  // expected-error @+1 {{in-place unpacking requires overwrite mode}}
+  iree_hexagon.hmx.unpack ins(%grid : memref<16x32x2xf16, 1>) <mode = accumulate, rows = 32, cols = 32>
+  return
+}
+
+// -----
+
+func.func @in_place_unpack_missing_extent(%grid: memref<16x32x2xf16, 1>) {
+  // expected-error @+1 {{in-place unpacking requires logical rows and cols}}
+  iree_hexagon.hmx.unpack ins(%grid : memref<16x32x2xf16, 1>) <mode = overwrite, rows = 31>
+  return
+}
+
+// -----
+
+func.func @disjoint_unpack_infers_extents(%grid: memref<16x32x2xf16, 1>, %dst: memref<31x31xf16, 1>) {
+  // expected-error @+1 {{unpacking into a separate destination derives rows and cols from the destination}}
+  iree_hexagon.hmx.unpack ins(%grid : memref<16x32x2xf16, 1>) outs(%dst : memref<31x31xf16, 1>) <mode = overwrite, rows = 31, cols = 31>
   return
 }

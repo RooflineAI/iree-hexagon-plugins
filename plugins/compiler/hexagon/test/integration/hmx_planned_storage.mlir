@@ -3,7 +3,7 @@
 
 // RUN: iree-compile %s --iree-hal-target-device=hexagon --iree-hexagon-v=79 --iree-opt-data-tiling=false --iree-hexagon-vtcm-capacity-bytes=32768 --iree-hexagon-enable-hmx-in-place --compile-to=executable-configurations --mlir-print-assume-verified -o - | FileCheck %s --check-prefix=REUSED
 
-// CHECK: linalg.matmul {{.*}}stage_and_pack = [0, 1]{{.*}}vtcm = [64, 64, 64]
+// CHECK: linalg.matmul {{.*}}pack_in_staging_buffer = [0, 1]{{.*}}vtcm = [64, 64, 64]
 // CHECK: vtcm_bytes = 28672
 // OFF: linalg.matmul {{.*}}vtcm = [32, 32, 64]
 
@@ -18,7 +18,7 @@ func.func @main(%a: tensor<64x64xf16>, %b: tensor<64x64xf16>) -> tensor<64x64xf1
 // Both operands use the same compact staging value. The planner retains the
 // disjoint estimate even with sharing enabled.
 // REUSED-LABEL: func.func @reused_dispatch_0_matmul
-// REUSED-NOT: stage_and_pack
+// REUSED-NOT: pack_in_staging_buffer
 // REUSED: vtcm = [32, 32, 64]
 func.func @reused(%a: tensor<64x64xf16>) -> tensor<64x64xf16> {
   %z = arith.constant 0.0 : f16

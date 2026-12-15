@@ -115,7 +115,6 @@ iree_lit_test_suite(
     "integration/attention_layer.mlir"
     "integration/hmx_batched_matmul.mlir"
     "integration/hmx_planned_storage.mlir"
-    "integration/hmx_ragged_storage_budget.mlir"
     "target/dispatch_attrs_binding_masks.mlir"
     "target/executable_generation_and_dumping.mlir"
     "target/plugin_registration.mlir"
@@ -128,6 +127,7 @@ iree_lit_test_suite(
     iree-compile
     iree-opt
     not
+    split-file
   TIMEOUT
     60
 )

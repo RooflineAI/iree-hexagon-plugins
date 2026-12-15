@@ -122,10 +122,6 @@ LogicalResult HmxPackOp::verify() {
       &checkHmxPackKernelCall);
 }
 
-LogicalResult HmxUnpackInPlaceOp::verify() {
-  return verifyInPlaceGrid(getOperation(), getTile(), getRows(), getCols());
-}
-
 LogicalResult TensorHmxPackOp::verify() {
   auto src = getSource().getType();
   auto dest = getDest().getType();
@@ -165,6 +161,17 @@ LogicalResult TensorHmxMatmulOp::verify() {
 }
 
 LogicalResult HmxUnpackOp::verify() {
+  if (!getDest()) {
+    if (getMode() != HmxReadoutMode::Overwrite)
+      return emitOpError("in-place unpacking requires overwrite mode");
+    if (!getRows() || !getCols())
+      return emitOpError("in-place unpacking requires logical rows and cols");
+    return verifyInPlaceGrid(getOperation(), getSource(), *getRows(),
+                             *getCols());
+  }
+  if (getRows() || getCols())
+    return emitOpError("unpacking into a separate destination derives rows and "
+                       "cols from the destination");
   auto sourceType = cast<MemRefType>(getSource().getType());
   auto destType = cast<MemRefType>(getDest().getType());
   if (failed(verifyHmxUnpackContract(getOperation(), sourceType, destType)) ||
@@ -280,11 +287,10 @@ void HmxUnpackOp::getEffects(
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
         &effects) {
   addReadEffect(&getSourceMutable(), effects);
-  // Only accumulate mode reads the destination.
-  if (getMode() == HmxReadoutMode::Accumulate) {
-    addReadEffect(&getDestMutable(), effects);
-  }
-  addWriteEffect(&getDestMutable(), effects);
+  OpOperand *output = &getOperation()->getOpOperands().back();
+  if (getDest() && getMode() == HmxReadoutMode::Accumulate)
+    addReadEffect(output, effects);
+  addWriteEffect(output, effects);
 }
 
 namespace {

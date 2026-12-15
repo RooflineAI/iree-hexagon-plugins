@@ -138,7 +138,8 @@ struct HmxDpsOpInterface
             rewriter, op->getLoc(), initBuffer, AffineMapAttr::get(map));
       }
       HmxUnpackOp::build(rewriter, newState, bufferOperands.front(),
-                         bufferOperands.back(), unpack.getMode());
+                         bufferOperands.back(), unpack.getMode(), IntegerAttr{},
+                         IntegerAttr{});
     } else {
       newState.propertiesAttr = op->getPropertiesAsAttribute();
       newState.addOperands(bufferOperands);

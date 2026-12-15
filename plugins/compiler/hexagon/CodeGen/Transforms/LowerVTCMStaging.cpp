@@ -209,8 +209,10 @@ static void lowerPrivateReadout(IRRewriter &rewriter,
   // Writable to_buffer lets One-Shot Bufferize see the destructive readout.
   Value grid =
       bufferization::ToBufferOp::create(rewriter, loc, gridType, source);
-  IREEHexagon::HmxUnpackInPlaceOp::create(rewriter, loc, grid, matrix[0],
-                                          matrix[1]);
+  IREEHexagon::HmxUnpackOp::create(rewriter, loc, grid, Value{},
+                                   unpack.getMode(),
+                                   rewriter.getI64IntegerAttr(matrix[0]),
+                                   rewriter.getI64IntegerAttr(matrix[1]));
   auto compactType =
       MemRefType::get(logical.getShape(), logical.getElementType(),
                       MemRefLayoutAttrInterface{}, space);

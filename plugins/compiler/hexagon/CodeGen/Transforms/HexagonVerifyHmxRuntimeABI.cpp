@@ -199,6 +199,9 @@ LogicalResult verifyPackRuntimePreconditions(IREE::Hexagon::HmxPackOp op,
 // destination's proven extents.
 LogicalResult verifyUnpackRuntimePreconditions(IREE::Hexagon::HmxUnpackOp op,
                                                DataFlowSolver &solver) {
+  if (!op.getDest())
+    return verifyRuntimeBufferPlacementAndAlignment(
+        op, op.getSource(), "tile", IREE::Hexagon::kHmxAlignment, solver);
   auto sourceType = cast<MemRefType>(op.getSource().getType());
   auto destType = cast<MemRefType>(op.getDest().getType());
   int64_t elementBytes =
@@ -284,11 +287,6 @@ LogicalResult verifyHmxRuntimeBufferPreconditions(FunctionOpInterface funcOp,
             })
             .Case<IREE::Hexagon::HmxUnpackOp>([&](auto op) {
               return verifyUnpackRuntimePreconditions(op, solver);
-            })
-            .Case<IREE::Hexagon::HmxUnpackInPlaceOp>([&](auto op) {
-              return verifyRuntimeBufferPlacementAndAlignment(
-                  op, op.getTile(), "tile", IREE::Hexagon::kHmxAlignment,
-                  solver);
             })
             .Case<IREE::Hexagon::HmxAccSetupReadOp>([&](auto op) {
               return verifyAccSetupReadRuntimePreconditions(op, solver);

@@ -160,6 +160,12 @@ struct ConvertUnpackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxUnpackOp> {
                   ConversionPatternRewriter &rewriter) const override {
     Location loc = op.getLoc();
     Buffer source(op.getSource(), adaptor.getSource());
+    if (!op.getDest())
+      return replaceWithKernelCall(
+          rewriter, op, kHmxUnpackInPlaceFn,
+          {source.pointer(rewriter, loc, *getTypeConverter()),
+           createI32(rewriter, loc, *op.getRows()),
+           createI32(rewriter, loc, *op.getCols())});
     Buffer dest(op.getDest(), adaptor.getDest());
     int64_t batchRank = dest.type.getRank() - 2;
     bool singleTile = source.type.getRank() == IREE::Hexagon::kHmxTileRank;
@@ -183,22 +189,6 @@ struct ConvertUnpackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxUnpackOp> {
          singleTile ? createI32(rewriter, loc, 1)
                     : source.size(rewriter, loc, batchRank + 1),
          createI32(rewriter, loc, mode)});
-  }
-};
-
-struct ConvertUnpackInPlaceOp
-    : ConvertOpToLLVMPattern<IREE::Hexagon::HmxUnpackInPlaceOp> {
-  using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
-
-  LogicalResult
-  matchAndRewrite(IREE::Hexagon::HmxUnpackInPlaceOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    Buffer tile(op.getTile(), adaptor.getTile());
-    return replaceWithKernelCall(
-        rewriter, op, kHmxUnpackInPlaceFn,
-        {tile.pointer(rewriter, op.getLoc(), *getTypeConverter()),
-         createI32(rewriter, op.getLoc(), op.getRows()),
-         createI32(rewriter, op.getLoc(), op.getCols())});
   }
 };
 
@@ -263,10 +253,9 @@ void populateHexagonHmxToLLVMConversionPatterns(
       [](IREE::Hexagon::HmxAccType, SmallVectorImpl<Type> &) {
         return success();
       });
-  patterns.addWithLabel<ConvertUnpackInPlaceOp, ConvertPackOp, ConvertUnpackOp,
-                        ConvertAccSetupReadOp, ConvertAccZeroOp, ConvertMmaOp,
-                        ConvertAccReadOp>({"hexagon-hmx-to-llvm"},
-                                          typeConverter);
+  patterns.addWithLabel<ConvertPackOp, ConvertUnpackOp, ConvertAccSetupReadOp,
+                        ConvertAccZeroOp, ConvertMmaOp, ConvertAccReadOp>(
+      {"hexagon-hmx-to-llvm"}, typeConverter);
 }
 
 } // namespace mlir::iree_compiler::hexagon::codegen

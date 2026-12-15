@@ -226,7 +226,9 @@ def IREEHexagon_HmxPackOp :
     the sole operand is an aligned VTCM grid containing the compact matrix in
     its prefix. The kernel rearranges it in place and zero-pads boundary tiles.
     This form requires the exact padded grid and explicit logical rows and
-    columns. In both forms, dim 1 selects transposed packing.
+    columns before padding. For dim 0 the compact matrix has shape
+    [rows, cols]; for dim 1 its physical shape is [cols, rows]. A grid
+    dimension only gives the tile count, so it cannot identify a ragged edge.
   }];
 
   let arguments = (ins
@@ -252,34 +254,32 @@ def IREEHexagon_HmxUnpackOp :
                    [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Buffer form of hmx.tensor_unpack";
   let description = [{
-    Same semantics as `hmx.tensor_unpack`, on buffers. Reads `dest` only in
-    `accumulate` mode. Lowered to a call of an HMX unpack kernel, whose
-    argument contract (`checkHmxUnpackKernelCall`) the verifier checks
-    whenever the call is static.
+    With `outs`, reads the packed source grid and writes the logical matrix
+    in `dest`, whose shape supplies the extents. Accumulate also reads `dest`.
+
+    Without `outs`, overwrite unpacks the source grid into its own compact,
+    row-major f16 prefix. `rows` and `cols` give the logical output shape
+    before tile padding. For example, 31x33 and 32x64 both occupy a 1x2 tile
+    grid, but their compact row strides are 33 and 64 elements, respectively.
+    The grid must be privately writable and its packed contents dead after
+    the operation.
   }];
 
   let arguments = (ins
     AnyMemRef:$source,
-    AnyMemRef:$dest,
-    IREEHexagon_HmxReadoutModeProp:$mode
+    Optional<AnyMemRef>:$dest,
+    IREEHexagon_HmxReadoutModeProp:$mode,
+    OptionalAttr<I64Attr>:$rows,
+    OptionalAttr<I64Attr>:$cols
   );
 
   let results = (outs);
 
   let assemblyFormat = [{
-    `ins` `(` $source `:` type($source) `)` `outs` `(` $dest `:` type($dest) `)`
-    prop-dict attr-dict
+    `ins` `(` $source `:` type($source) `)`
+    (`outs` `(` $dest^ `:` type($dest) `)`)? prop-dict attr-dict
   }];
 
-  let hasVerifier = 1;
-}
-
-def IREEHexagon_HmxUnpackInPlaceOp : IREEHexagon_Op<"hmx.unpack_in_place"> {
-  let summary = "Unpack a readout grid into its compact row-major f16 prefix";
-  let arguments = (ins Arg<AnyMemRef, "aligned tile storage", [MemRead, MemWrite]>:$tile,
-      ConfinedAttr<I64Attr, [IntPositive]>:$rows,
-      ConfinedAttr<I64Attr, [IntPositive]>:$cols);
-  let assemblyFormat = "$tile prop-dict attr-dict `:` type($tile)";
   let hasVerifier = 1;
 }
 

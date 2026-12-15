@@ -55,6 +55,63 @@ def scale_residual(language_model: torch.nn.Module) -> None:
         layer.post_feedforward_layernorm.__class__ = _ResidualRMSNorm
 
 
+class _PatchLinear(torch.nn.Module):
+    # SigLIP's patch embedding, Conv2d(C, D, kernel=p, stride=p), as patches
+    # times a [D, C*p*p] matrix, with the conv's [N, D, H/p, W/p] output. The
+    # device runs this one conv in 45 s, the matmul in well under a second.
+    def __init__(self, conv: torch.nn.Conv2d) -> None:
+        super().__init__()
+        self.patch_size = conv.kernel_size[0]
+        self.weight = torch.nn.Parameter(
+            conv.weight.detach().flatten(1), requires_grad=False
+        )
+        self.bias = torch.nn.Parameter(conv.bias.detach(), requires_grad=False)
+
+    def forward(self, pixel_values: torch.Tensor) -> torch.Tensor:
+        n, c, h, w = pixel_values.shape
+        p = self.patch_size
+        rows, cols = h // p, w // p
+        patches = (
+            pixel_values.reshape(n, c, rows, p, cols, p)
+            .permute(0, 2, 4, 1, 3, 5)
+            .reshape(n, rows * cols, c * p * p)
+        )
+        out = torch.nn.functional.linear(patches, self.weight, self.bias)
+        return out.transpose(1, 2).reshape(n, -1, rows, cols)
+
+
+def _pad_mlp(mlp: torch.nn.Module, multiple: int = 128) -> None:
+    # Pads the MLP's intermediate size with zero units: gelu(0) = 0 and fc2
+    # gets zero weights there, so the output is unchanged. SigLIP's 4304
+    # (16 * 269) makes fc1's matmul 15x slower than fc2's on the device;
+    # 4352 runs at fc2's speed.
+    fc1, fc2 = mlp.fc1, mlp.fc2
+    size = fc1.out_features
+    padded = size + (-size % multiple)
+    if padded == size:
+        return
+    new_fc1 = torch.nn.Linear(fc1.in_features, padded, dtype=fc1.weight.dtype)
+    new_fc2 = torch.nn.Linear(padded, fc2.out_features, dtype=fc2.weight.dtype)
+    with torch.no_grad():
+        new_fc1.weight.zero_()
+        new_fc1.bias.zero_()
+        new_fc2.weight.zero_()
+        new_fc1.weight[:size] = fc1.weight
+        new_fc1.bias[:size] = fc1.bias
+        new_fc2.weight[:, :size] = fc2.weight
+        new_fc2.bias.copy_(fc2.bias)
+    mlp.fc1, mlp.fc2 = new_fc1, new_fc2
+
+
+def _speed_up_vision_tower(vision_tower: torch.nn.Module) -> None:
+    """Rewrites two parts of SigLIP that the device runs slowly; exact."""
+    vision = getattr(vision_tower, "vision_model", vision_tower)
+    embeddings = vision.embeddings
+    embeddings.patch_embedding = _PatchLinear(embeddings.patch_embedding)
+    for layer in vision.encoder.layers:
+        _pad_mlp(layer.mlp)
+
+
 class _ImageFeatures(torch.nn.Module):
     # Gemma3Model.get_image_features as a module, for VisionEncoder, with the
     # embeddings as prefill takes them: [tokens, hidden], in the scaled
@@ -63,6 +120,7 @@ class _ImageFeatures(torch.nn.Module):
         super().__init__()
         self.vision_tower = model.model.vision_tower
         self.projector = model.model.multi_modal_projector
+        _speed_up_vision_tower(self.vision_tower)
 
     def forward(self, pixel_values: torch.Tensor, return_dict: bool = True) -> Any:
         out = self.vision_tower(pixel_values=pixel_values, return_dict=True)

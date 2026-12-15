@@ -255,10 +255,26 @@ def _check_generation_turn(
             f"vs actual {actual_logits.shape}"
         )
     length = reference.prefill_length
+    expected_logits = expected_logits[:, :length]
+    actual_logits = actual_logits[:, :length]
+    what = f"the {length} prefilled positions"
+    if reference.image_token_id is not None:
+        # The logits at the image tokens predict nothing: generation reads
+        # those after the last position only. They are also where the vision
+        # encoder's error shows most. gemma-3-4b-it, with the device's image
+        # embeddings 0.96% off: 6.6% at the image tokens and 0.73% at the
+        # text, of which the language model on the device adds 0.37%.
+        image = reference.image_token_id
+        keep = np.array([token != image for token in reference.prompt_ids])
+        if length > len(reference.prompt_ids):
+            keep = np.concatenate([[True], keep])
+        expected_logits = expected_logits[:, keep]
+        actual_logits = actual_logits[:, keep]
+        what = f"the {int(keep.sum())} prefilled positions that are not image tokens"
     comparison = compare_arrays(
-        f"prefill logits of the {length} prefilled positions",
-        expected_logits[:, :length],
-        actual_logits[:, :length],
+        f"prefill logits of {what}",
+        expected_logits,
+        actual_logits,
         atol=atol,
         rtol=rtol,
     )

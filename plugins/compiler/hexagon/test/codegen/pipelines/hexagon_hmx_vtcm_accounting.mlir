@@ -331,3 +331,43 @@ hal.executable public @projection_wide_n {
     }
   }
 }
+
+// -----
+
+// Widening needs one f16 intermediate and a separate f32 store destination.
+// The chosen tile must fit the hard capacity after both are allocated.
+// CHECK-LABEL: HMX VTCM plan @widening_store
+// CHECK: estimated VTCM bytes: [[WIDEN:[0-9]+]]
+// CHECK: hal.executable.export public @widening_store
+// CHECK: vtcm_bytes = [[WIDEN]]>
+#layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, ReadOnly>, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>
+hal.executable public @widening_dispatch {
+  hal.executable.variant public @embedded_elf_hexagon target(<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>) {
+    hal.executable.export public @widening_store ordinal(0) layout(#layout) count(%arg0: !hal.device) -> (index, index, index) {
+      %x, %y, %z = iree_tensor_ext.dispatch.workgroup_count_from_slice()
+      hal.return %x, %y, %z : index, index, index
+    }
+    builtin.module {
+      func.func @widening_store() {
+        %cst = arith.constant 0.000000e+00 : f16
+        %c0 = arith.constant 0 : index
+        %5 = hal.interface.binding.subspan layout(#layout) binding(0) alignment(128) offset(%c0) flags("ReadOnly|Indirect") : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1024x16xf16>>
+        %6 = hal.interface.binding.subspan layout(#layout) binding(1) alignment(128) offset(%c0) flags(ReadOnly) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1536x16xf16>>
+        %7 = hal.interface.binding.subspan layout(#layout) binding(2) alignment(128) offset(%c0) flags(Indirect) : !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1024x1536xf32>>
+        %8 = iree_tensor_ext.dispatch.tensor.load %5, offsets = [0, 0], sizes = [1024, 16], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1024x16xf16>> -> tensor<1024x16xf16>
+        %9 = iree_tensor_ext.dispatch.tensor.load %6, offsets = [0, 0], sizes = [1536, 16], strides = [1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1536x16xf16>> -> tensor<1536x16xf16>
+        %10 = tensor.empty() : tensor<1024x1536xf32>
+        %11 = tensor.empty() : tensor<1024x1536xf16>
+        %12 = linalg.fill ins(%cst : f16) outs(%11 : tensor<1024x1536xf16>) -> tensor<1024x1536xf16>
+        %13 = linalg.matmul indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>] ins(%8, %9 : tensor<1024x16xf16>, tensor<1536x16xf16>) outs(%12 : tensor<1024x1536xf16>) -> tensor<1024x1536xf16>
+        %14 = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%13 : tensor<1024x1536xf16>) outs(%10 : tensor<1024x1536xf32>) {
+        ^bb0(%in: f16, %out: f32):
+          %15 = arith.extf %in : f16 to f32
+          linalg.yield %15 : f32
+        } -> tensor<1024x1536xf32>
+        iree_tensor_ext.dispatch.tensor.store %14, %7, offsets = [0, 0], sizes = [1024, 1536], strides = [1, 1] : tensor<1024x1536xf32> -> !iree_tensor_ext.dispatch.tensor<writeonly:tensor<1024x1536xf32>>
+        return
+      }
+    }
+  }
+}

@@ -41,6 +41,7 @@ from integration_tests.tool_paths import (
     RUNTIME_ZIP_TARGET,
     RUNTIME_ZIP_TRACY_TARGET,
     resolve_bazel_artifact,
+    resolve_host_iree_run_vlm,
 )
 
 
@@ -102,8 +103,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         help=(
             f"path to iree-run-vlm built for the host ({IREE_RUN_VLM_TARGET}), "
-            "which preprocesses a VLM's images for the reference. Resolved "
-            "with 'bazel cquery' when omitted."
+            "which preprocesses a VLM's images for the reference. Taken from "
+            "bazel-bin when omitted."
         ),
     )
     group.addoption(
@@ -305,9 +306,7 @@ def iree_encode_parameters(pytestconfig: pytest.Config) -> Path:
 
 @pytest.fixture(scope="session")
 def iree_run_vlm(pytestconfig: pytest.Config) -> Path:
-    return resolve_bazel_artifact(
-        IREE_RUN_VLM_TARGET, pytestconfig.getoption("--iree-run-vlm")
-    )
+    return resolve_host_iree_run_vlm(pytestconfig.getoption("--iree-run-vlm"))
 
 
 @pytest.fixture(scope="session")

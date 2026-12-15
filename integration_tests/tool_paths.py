@@ -78,3 +78,34 @@ def resolve_bazel_artifact(target: str, explicit: str | None) -> Path:
             f"'bazel build {target}' first."
         )
     return path
+
+
+def resolve_host_iree_run_vlm(explicit: str | None) -> Path:
+    """Return the host build of iree-run-vlm, preferring an explicitly given path.
+
+    Without a path, it is taken from bazel-bin, which holds only the host
+    build. bazel cquery is no use here: once //integration_tests:device_test_deps
+    is built, it also lists the Android builds, first.
+    """
+    target = IREE_RUN_VLM_TARGET
+    if explicit:
+        return resolve_bazel_artifact(target, explicit)
+    if shutil.which("bazel") is None:
+        raise ToolResolutionError(
+            f"{target}: no path given and bazel is not on PATH. Build the "
+            "target and pass its path with --iree-run-vlm."
+        )
+    query = subprocess.run(
+        ["bazel", "info", "bazel-bin"],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if query.returncode != 0:
+        raise ToolResolutionError(f"'bazel info bazel-bin' failed:\n{query.stderr}")
+    path = Path(query.stdout.strip()) / "tools" / "iree-run-vlm"
+    if not path.exists():
+        raise ToolResolutionError(
+            f"{target}: {path} does not exist. Run 'bazel build {target}' first."
+        )
+    return path

@@ -17,13 +17,13 @@
 * Its resize alone has to give PIL's Image.resize values exactly, bicubic and
   bilinear, downscaling and upscaling; this needs no HF files.
 
-The binary is //tools:iree-run-vlm, built for the host; without it (e.g. no
-bazel), the preprocessing tests are skipped. No device, no weights.
+The binary is //tools:iree-run-vlm built for the host, from --iree-run-vlm
+or resolved with bazel (conftest's iree_run_vlm fixture); without it the
+tests fail. No device, no weights.
 """
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -50,31 +50,6 @@ _IMAGES = [
     ("palette_1000x700", "P", 1000, 700),
     ("tiny_20x9", "RGB", 20, 9),
 ]
-
-
-@pytest.fixture(scope="module")
-def iree_run_vlm() -> Path:
-    # Not resolve_bazel_artifact: `bazel cquery` lists the binary in every
-    # configuration it was built in, the Android one of
-    # //integration_tests:device_test_deps too. bazel-bin holds the top-level,
-    # host configuration's.
-    target = "//tools:iree-run-vlm"
-    if shutil.which("bazel") is None:
-        pytest.skip(f"no host iree-run-vlm: no bazel to locate {target}")
-    query = subprocess.run(
-        ["bazel", "info", "bazel-bin"],
-        cwd=Path(__file__).resolve().parents[2],
-        capture_output=True,
-        text=True,
-    )
-    if query.returncode != 0:
-        pytest.skip(
-            f"no host iree-run-vlm: 'bazel info bazel-bin' failed:\n{query.stderr}"
-        )
-    path = Path(query.stdout.strip()) / "tools" / "iree-run-vlm"
-    if not path.exists():
-        pytest.skip(f"no host iree-run-vlm: run 'bazel build {target}' first")
-    return path
 
 
 @pytest.fixture(scope="module")

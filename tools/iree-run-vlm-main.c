@@ -238,8 +238,8 @@ iree_run_vlm_preprocess(const iree_run_vlm_t *vlm, iree_string_view_t path,
 // Turns
 //===----------------------------------------------------------------------===//
 
-// Builds a turn: with an image, preprocesses it, runs the vision function and
-// expands the image token in the prompt; without one, a text turn.
+// Builds a turn: preprocesses its image, runs the vision function and expands
+// the image token in the prompt.
 static iree_status_t iree_run_vlm_build_turn(void *user_data,
                                              iree_llm_cli_t *cli,
                                              iree_string_view_t text,
@@ -249,7 +249,11 @@ static iree_status_t iree_run_vlm_build_turn(void *user_data,
   const iree_string_view_t path =
       iree_llm_image_config_file(&vlm->image, index);
   if (iree_string_view_is_empty(path)) {
-    return iree_llm_cli_build_text_turn(cli, text, index, out_turn);
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "prompt %zu has no image; every prompt needs one (--image, or "
+        "`/image PATH` with --interactive).",
+        index + 1);
   }
   iree_allocator_t host_allocator = vlm->image.host_allocator;
   const iree_host_size_t image_index = vlm->image_index++;
@@ -379,8 +383,7 @@ int main(int argc, char **argv) {
       "  iree-run-vlm --device=hexagon --module=model.vmfb \\\n"
       "      --hf_dir=hf --chat_template=chat_template.txt \\\n"
       "      --image_prompt='<|vision_start|>{image_token}<|vision_end|>' \\\n"
-      "      --image=photo.png --prompt=\"Describe this image.\" \\\n"
-      "      --prompt=\"What color is it?\"\n"
+      "      --image=photo.png --prompt=\"Describe this image.\"\n"
       "\n"
       "--print_config shows the\n"
       "effective preprocessing; --preprocess_only only writes the pixel\n"

@@ -263,6 +263,39 @@ iree_hexagon_hmx_pack_row_pair(const _Float16 *first, const _Float16 *second,
 }
 
 //===----------------------------------------------------------------------===//
+// Register transforms of a row pair.
+//
+// A packed tile holds one vector per row pair, the two rows interleaved. For
+// one column tile that is a single vshuff or vdeal of the joined 64-byte rows.
+// Two adjacent column tiles share whole 128-byte row vectors:
+//
+//   row 0: a0 a1 .. a31 | b0 b1 .. b31      left:  a0 c0 a1 c1 .. a31 c31
+//   row 1: c0 c1 .. c31 | d0 d1 .. d31      right: b0 d0 b1 d1 .. b31 d31
+//
+// These helpers see registers only. Which addresses are read and written, and
+// in which order when the two overlap, is up to the caller.
+//===----------------------------------------------------------------------===//
+
+// Packs two row vectors into the left (low) and right (high) tile's vector.
+static inline HVX_VectorPair
+iree_hexagon_hmx_interleave_row_pair(HVX_Vector row0, HVX_Vector row1) {
+  HVX_VectorPred lo = iree_hexagon_hmx_lanes_below(64);
+  HVX_Vector left = Q6_V_vmux_QVV(lo, row0, Q6_V_vror_VR(row1, 64));
+  HVX_Vector right = Q6_V_vmux_QVV(lo, Q6_V_vror_VR(row0, 64), row1);
+  return Q6_W_vcombine_VV(Q6_Vh_vshuff_Vh(right), Q6_Vh_vshuff_Vh(left));
+}
+
+// The inverse: the left and right tile's vectors to row 0 (low) and 1 (high).
+static inline HVX_VectorPair
+iree_hexagon_hmx_deinterleave_row_pair(HVX_Vector left, HVX_Vector right) {
+  HVX_VectorPred lo = iree_hexagon_hmx_lanes_below(64);
+  left = Q6_Vh_vdeal_Vh(left);
+  right = Q6_Vh_vdeal_Vh(right);
+  return Q6_W_vcombine_VV(Q6_V_vmux_QVV(lo, Q6_V_vror_VR(left, 64), right),
+                          Q6_V_vmux_QVV(lo, left, Q6_V_vror_VR(right, 64)));
+}
+
+//===----------------------------------------------------------------------===//
 // Pack.
 //===----------------------------------------------------------------------===//
 
@@ -976,25 +1009,22 @@ static inline void iree_hexagon_hmx_permute_two_columns(HVX_Vector *v,
 }
 
 static void iree_hexagon_hmx_pack_two_columns(HVX_Vector *v) {
-  HVX_VectorPred lo = iree_hexagon_hmx_lanes_below(64);
   for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p) {
-    HVX_Vector even = v[2 * p], odd = v[2 * p + 1];
-    HVX_Vector left = Q6_V_vmux_QVV(lo, even, Q6_V_vror_VR(odd, 64));
-    HVX_Vector right = Q6_V_vmux_QVV(lo, Q6_V_vror_VR(even, 64), odd);
-    v[2 * p] = Q6_Vh_vshuff_Vh(left);
-    v[2 * p + 1] = Q6_Vh_vshuff_Vh(right);
+    HVX_VectorPair tiles =
+        iree_hexagon_hmx_interleave_row_pair(v[2 * p], v[2 * p + 1]);
+    v[2 * p] = Q6_V_lo_W(tiles);
+    v[2 * p + 1] = Q6_V_hi_W(tiles);
   }
   iree_hexagon_hmx_permute_two_columns(v, false);
 }
 
 static void iree_hexagon_hmx_unpack_two_columns(HVX_Vector *v) {
   iree_hexagon_hmx_permute_two_columns(v, true);
-  HVX_VectorPred lo = iree_hexagon_hmx_lanes_below(64);
   for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p) {
-    HVX_Vector left = Q6_Vh_vdeal_Vh(v[2 * p]);
-    HVX_Vector right = Q6_Vh_vdeal_Vh(v[2 * p + 1]);
-    v[2 * p] = Q6_V_vmux_QVV(lo, left, Q6_V_vror_VR(right, 64));
-    v[2 * p + 1] = Q6_V_vmux_QVV(lo, Q6_V_vror_VR(left, 64), right);
+    HVX_VectorPair rows =
+        iree_hexagon_hmx_deinterleave_row_pair(v[2 * p], v[2 * p + 1]);
+    v[2 * p] = Q6_V_lo_W(rows);
+    v[2 * p + 1] = Q6_V_hi_W(rows);
   }
 }
 

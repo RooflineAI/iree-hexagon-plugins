@@ -733,7 +733,8 @@ static iree_status_t iree_hal_hexagon_device_create_executable_cache(
 
   return iree_hal_hexagon_executable_cache_create(
       identifier, iree_hal_device_host_allocator(base_device),
-      device->rpc_session_handle, out_executable_cache);
+      device->rpc_session_handle, device->options.keep_executable_files,
+      out_executable_cache);
 }
 
 static iree_status_t iree_hal_hexagon_device_import_file(

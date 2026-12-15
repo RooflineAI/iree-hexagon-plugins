@@ -7,8 +7,8 @@
 """Locating the artifacts these tests drive.
 
 The device suite runs under plain pytest, so the normal path is that each of
-`iree-compile`, `iree-encode-parameters`, the runtime zip, the device-tools zip
-and `ld.lld` arrives as a command-line option and this module only checks that
+`iree-compile`, `iree-encode-parameters`, the host `iree-run-vlm`, the runtime
+zip, the device-tools zip and `ld.lld` arrives as a command-line option and this module only checks that
 it exists.
 
 When an option is omitted the path is resolved with
@@ -27,6 +27,8 @@ IREE_ENCODE_PARAMETERS_TARGET = "@iree//tools:iree-encode-parameters"
 RUNTIME_ZIP_TARGET = "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android"
 LLD_TARGET = "@llvm-project//lld:ld.lld"
 DEVICE_TOOLS_TARGET = "//integration_tests/device/tools:device_tools_aarch64_android"
+# Built for the host: preprocesses a VLM's images for the reference.
+IREE_RUN_VLM_TARGET = "//tools:iree-run-vlm"
 RUNTIME_ZIP_TRACY_TARGET = (
     "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android_tracy"
 )
@@ -74,5 +76,36 @@ def resolve_bazel_artifact(target: str, explicit: str | None) -> Path:
         raise ToolResolutionError(
             f"{target} resolves to {path}, which does not exist. Run "
             f"'bazel build {target}' first."
+        )
+    return path
+
+
+def resolve_host_iree_run_vlm(explicit: str | None) -> Path:
+    """Return the host build of iree-run-vlm, preferring an explicitly given path.
+
+    Without a path, it is taken from bazel-bin, which holds only the host
+    build. bazel cquery is no use here: once //integration_tests:device_test_deps
+    is built, it also lists the Android builds, first.
+    """
+    target = IREE_RUN_VLM_TARGET
+    if explicit:
+        return resolve_bazel_artifact(target, explicit)
+    if shutil.which("bazel") is None:
+        raise ToolResolutionError(
+            f"{target}: no path given and bazel is not on PATH. Build the "
+            "target and pass its path with --iree-run-vlm."
+        )
+    query = subprocess.run(
+        ["bazel", "info", "bazel-bin"],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if query.returncode != 0:
+        raise ToolResolutionError(f"'bazel info bazel-bin' failed:\n{query.stderr}")
+    path = Path(query.stdout.strip()) / "tools" / "iree-run-vlm"
+    if not path.exists():
+        raise ToolResolutionError(
+            f"{target}: {path} does not exist. Run 'bazel build {target}' first."
         )
     return path

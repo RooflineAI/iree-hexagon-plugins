@@ -1,0 +1,50 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(
+    default_visibility = ["//visibility:public"],
+    features = ["layering_check"],
+    licenses = [],
+)
+
+# VLM support for the engine: runs a VLM's vision function, whose results
+# prefill takes. Reads no flags, like the engine.
+cc_library(
+    name = "vlm",
+    srcs = ["vlm.c"],
+    hdrs = ["vlm.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        "//tools/llm:engine",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/hal",
+        "@iree//runtime/src/iree/modules/hal:types",
+        "@iree//runtime/src/iree/tooling:function_util",
+        "@iree//runtime/src/iree/vm",
+    ],
+)
+
+# The VLM flags: which prompts take an image, its preprocessing (the
+# //tools/image:image_flags over --hf_dir's image processor) and how the model
+# takes it, in one struct, for the tools that take images.
+cc_library(
+    name = "vlm_flags",
+    srcs = ["vlm_flags.c"],
+    hdrs = ["vlm_flags.h"],
+    strip_include_prefix = "/tools",
+    deps = [
+        "//tools/image",
+        "//tools/image:image_flags",
+        "//tools/llm:cli",
+        "//tools/llm:hf_config",
+        "//tools/llm:tokenizer",
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/tooling:flags",
+        "@iree//runtime/src/iree/tokenizer",
+    ],
+)

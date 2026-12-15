@@ -48,6 +48,7 @@ add_subdirectory(plugins)
 
 # Host-side runtime tools (iree-run-llm); the DSP tree has no use for them.
 if(NOT IREE_HEXAGON_MLIR_DSP_BUILD)
+  include("${CMAKE_CURRENT_LIST_DIR}/cmake/Stb.cmake")
   add_subdirectory(tools)
 endif()
 

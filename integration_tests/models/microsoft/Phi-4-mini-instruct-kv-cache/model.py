@@ -11,7 +11,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import AutoModelForCausalLM
 
-from integration_tests.models.kv_cache import KvCacheLM
+from integration_tests.models.kv_cache.llm import KvCacheLM
 
 _MODEL_ID = "microsoft/Phi-4-mini-instruct"
 _REVISION = "cfbefacb99257ffa30c83adab238a50856ac3083"

@@ -239,7 +239,7 @@ Value createSlot(OpBuilder &builder, Location loc, Value iv, int64_t lb,
 }
 
 /// Returns the number of elements of `vtcmView`, the VTCM side of a transfer.
-/// Only the number of rows may be dynamic (see getDMAShape).
+/// Only the number of rows may be dynamic (see getSingleDMAShape).
 Value createNumElements(OpBuilder &builder, Location loc, Value vtcmView,
                         const DMAShape &shape) {
   auto type = cast<MemRefType>(vtcmView.getType());

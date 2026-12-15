@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "hexagon/CodeGen/DMAShape.h"
 #include "hexagon/CodeGen/Passes.h"
 #include "hexagon/Common/Common.h"
 
@@ -38,26 +39,7 @@ namespace {
 using ::mlir::hexagon::DEFAULT_DDR_ADDRESS_SPACE;
 using ::mlir::hexagon::VTCM_ADDRESS_SPACE;
 
-// Limits of the UserDMA descriptors (UserDMADescriptors.h): the length of a
-// 1D transfer has 24 bits; the width, height and strides of a 2D transfer
-// have 16 bits each. The runtime rejects longer 1D transfers and copies wider
-// 2D transfers row by row, synchronously.
-constexpr int64_t kMax1DTransferBytes = 0xFFFFFF;
-constexpr int64_t kMax2DFieldValue = 0xFFFF;
-
 constexpr int64_t kNumBuffers = 2;
-
-/// A copy between DDR and VTCM as one memref.dma_start, in the form
-/// hexagon-mlir's DMAToLLVM lowers (see createDMAStartOp in
-/// DMATransferUtil.cpp): either one contiguous transfer, or rows of `width`
-/// elements that are `stride` elements apart in DDR and dense in VTCM. The
-/// number of rows of a ragged tile is only known at runtime; `maxElements`
-/// bounds the number of elements by the size of the VTCM buffer.
-struct DMAShape {
-  int64_t maxElements = 0;
-  std::optional<int64_t> stride;
-  int64_t width = 0;
-};
 
 /// A DDR <-> VTCM copy in the body of a tile loop, staged through `buffer`,
 /// a VTCM allocation outside of the loop. The VTCM side of the copy is the
@@ -100,64 +82,6 @@ memref::AllocOp getStagingBuffer(Value vtcmValue) {
   while (auto subview = vtcmValue.getDefiningOp<memref::SubViewOp>())
     vtcmValue = subview.getSource();
   return vtcmValue.getDefiningOp<memref::AllocOp>();
-}
-
-/// Returns the static row stride of a rank 1 or 2 memref whose rows are dense
-/// (i.e. whose innermost stride is 1), or nullopt. A rank 1 memref is one
-/// row. A single row has no row stride either; its rows are dense.
-std::optional<int64_t> getRowStride(MemRefType type) {
-  SmallVector<int64_t> strides;
-  int64_t offset;
-  if (failed(type.getStridesAndOffset(strides, offset)) || strides.back() != 1)
-    return std::nullopt;
-  int64_t width = type.getShape().back();
-  if (type.getRank() == 1 || type.getDimSize(0) == 1)
-    return width;
-  if (ShapedType::isDynamic(strides.front()))
-    return std::nullopt;
-  return strides.front();
-}
-
-/// Returns how the copy between `ddrType` and `vtcmType`, a view of
-/// `bufferType`, is issued as a single asynchronous DMA, or nullopt if it
-/// can't be one. Only the number of rows may be dynamic: it is then bounded
-/// by the size of the buffer.
-std::optional<DMAShape> getDMAShape(MemRefType ddrType, MemRefType vtcmType,
-                                    MemRefType bufferType) {
-  for (MemRefType type : {ddrType, vtcmType}) {
-    if (type.getRank() < 1 || type.getRank() > 2 ||
-        ShapedType::isDynamic(type.getShape().back()))
-      return std::nullopt;
-  }
-  if (!bufferType.hasStaticShape())
-    return std::nullopt;
-  Type elementType = ddrType.getElementType();
-  if (elementType != vtcmType.getElementType() || !elementType.isIntOrFloat() ||
-      elementType.getIntOrFloatBitWidth() % 8 != 0)
-    return std::nullopt;
-  int64_t elementBytes = elementType.getIntOrFloatBitWidth() / 8;
-  int64_t maxElements = vtcmType.hasStaticShape() ? vtcmType.getNumElements()
-                                                  : bufferType.getNumElements();
-  int64_t width = vtcmType.getShape().back();
-  if (maxElements == 0 || ddrType.getShape().back() != width)
-    return std::nullopt;
-  // The lowering takes the row stride in VTCM to be the width.
-  if (getRowStride(vtcmType) != width)
-    return std::nullopt;
-
-  std::optional<int64_t> stride = getRowStride(ddrType);
-  if (!stride || *stride < width)
-    return std::nullopt;
-  if (*stride == width) {
-    if (maxElements * elementBytes > kMax1DTransferBytes)
-      return std::nullopt;
-    return DMAShape{maxElements, std::nullopt, 0};
-  }
-  if (width * elementBytes > kMax2DFieldValue ||
-      maxElements / width > kMax2DFieldValue ||
-      *stride * elementBytes > kMax2DFieldValue)
-    return std::nullopt;
-  return DMAShape{maxElements, *stride, width};
 }
 
 /// Returns the ops of `body` that compute `values`, in program order.
@@ -243,9 +167,9 @@ FailureOr<TileLoopTransfers> analyzeTileLoop(scf::ForOp loop) {
                               << copy << "\n");
       return failure();
     }
-    std::optional<DMAShape> shape =
-        getDMAShape(cast<MemRefType>(ddrValue.getType()),
-                    cast<MemRefType>(vtcmValue.getType()), buffer.getType());
+    std::optional<DMAShape> shape = getSingleDMAShape(
+        cast<MemRefType>(ddrValue.getType()),
+        cast<MemRefType>(vtcmValue.getType()), buffer.getType());
     if (!shape) {
       LLVM_DEBUG(llvm::dbgs()
                  << "not a single asynchronous DMA: " << copy << "\n");
@@ -315,7 +239,7 @@ Value createSlot(OpBuilder &builder, Location loc, Value iv, int64_t lb,
 }
 
 /// Returns the number of elements of `vtcmView`, the VTCM side of a transfer.
-/// Only the number of rows may be dynamic (see getDMAShape).
+/// Only the number of rows may be dynamic (see getSingleDMAShape).
 Value createNumElements(OpBuilder &builder, Location loc, Value vtcmView,
                         const DMAShape &shape) {
   auto type = cast<MemRefType>(vtcmView.getType());

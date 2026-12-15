@@ -10,7 +10,7 @@ jobs:
     # stacked PRs, so check the base ref here. Every other job depends on this
     # one and is skipped along with it, and gatekeeper fails the run.
     if: github.event_name != 'pull_request' || github.event.pull_request.base.ref == 'main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
       - name: Install UV
@@ -221,6 +221,7 @@ jobs:
           .venv/bin/pytest integration_tests/ -v -rA ${TEST_MARKS:+-m "$TEST_MARKS"} \
           --iree-compile=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-compile \
           --iree-encode-parameters=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-encode-parameters \
+          --iree-run-vlm=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-run-vlm \
           --runtime-zip=build-artifacts/hexagon_runtime_aarch64_android.zip \
           --runtime-zip-tracy=build-artifacts/hexagon_runtime_aarch64_android_tracy.zip \
           --device-tools-zip=test-tools/device_tools_aarch64_android.zip \
@@ -358,7 +359,7 @@ jobs:
     # be merged together with the PR below it. The required check is
     # "ci / gatekeeper".
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - name: gatekeeper
         env:

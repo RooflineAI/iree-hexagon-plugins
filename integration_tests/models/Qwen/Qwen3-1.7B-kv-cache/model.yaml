@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-# Qwen/Qwen3-1.7B exported for token generation (see models/kv_cache.py): `prefill` on
+# Qwen/Qwen3-1.7B exported for token generation (see models/kv_cache/llm.py): `prefill` on
 # the prompt, and `decode` of the next token against prefill's KV cache, both
 # with dynamic sequence lengths. Tolerances are copied from Qwen/Qwen3-1.7B.
 dtype: float16
@@ -35,3 +35,8 @@ generation:
 # The weights go to a parameter archive kept on the phone, so a run only
 # pushes them when they change.
 weights: [external]
+# Skipped: CI runs the larger sibling Qwen/Qwen3-4B-kv-cache, which has
+# the same architecture, so this entry adds little coverage there. It stays
+# for development, as a faster model to reproduce and bisect a failure on:
+# run it with --run-skipped.
+skip: "smaller sibling of Qwen/Qwen3-4B-kv-cache, which CI runs; use --run-skipped"

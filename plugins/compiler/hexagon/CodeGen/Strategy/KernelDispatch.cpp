@@ -18,8 +18,12 @@ LogicalResult initHexagonLaunchConfig(FunctionOpInterface funcOp) {
   // Halving the budget is conservative: loop-invariant operands are not
   // doubled.
   options.doubleBuffering = isHexagonDoubleBufferingEnabled();
+  options.doubleBufferOuterTileLoops =
+      isHexagonDoubleBufferingOfOuterTileLoopsEnabled();
   if (options.doubleBuffering)
     options.vtcmTileBudgetBytes /= 2;
+  options.hmxVTCMTileBudgetBytes = getHexagonHmxVTCMTileBudgetBytes();
+  options.vtcmCapacityBytes = getHexagonVTCMCapacityBytes();
   return planning::configureDispatch(funcOp, options);
 }
 

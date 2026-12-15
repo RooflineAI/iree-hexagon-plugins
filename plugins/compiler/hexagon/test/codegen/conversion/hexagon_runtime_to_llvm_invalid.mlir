@@ -127,28 +127,3 @@ func.func @reject_conflicting_vtcm_alloc_declaration_hexagonmem() {
   hexagonmem.dealloc %buf : memref<4xf32, 1>
   return
 }
-
-// -----
-
-// Batched packs and unpacks and the new read-out modes have no runtime
-// lowering yet: they fail here instead of reaching the single-matrix kernels.
-func.func private @reject_unlowered_batched_pack(
-    %source: memref<2x32x32xf16, 1>,
-    %dest: memref<2x1x1x16x32x2xf16, 1>) {
-  // expected-error @+2 {{a batched HMX pack has no runtime lowering yet}}
-  // expected-error @+1 {{failed to legalize operation 'iree_hexagon.hmx.pack'}}
-  iree_hexagon.hmx.pack ins(%source : memref<2x32x32xf16, 1>)
-      outs(%dest : memref<2x1x1x16x32x2xf16, 1>) <dim = 0>
-  return
-}
-
-// -----
-
-func.func private @reject_unlowered_overwrite_unpack(
-    %source: memref<16x32x2xf16, 1>, %dest: memref<32x32xf32, 1>) {
-  // expected-error @+2 {{a batched, overwrite or narrow HMX unpack has no runtime lowering yet}}
-  // expected-error @+1 {{failed to legalize operation 'iree_hexagon.hmx.unpack'}}
-  iree_hexagon.hmx.unpack ins(%source : memref<16x32x2xf16, 1>)
-      outs(%dest : memref<32x32xf32, 1>) <mode = overwrite>
-  return
-}

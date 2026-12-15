@@ -216,15 +216,26 @@ static FailureOr<Operation *> tileRootAndFuseProducerConsumer(
   tileAndFuseOptions.cleanupPatterns =
       FrozenRewritePatternSet(std::move(cleanupPatterns));
 
+  llvm::SmallDenseSet<Value, 2> packsToFuse;
+  if (tilingLevel == IREE::Hexagon::TilingLevel::HmxTiles) {
+    auto unpack =
+        dyn_cast<IREE::Hexagon::TensorHmxUnpackOp>(rootOp.getOperation());
+    auto matmul = unpack
+                      ? unpack.getSource()
+                            .getDefiningOp<IREE::Hexagon::TensorHmxMatmulOp>()
+                      : nullptr;
+    auto config = getLoweringConfig<IREE::Hexagon::LoweringConfigAttr>(rootOp);
+    if (matmul && config && config.getPackAtHmx())
+      for (int64_t index : config.getPackAtHmx().asArrayRef())
+        packsToFuse.insert(matmul->getOperand(index));
+  }
   scf::SCFTileAndFuseOptions::ControlFnTy controlFn =
       [&](tensor::ExtractSliceOp candidateSliceOp, OpResult originalProducer,
           bool isDestinationOperand)
       -> std::optional<scf::SCFTileAndFuseOptions::ControlFnResult> {
     Operation *owner = originalProducer.getOwner();
-    // Pack placement is decided where the packs are created: a pack fused into
-    // the HMX output-tile loop would pack the same tiles of A (or B) again for
-    // every tile of N (or M). So HMX packs stay where they are.
-    if (isa<IREE::Hexagon::TensorHmxPackOp>(owner)) {
+    if (isa<IREE::Hexagon::TensorHmxPackOp>(owner) &&
+        !packsToFuse.contains(originalProducer)) {
       return std::nullopt;
     }
     bool yieldProducerReplacement = yieldReplacementsFor.contains(owner);

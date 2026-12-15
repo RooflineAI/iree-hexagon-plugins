@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-# google/gemma-3-1b-it exported for token generation (see models/kv_cache.py): `prefill` on
+# google/gemma-3-1b-it exported for token generation (see models/kv_cache/llm.py): `prefill` on
 # the prompt, and `decode` of the next token against prefill's KV cache, both
 # with dynamic sequence lengths. Tolerances are copied from google/gemma-3-1b-it.
 dtype: float16

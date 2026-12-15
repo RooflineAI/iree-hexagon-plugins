@@ -10,7 +10,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import AutoModelForCausalLM
 
-from integration_tests.models.kv_cache import KvCacheLM
+from integration_tests.models.kv_cache.llm import KvCacheLM
 
 _MODEL_ID = "HuggingFaceTB/SmolLM2-135M"
 _REVISION = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"

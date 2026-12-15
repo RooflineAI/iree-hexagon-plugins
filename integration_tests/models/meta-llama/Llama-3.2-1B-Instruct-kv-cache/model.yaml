@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-# meta-llama/Llama-3.2-1B-Instruct exported for token generation (see models/kv_cache.py): `prefill` on
+# meta-llama/Llama-3.2-1B-Instruct exported for token generation (see models/kv_cache/llm.py): `prefill` on
 # the prompt, and `decode` of the next token against prefill's KV cache, both
 # with dynamic sequence lengths. Tolerances are copied from meta-llama/Llama-3.2-1B-Instruct.
 dtype: float16

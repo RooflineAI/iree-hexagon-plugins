@@ -29,6 +29,7 @@ hexagon_plugin_library(
         "@llvm-project//mlir:BufferizationDialect",
         "@llvm-project//mlir:BufferizationInterfaces",
         "@llvm-project//mlir:BufferizationTransforms",
+        "@llvm-project//mlir:MemRefDialect",
     ],
 )
 
@@ -54,6 +55,15 @@ hexagon_plugin_library(
         "@llvm-project//llvm:Support",
         "@llvm-project//mlir:IR",
     ],
+    strip_include_prefix = "/plugins/compiler",
+    deps = [],
+)
+
+hexagon_plugin_library(
+    name = "DMAShape",
+    srcs = ["DMAShape.cpp"],
+    hdrs = ["DMAShape.h"],
+    hdr_deps = ["@llvm-project//mlir:IR"],
     strip_include_prefix = "/plugins/compiler",
     deps = [],
 )
@@ -109,6 +119,7 @@ hexagon_plugin_library(
     ],
     strip_include_prefix = "/plugins/compiler",
     deps = [
+        ":DMAShape",
         ":TargetConfig",
         "//plugins/compiler/hexagon/CodeGen/IR:HexagonIR",
         "//plugins/runtime/hexagon/dsp/rt:vtcm_allocation",
@@ -287,12 +298,14 @@ hexagon_plugin_library(
     ],
     strip_include_prefix = "/plugins/compiler",
     deps = [
+        ":DMAShape",
         ":DispatchPlanner",
         ":HexagonABIToLLVM",
         ":HexagonRuntimeLinking",
         ":PassesIncGen",
         ":TargetConfig",
         "//plugins/compiler/hexagon/CodeGen/IR:HexagonIR",
+        "//plugins/runtime/hexagon/dsp/ukernel/hmx:hmx_abi",
         "@hexagon-mlir//qcom_hexagon_backend:HexagonLoweringSupport",
         "@llvm-project//mlir:AsyncDialect",
         "@llvm-project//mlir:AsyncToLLVM",

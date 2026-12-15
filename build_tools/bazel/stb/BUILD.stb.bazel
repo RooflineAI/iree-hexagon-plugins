@@ -1,0 +1,18 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# BUILD file of @stb, the third-party/stb submodule (MODULE.bazel).
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# stb_image.h only, as a header: whoever uses it compiles the implementation
+# once, with STB_IMAGE_IMPLEMENTATION and its own STBI_* options.
+cc_library(
+    name = "stb_image",
+    hdrs = ["stb_image.h"],
+    includes = ["."],
+    visibility = ["//visibility:public"],
+)

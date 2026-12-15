@@ -22,6 +22,16 @@ Hexagon DMA/HexKL/HexagonMem symbols and the generic helper symbols used by the
 lowering (`malloc`, `free`, `memrefCopy`) are resolved natively by the DSP
 dynamic loader from `libhexagon_dsp_skel.so`.
 
+## Executable Files
+
+To load an executable, the host writes its Hexagon shared object to
+`$TMPDIR/iree-run-module-hexagon-XXXXXX.so` (`/tmp` if `TMPDIR` is not set),
+and the DSP `dlopen`s it from there. By default, the file is deleted as soon as
+the DSP has loaded it, so no files are left behind if the process is killed.
+With `--hexagon_keep_executable_files` (device option `keep_executable_files`),
+the file is kept until the executable is destroyed, e.g. for tools that read
+kernel symbols from it.
+
 ## Building
 
 The Hexagon SDK contains x86_64 binaries. The target device is an Android phone

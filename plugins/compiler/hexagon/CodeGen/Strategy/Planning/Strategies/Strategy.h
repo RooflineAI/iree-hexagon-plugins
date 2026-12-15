@@ -16,6 +16,7 @@
 #include <optional>
 
 namespace mlir::linalg {
+class GenericOp;
 class LinalgOp;
 } // namespace mlir::linalg
 
@@ -36,6 +37,21 @@ bool isHmxCandidateContraction(linalg::LinalgOp op);
 /// The batch dimension is dropped before packing, so its position does not
 /// matter.
 bool isHmxLowerableMatmul(linalg::LinalgOp op);
+
+/// Layout permutation for a pure f16 truncating copy that preserves the
+/// innermost matrix axis. Forwarding also requires a dense VTCM destination.
+AffineMap getHmxTruncatingCopyMap(linalg::GenericOp generic);
+
+/// Layout and padded packing extents for one named HMX matmul tile.
+struct HmxMatmulTile {
+  int64_t batchRank, batch, lhsInterleaveDim, rhsInterleaveDim;
+  int64_t mUpperBound, nUpperBound, kUpperBound;
+};
+
+/// Validate a planned tile (sizes in iteration order) or the realized tensor
+/// operands after VTCM tiling. The latter must prove every packing extent.
+FailureOr<HmxMatmulTile> getHmxMatmulTile(linalg::LinalgOp op,
+                                          ArrayRef<int64_t> plannedSizes = {});
 
 /// A dispatch strategy selector has three outcomes:
 ///   - success(nullopt): it does not apply;

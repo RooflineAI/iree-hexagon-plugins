@@ -39,9 +39,18 @@ def HexagonAnnotateDispatchResourcesPass :
     needing all of VTCM. A heap allocation still inside a loop (a loop op or
     a control-flow cycle) is an error: HoistStaticallyBoundAllocations should
     have moved it out, and counting it once would not bound the peak.
+
+    A bounded `vtcm_bytes` above `vtcm-capacity-bytes` is an error: the DSP
+    runtime aborts a dispatch that declares more VTCM than its pool holds.
   }];
   let dependentDialects = [
     "IREE::Hexagon::IREEHexagonDialect",
+  ];
+  let options = [
+    Option<"vtcmCapacityBytes", "vtcm-capacity-bytes", "int64_t",
+           /*default=*/"8 * 1024 * 1024",
+           "VTCM bytes of the target. A dispatch that declares more is an "
+           "error.">,
   ];
 }
 
@@ -64,11 +73,14 @@ def HexagonConvertMatmulToHmxPass :
     InterfacePass<"iree-hexagon-convert-matmul-to-hmx",
                   "mlir::FunctionOpInterface"> {
   let summary = [{
-      Convert eligible f16 linalg.matmul operations into tensor-level HMX ops.
-      Runs after VTCM tiling and before HMX tile-grid tiling. Inputs and output
-      must originate from Hexagon VTCM staging operations. Static, ragged, and
-      bounded dynamic dimensions are padded to complete HMX tiles by the pack
-      kernels. Results may be f16 or f32.
+      Convert eligible f16 linalg.matmul and linalg.batch_matmul operations
+      into tensor-level HMX ops. Runs after VTCM tiling, inside its loop nest,
+      and before HMX tile-grid tiling, so operands are slices of values staged
+      into VTCM. Static, ragged, and bounded dynamic dimensions are padded to
+      complete HMX tiles by the pack kernels. Results may be f16 or f32.
+      Decides each read-out's mode: with a +0.0 fill init and K whole, an f32
+      result is overwritten and a result only rounded to f16 is narrowed (its
+      truncf absorbed), the fill erased; otherwise it accumulates.
   }];
 }
 
@@ -333,6 +345,14 @@ def HexagonCoalesceVTCMLoopsPass :
       they are. Every loop that directly stages tiles is marked with
       `iree_hexagon.vtcm_tile_loop` for iree-hexagon-pipeline-vtcm-transfers.
 
+      VTCM tiling initially stages both matmul inputs inside one scf.forall.
+      After it becomes nested M and N loops, OptimizeTensorInsertExtractSlices
+      can hoist the A slice and its stage_to_vtcm out of N: A[m, :] is reused
+      across N tiles, while B[:, n] changes with N and stays in the inner loop.
+      Bufferization materializes the copies at these levels. The outer-tile-loops
+      option controls whether to prefetch the next outer tile into a second
+      buffer. Hoisting and reuse also apply with outer prefetch disabled.
+
       A band is only marked if its loops carry nothing but the DDR result
       from one iteration to the next. This guarantees that a VTCM buffer of
       the tile never holds data of a previous tile, which is what makes
@@ -391,7 +411,7 @@ def HexagonPipelineVTCMTransfersPass :
   }];
   let options = [
     Option<"pipelineOuterTileLoops", "outer-tile-loops", "bool",
-           /*default=*/"false",
+           /*default=*/"true",
            "Also double-buffer the tile loops that contain another tile loop, "
            "e.g. the M loop of an HMX matmul tiled in M and N. Its prefetch "
            "is issued before the inner loop, so the first load of the inner "

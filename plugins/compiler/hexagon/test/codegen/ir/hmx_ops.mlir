@@ -87,12 +87,12 @@ func.func @tensor_ops(
 
 // -----
 
-// Batched operands, and each read-out mode.
+// Batched operands and overwrite into both destination element types.
 // CHECK-LABEL: func.func @batched_tensor_ops(
 // CHECK: iree_hexagon.hmx.tensor_pack {{.*}} <dim = 1>
 // CHECK: iree_hexagon.hmx.tensor_matmul {{.*}}
-// CHECK: iree_hexagon.hmx.tensor_unpack {{.*}} <mode = overwrite>
-// CHECK: iree_hexagon.hmx.tensor_unpack {{.*}} <mode = narrow>
+// CHECK: iree_hexagon.hmx.tensor_unpack {{.*}} <mode = overwrite> -> tensor<2x32x64xf32>
+// CHECK: iree_hexagon.hmx.tensor_unpack {{.*}} <mode = overwrite> -> tensor<2x32x64xf16>
 func.func @batched_tensor_ops(
     %bt: tensor<2x64x96xf16>,
     %b_grid: tensor<2x3x2x16x32x2xf16>,
@@ -111,8 +111,8 @@ func.func @batched_tensor_ops(
   %wide = iree_hexagon.hmx.tensor_unpack
       ins(%product : tensor<2x1x2x16x32x2xf16>) outs(%f32_dest : tensor<2x32x64xf32>)
       <mode = overwrite> -> tensor<2x32x64xf32>
-  %narrow = iree_hexagon.hmx.tensor_unpack
+  %f16_result = iree_hexagon.hmx.tensor_unpack
       ins(%product : tensor<2x1x2x16x32x2xf16>) outs(%f16_dest : tensor<2x32x64xf16>)
-      <mode = narrow> -> tensor<2x32x64xf16>
-  return %wide, %narrow : tensor<2x32x64xf32>, tensor<2x32x64xf16>
+      <mode = overwrite> -> tensor<2x32x64xf16>
+  return %wide, %f16_result : tensor<2x32x64xf32>, tensor<2x32x64xf16>
 }

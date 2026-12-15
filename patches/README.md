@@ -9,12 +9,7 @@ inside `third-party/`.
   APIs needed by the plugin.
 - [Tracy](tracy/README.md): client bug fixes, applied to IREE's nested
   `third_party/tracy` checkout.
-- [LLVM](llvm-project/README.md): no active source patches after the upgrade.
-
-hexagon-mlir is not patched here. Its changes (LLVM compatibility, conversion
-APIs reused by the plugin, and runtime/compiler fixes) are carried as commits on
-a branch of the [iree-org/hexagon-mlir](https://github.com/iree-org/hexagon-mlir)
-fork; see [hexagon-mlir fork](#hexagon-mlir-fork) below.
+- [torch-mlir](torch-mlir/README.md): torch input decomposition fixes (f16 layer norm, bool mask indexing) not yet upstream.
 
 Patches directly in this folder are applied by Bazel module overrides in
 [`MODULE.bazel`](../MODULE.bazel), rather than the submodule patch helper.

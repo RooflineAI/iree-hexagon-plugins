@@ -10,7 +10,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import AutoModelForCausalLM
 
-from integration_tests.models.kv_cache import KvCacheLM
+from integration_tests.models.kv_cache.llm import KvCacheLM
 
 _MODEL_ID = "google/gemma-3-270m-it"
 _REVISION = "ac82b4e820549b854eebf28ce6dedaf9fdfa17b3"

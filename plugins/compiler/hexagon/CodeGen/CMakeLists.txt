@@ -20,6 +20,7 @@ iree_cc_library(
   DEPS
     MLIRBufferizationDialect
     MLIRBufferizationTransforms
+    MLIRMemRefDialect
     MLIRIR
     iree_hexagon_plugins::plugins::compiler::hexagon::CodeGen::IR::HexagonIR
   ALWAYSLINK
@@ -46,6 +47,22 @@ iree_cc_library(
   DEPS
     LLVMSupport
     MLIRIR
+  INCLUDES
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../..>"
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/../..>"
+  PUBLIC
+)
+
+iree_cc_library(
+  NAME
+    DMAShape
+  HDRS
+    "DMAShape.h"
+  SRCS
+    "DMAShape.cpp"
+  DEPS
+    MLIRIR
+  ALWAYSLINK
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../..>"
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/../..>"
@@ -88,6 +105,7 @@ iree_cc_library(
     "Strategy/Planning/StrategySelection.cpp"
     "Strategy/Planning/VTCMPlanning.cpp"
   DEPS
+    ::DMAShape
     ::TargetConfig
     LLVMSupport
     MLIRAnalysis
@@ -233,6 +251,7 @@ iree_cc_library(
     "Transforms/LowerVTCMStaging.cpp"
     "Transforms/PromoteDMATagAllocToStack.cpp"
   DEPS
+    ::DMAShape
     ::DispatchPlanner
     ::HexagonABIToLLVM
     ::HexagonRuntimeLinking
@@ -300,6 +319,7 @@ iree_cc_library(
     iree::compiler::Transforms
     iree::compiler::Utils
     iree_hexagon_plugins::plugins::compiler::hexagon::CodeGen::IR::HexagonIR
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::ukernel::hmx::hmx_abi
   ALWAYSLINK
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../..>"

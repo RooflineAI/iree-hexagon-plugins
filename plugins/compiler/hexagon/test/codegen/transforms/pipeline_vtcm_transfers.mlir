@@ -1,5 +1,5 @@
-// RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-hexagon-pipeline-vtcm-transfers, canonicalize, cse))" --split-input-file %s | FileCheck %s
-// RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-hexagon-pipeline-vtcm-transfers{outer-tile-loops=true}, canonicalize, cse))" --split-input-file %s | FileCheck %s --check-prefix=OUTER
+// RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-hexagon-pipeline-vtcm-transfers{outer-tile-loops=false}, canonicalize, cse))" --split-input-file %s | FileCheck %s
+// RUN: iree-opt --pass-pipeline="builtin.module(func.func(iree-hexagon-pipeline-vtcm-transfers, canonicalize, cse))" --split-input-file %s | FileCheck %s --check-prefix=OUTER
 
 // Two loads and a store become DMAs into and out of two buffer slots. The
 // loop is rotated: the loads of the first tile are issued before it, each
@@ -161,6 +161,65 @@ func.func @in_out(%c: memref<2048x512xf32>) {
       linalg.yield %s : f32
     }
     memref.copy %buf, %sc : memref<128x512xf32, 1> to memref<128x512xf32, strided<[512, 1], offset: ?>>
+  } {iree_hexagon.vtcm_tile_loop}
+  return
+}
+
+// -----
+
+// A block of whole N tiles of a prepacked HMX weight grid [N/32, K/2, 32, 2]
+// is contiguous in DDR: its rows are everything after the first dimension, so
+// it is one 1-D DMA of the whole block (8 * 512 * 32 * 2 elements).
+
+// CHECK-LABEL: func.func @packed_grid_blocks(
+//   CHECK-DAG:   %[[N:.+]] = arith.constant 262144 : index
+//       CHECK:   %[[BUF:.+]] = memref.alloc() : memref<2x8x512x32x2xf16, 1>
+//       CHECK:   memref.dma_start {{.+}}, %[[N]], %{{.+}} : memref<8x512x32x2xf16, strided<[32768, 64, 2, 1]>>, memref<8x512x32x2xf16, strided<[32768, 64, 2, 1]>, 1>
+//       CHECK:   scf.for
+//       CHECK:     scf.if
+//       CHECK:       memref.dma_start {{.+}}, %[[N]], %{{.+}} : memref<8x512x32x2xf16, strided<[32768, 64, 2, 1], offset: ?>>
+//       CHECK:     memref.dma_wait
+//   CHECK-NOT:   memref.copy
+#id4 = affine_map<(d0, d1, d2, d3) -> (d0, d1, d2, d3)>
+func.func @packed_grid_blocks(%b: memref<64x512x32x2xf16>, %sum: memref<8x512x32x2xf16, 1>) {
+  %c0 = arith.constant 0 : index
+  %c8 = arith.constant 8 : index
+  %c64 = arith.constant 64 : index
+  %buf = memref.alloc() : memref<8x512x32x2xf16, 1>
+  scf.for %t = %c0 to %c64 step %c8 {
+    %sb = memref.subview %b[%t, 0, 0, 0] [8, 512, 32, 2] [1, 1, 1, 1] : memref<64x512x32x2xf16> to memref<8x512x32x2xf16, strided<[32768, 64, 2, 1], offset: ?>>
+    memref.copy %sb, %buf : memref<8x512x32x2xf16, strided<[32768, 64, 2, 1], offset: ?>> to memref<8x512x32x2xf16, 1>
+    linalg.generic {indexing_maps = [#id4, #id4], iterator_types = ["parallel", "parallel", "parallel", "parallel"]}
+        ins(%buf : memref<8x512x32x2xf16, 1>) outs(%sum : memref<8x512x32x2xf16, 1>) {
+    ^bb0(%x: f16, %o: f16):
+      %s = arith.addf %x, %o : f16
+      linalg.yield %s : f16
+    }
+  } {iree_hexagon.vtcm_tile_loop}
+  return
+}
+
+// -----
+
+// Fixed tile sizes do not prove row contiguity when an inner stride is dynamic.
+// CHECK-LABEL: func.func @dynamic_inner_stride(
+//   CHECK-NOT:   memref.dma_start
+//       CHECK:   memref.copy
+//   CHECK-NOT:   memref.dma_start
+//       CHECK:   return
+!source = memref<4x3x4x8xf16, strided<[96, 32, ?, 1]>>
+!tile = memref<2x3x4x8xf16, strided<[96, 32, ?, 1], offset: ?>>
+!vtcm = memref<2x3x4x8xf16, 1>
+func.func @dynamic_inner_stride(%src: !source, %out: !vtcm) {
+  %c0 = arith.constant 0 : index
+  %c2 = arith.constant 2 : index
+  %c4 = arith.constant 4 : index
+  %buf = memref.alloc() : !vtcm
+  scf.for %i = %c0 to %c4 step %c2 {
+    %tile = memref.subview %src[%i, 0, 0, 0] [2, 3, 4, 8] [1, 1, 1, 1]
+        : !source to !tile
+    memref.copy %tile, %buf : !tile to !vtcm
+    linalg.copy ins(%buf : !vtcm) outs(%out : !vtcm)
   } {iree_hexagon.vtcm_tile_loop}
   return
 }
@@ -344,10 +403,8 @@ func.func @ragged_tiles(%a: memref<81x2048xf16>, %b: memref<81x6144xf16>, %c: me
 
 // -----
 
-// Nested tile loops (an HMX matmul tiled in M and N): by default only the
-// inner loop is double-buffered and the load of the outer loop stays a copy.
-// With outer-tile-loops the outer loop is rotated as well, with the inner one
-// as part of its compute.
+// By default both eligible tile loops prefetch. With outer prefetch disabled,
+// the outer A load remains a copy while the inner B loop still rotates.
 
 // CHECK-LABEL: func.func @nested_tile_loops(
 //       CHECK:   scf.for

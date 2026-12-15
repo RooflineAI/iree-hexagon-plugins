@@ -2,10 +2,15 @@
 // RUN:   --pass-pipeline='builtin.module(func.func(iree-hexagon-expand-hmx-matmul))' \
 // RUN:   --split-input-file %s | FileCheck %s
 
+// The pass allocates only the 2 KB read-out config: the accumulator buffer
+// receives the read-out directly.
 // CHECK-LABEL: func.func @expand_multi_k(
-// CHECK-DAG:   %[[SCRATCH:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<16x32x2xf16, 1>
-// CHECK-DAG:   %[[CONFIG:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<2048xi8, 1 : i32>
+// CHECK:       %[[CONFIG:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<2048xi8, 1 : i32>
 // CHECK:       iree_hexagon.hmx.acc.setup_read %[[CONFIG]] : memref<2048xi8, 1 : i32>
+// CHECK:       hexagonmem.alloc() <alignment = 2048> : memref<1x16x16x32x2xf16, 1>
+// CHECK:       hexagonmem.alloc() <alignment = 2048> : memref<16x1x16x32x2xf16, 1>
+// CHECK:       %[[ACC_BUFFER:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<16x32x2xf16, 1>
+// CHECK-NOT:   hexagonmem.alloc
 // CHECK-DAG:   %[[C0:.+]] = arith.constant 0 : index
 // CHECK-DAG:   %[[C512:.+]] = arith.constant 512 : index
 // CHECK-DAG:   %[[C32:.+]] = arith.constant 32 : index
@@ -17,7 +22,7 @@
 // CHECK:         %[[NEXT:.+]] = iree_hexagon.hmx.mma %[[LHS_TILE]], %[[RHS_TILE]], %[[ITER]]
 // CHECK:         scf.yield %[[NEXT]]
 // CHECK:       }
-// CHECK:       iree_hexagon.hmx.acc.read %[[ACC]], %[[SCRATCH]]
+// CHECK:       iree_hexagon.hmx.acc.read %[[ACC]], %[[ACC_BUFFER]]
 // CHECK:       hexagonmem.dealloc %[[CONFIG]] : memref<2048xi8, 1 : i32>
 // CHECK:       return
 // CHECK-NOT:   iree_hexagon.hmx.matmul
@@ -151,15 +156,19 @@ func.func @expand_with_nested_consumer(
 
 // -----
 
+// Expansion works on views of the packed grids and allocates nothing for them:
+// alignment is set where a buffer is allocated, and proven by
+// HexagonVerifyHmxRuntimeABIPass, not repaired here.
 // CHECK-LABEL: func.func @expand_tiled_subviews(
-// CHECK-DAG:   hexagonmem.alloc() <alignment = 2048> : memref<16x16x16x32x2xf16, 1>
-// CHECK-NOT:   hexagonmem.alloc() <alignment = 2048> : memref<16x32x2xf16, strided
-// CHECK-NOT:   hexagonmem.alloc() <alignment = 2048> : memref<1x16x16x32x2xf16, strided
-// CHECK-NOT:   hexagonmem.alloc() <alignment = 2048> : memref<16x1x16x32x2xf16, strided
+// CHECK:       %[[LHS_GRID:.+]] = hexagonmem.alloc() <alignment = 64> : memref<16x16x16x32x2xf16, 1>
+// CHECK:       hexagonmem.alloc() <alignment = 2048> : memref<16x16x16x32x2xf16, 1>
+// CHECK:       hexagonmem.alloc() <alignment = 2048> : memref<16x16x16x32x2xf16, 1>
+// CHECK-NOT:   hexagonmem.alloc
+// CHECK:       memref.subview %[[LHS_GRID]]
 // CHECK:       iree_hexagon.hmx.acc.read
 // CHECK-NOT:   iree_hexagon.hmx.matmul
 func.func @expand_tiled_subviews() {
-  // An under-aligned parent allocation is rebuilt; its subviews are preserved.
+  // An under-aligned grid stays as it is; the ABI verification rejects it.
   %lhs_grid = hexagonmem.alloc() <alignment = 64> : memref<16x16x16x32x2xf16, 1>
   %rhs_grid = hexagonmem.alloc() <alignment = 2048> : memref<16x16x16x32x2xf16, 1>
   %acc_grid = hexagonmem.alloc() <alignment = 2048> : memref<16x16x16x32x2xf16, 1>

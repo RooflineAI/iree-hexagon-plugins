@@ -2,11 +2,13 @@
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-verify-hmx-runtime-abi)' \
 // RUN:   --split-input-file --verify-diagnostics %s
 
+// A row-major operand needs only its element's alignment, but even that has to
+// be proven: a function argument has no allocation to prove it from.
 func.func @reject_unknown_alignment(
     %src: memref<32x32xf16, 1>,
     %packed: memref<1x1x16x32x2xf16, 1>) {
   %packed_aligned = memref.assume_alignment %packed, 2048 : memref<1x1x16x32x2xf16, 1>
-  // expected-error @+1 {{source must be known to be 64-byte aligned}}
+  // expected-error @+1 {{source must be known to be 2-byte aligned}}
   iree_hexagon.hmx.pack ins(%src : memref<32x32xf16, 1>)
       outs(%packed_aligned : memref<1x1x16x32x2xf16, 1>) <dim = 0>
   return
@@ -45,12 +47,13 @@ func.func @reject_misaligned_mma(
 
 // -----
 
-func.func @reject_arbitrary_dynamic_subview_offset(%col: index) {
+// The batch kernels write destination rows at any element address, so an
+// arbitrary dynamic column offset is accepted.
+func.func @accept_arbitrary_dynamic_subview_offset(%col: index) {
   %source = memref.alloc() alignment = 2048 : memref<16x32x2xf16, 1>
   %dest = memref.alloc() alignment = 128 : memref<32x64xf32, 1>
   %dest_tile = memref.subview %dest[0, %col] [32, 32] [1, 1]
       : memref<32x64xf32, 1> to memref<32x32xf32, strided<[64, 1], offset: ?>, 1>
-  // expected-error @+1 {{destination must be known to be 128-byte aligned}}
   iree_hexagon.hmx.unpack ins(%source : memref<16x32x2xf16, 1>)
       outs(%dest_tile : memref<32x32xf32, strided<[64, 1], offset: ?>, 1>)
       <mode = accumulate>
@@ -69,7 +72,7 @@ func.func @reject_unbounded_dynamic_pack_grid(
       to memref<?x64xf16, strided<[64, 1]>, 1>
   %packed = hexagonmem.alloc() <alignment = 2048>
       : memref<2x2x16x32x2xf16, 1>
-  // expected-error @+1 {{could not prove an upper bound for source dimension 0}}
+  // expected-error @+1 {{violates the HMX kernel contract: rows must be known at compile time}}
   iree_hexagon.hmx.pack ins(%source : memref<?x64xf16, strided<[64, 1]>, 1>)
       outs(%packed : memref<2x2x16x32x2xf16, 1>) <dim = 0>
   return
@@ -87,7 +90,7 @@ func.func @reject_unbounded_dynamic_rank3_unpack(
   %dest = memref.subview %dest_aligned[0, 0] [32, %cols] [1, 1]
       : memref<32x?xf32, strided<[64, 1]>, 1>
       to memref<32x?xf32, strided<[64, 1]>, 1>
-  // expected-error @+1 {{could not prove an upper bound for rank-3 unpack destination dimension 1}}
+  // expected-error @+1 {{violates the HMX kernel contract: columns must be known at compile time}}
   iree_hexagon.hmx.unpack ins(%source : memref<16x32x2xf16, 1>)
       outs(%dest : memref<32x?xf32, strided<[64, 1]>, 1>) <mode = accumulate>
   return
@@ -155,5 +158,21 @@ func.func @reject_unpack_bound_beyond_grid(
   iree_hexagon.hmx.unpack ins(%source_aligned : memref<2x1x1x16x32x2xf16, 1>)
       outs(%view : memref<2x?x32xf32, strided<[2048, 32, 1]>, 1>)
       <mode = overwrite>
+  return
+}
+
+// -----
+
+// The row extent of a ragged permuted read-out is bounded by the rows of its
+// source view. ASR and vision attention preserve this bound across a transpose.
+func.func @transposed_dynamic_rows(%rows: index) {
+  %grid = memref.alloc() alignment = 2048 : memref<1x1x1x16x32x2xf16, 1>
+  %storage = memref.alloc() alignment = 128 : memref<32x16x32xf16, 1>
+  %tile = memref.subview %storage[0, 0, 0] [%rows, 1, 32] [1, 1, 1]
+      : memref<32x16x32xf16, 1> to memref<?x1x32xf16, strided<[512, 32, 1]>, 1>
+  %dest = memref.transpose %tile (d0, d1, d2) -> (d1, d0, d2)
+      : memref<?x1x32xf16, strided<[512, 32, 1]>, 1> to memref<1x?x32xf16, strided<[32, 512, 1]>, 1>
+  iree_hexagon.hmx.unpack ins(%grid : memref<1x1x1x16x32x2xf16, 1>)
+      outs(%dest : memref<1x?x32xf16, strided<[32, 512, 1]>, 1>) <mode = overwrite>
   return
 }

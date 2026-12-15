@@ -4,19 +4,22 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Converts eligible f16 linalg.matmul operations to tensor-level HMX layout
-// and compute operations. This pass runs after VTCM tiling and hmx-stage batch
-// tiling, and before HMX tile-grid tiling.
+// Converts eligible f16 linalg.matmul and linalg.batch_matmul operations to
+// tensor-level HMX layout and compute operations. This pass runs after VTCM
+// tiling, inside its loop nest, and before HMX tile-grid tiling.
 //
-// Each operand is packed into a grid of complete 32x32 HMX tiles. Within a
-// tile, the row dimension is interleaved as:
+// Each operand is packed into a grid of complete 32x32 HMX tiles, one grid per
+// batch. Within a tile, the row dimension is interleaved as:
 //   packed[..., p, c, s] = source[..., 2p + s, c]
 //
 // Static upper bounds determine the physical tile grids, so ragged and bounded
 // dynamic shapes are accepted. Runtime pack kernels zero-fill partial tiles;
-// the unpack preserves the logical output shape. The unpack receives a
-// two-dimensional lowering config and becomes the root that tiles and fuses the
-// HMX matmul producer.
+// the unpack preserves the logical output shape. The batch stays a dimension of
+// the HMX ops: one pack per operand covers every batch of the VTCM tile, and
+// the batch kernels take slices at any element address, so batches of any
+// shape can share a VTCM tile. The unpack receives a lowering config over
+// [batch?, M tiles, N tiles] and becomes the root that tiles and fuses the HMX
+// matmul producer.
 
 #include "hexagon/CodeGen/IR/HexagonOps.h"
 #include "hexagon/CodeGen/IR/HmxContracts.h"
@@ -29,13 +32,13 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/IR/LinalgInterfaces.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/MemRef/Transforms/Transforms.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/AffineMap.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
-#include "mlir/Interfaces/ValueBoundsOpInterface.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
-#include "llvm/ADT/SmallPtrSet.h"
 
 #include <optional>
 
@@ -47,27 +50,6 @@ namespace mlir::iree_compiler::hexagon::codegen {
 namespace {
 
 namespace linalg = mlir::linalg;
-
-// Rounds `dim` up to the next multiple of the 32x32x32 HMX tile size.
-static int64_t alignToHmxTile(int64_t dim) {
-  return IREE::Hexagon::getHmxElementCapacity(
-      IREE::Hexagon::getHmxTileCount(dim));
-}
-
-// Static upper bound of `value`'s dimension `dim`, rounded up to a whole HMX
-// tile. For a static dim this is just the dim rounded up; for a dynamic dim
-// (e.g. a VTCM boundary tile bounded by an affine.min) it uses the analyzable
-// upper bound. This is the physical size of the padded tile-major buffer; the
-// runtime only ever fills the valid `value`-sized region of it.
-static FailureOr<int64_t> alignedUpperBound(Value value, int64_t dim) {
-  FailureOr<int64_t> ub = ValueBoundsConstraintSet::computeConstantBound(
-      presburger::BoundType::UB, {value, dim}, /*stopCondition=*/nullptr,
-      ValueBoundsOptions{/*closedUB=*/true});
-  if (failed(ub)) {
-    return failure();
-  }
-  return alignToHmxTile(*ub);
-}
 
 // Matches the element types and contraction structure that the HMX path can
 // handle, independent of how many batch dimensions are present: two f16 inputs,
@@ -89,474 +71,188 @@ matchHmxContractionShape(linalg::LinalgOp linalgOp) {
   return contractionDims;
 }
 
-// Return the operand tensor dimension that carries iterator `iterDim`, or -1 if
-// the iterator does not appear (as a plain dim) in the operand's indexing map.
-static int64_t operandDimForIterator(linalg::LinalgOp linalgOp,
-                                     OpOperand *operand, unsigned iterDim) {
-  AffineMap map = linalgOp.getMatchingIndexingMap(operand);
-  for (unsigned i = 0, e = map.getNumResults(); i < e; ++i) {
-    if (auto dim = dyn_cast<AffineDimExpr>(map.getResult(i))) {
-      if (dim.getPosition() == iterDim) {
-        return static_cast<int64_t>(i);
-      }
-    }
-  }
-  return -1;
-}
-
-enum class VtcmProvenance { StagedValue, EmptyDestination };
-
-struct VtcmProvenanceResult {
-  std::optional<VtcmProvenance> provenance;
-  Operation *unsupportedCarrier = nullptr;
-};
-
-/// Conservatively proves the VTCM marker that owns a tensor value. Every
-/// terminal path must resolve to the same marker. Loop recurrences are allowed
-/// only through operations whose result is tied to the same destination. This
-/// is stricter than a generic reverse alias walk because both a loop's initial
-/// value and every yielded recurrence must preserve the marker.
-class VtcmProvenanceAnalysis {
-public:
-  VtcmProvenanceResult get(Value value) {
-    Summary summary = trace(value);
-    VtcmProvenanceResult result;
-    result.unsupportedCarrier = summary.unsupportedCarrier;
-    // Exactly one marker kind must reach every terminal path. Seeing both
-    // stage_to_vtcm and vtcm_empty is conflicting provenance.
-    if (!summary.unknown && summary.sawStaged != summary.sawEmpty) {
-      result.provenance = summary.sawStaged ? VtcmProvenance::StagedValue
-                                            : VtcmProvenance::EmptyDestination;
-    }
-    return result;
-  }
-
-private:
-  struct Summary {
-    bool sawStaged = false;
-    bool sawEmpty = false;
-    bool unknown = false;
-    Operation *unsupportedCarrier = nullptr;
-  };
-
-  static Summary unknown(Operation *carrier = nullptr) {
-    return {.unknown = true, .unsupportedCarrier = carrier};
-  }
-
-  static void merge(Summary &into, const Summary &other) {
-    into.sawStaged |= other.sawStaged;
-    into.sawEmpty |= other.sawEmpty;
-    into.unknown |= other.unknown;
-    if (!into.unsupportedCarrier) {
-      into.unsupportedCarrier = other.unsupportedCarrier;
-    }
-  }
-
-  Summary traceForCarriedValue(scf::ForOp forOp, unsigned index) {
-    Summary summary = trace(forOp.getInitArgs()[index]);
-    auto yield = cast<scf::YieldOp>(forOp.getBody()->getTerminator());
-    merge(summary, trace(yield.getResults()[index]));
-    return summary;
-  }
-
-  Summary trace(Value value) {
-    if (!value) {
-      return unknown();
-    }
-    if (!active.insert(value).second) {
-      // A recurrence edge contributes no new terminal. Its initialization path
-      // must still provide a marker before the overall proof can succeed.
-      return {};
-    }
-    Summary result = traceImpl(value);
-    active.erase(value);
-    return result;
-  }
-
-  Summary traceImpl(Value value) {
-    if (value.getDefiningOp<IREE::Hexagon::StageToVTCMOp>()) {
-      return {.sawStaged = true};
-    }
-    if (value.getDefiningOp<IREE::Hexagon::VTCMEmptyOp>()) {
-      return {.sawEmpty = true};
-    }
-    if (auto collapse = value.getDefiningOp<tensor::CollapseShapeOp>()) {
-      return trace(collapse.getSrc());
-    }
-    if (auto expand = value.getDefiningOp<tensor::ExpandShapeOp>()) {
-      return trace(expand.getSrc());
-    }
-    if (auto slice = value.getDefiningOp<tensor::ExtractSliceOp>()) {
-      return trace(slice.getSource());
-    }
-    if (auto castOp = value.getDefiningOp<tensor::CastOp>()) {
-      return trace(castOp.getSource());
-    }
-
-    if (auto result = dyn_cast<OpResult>(value)) {
-      if (auto dps = dyn_cast<DestinationStyleOpInterface>(result.getOwner())) {
-        OpOperand *tied = dps.getTiedOpOperand(result);
-        return tied ? trace(tied->get()) : unknown(result.getOwner());
-      }
-      if (auto forOp = dyn_cast<scf::ForOp>(result.getOwner())) {
-        return traceForCarriedValue(forOp, result.getResultNumber());
-      }
-      if (auto forallOp = dyn_cast<scf::ForallOp>(result.getOwner())) {
-        OpOperand *tied = forallOp.getTiedOpOperand(result);
-        return tied ? trace(tied->get()) : unknown(result.getOwner());
-      }
-      return unknown(result.getOwner());
-    }
-
-    auto blockArg = dyn_cast<BlockArgument>(value);
-    if (!blockArg) {
-      return unknown();
-    }
-    Operation *parentOp = blockArg.getOwner()->getParentOp();
-    if (auto forOp = dyn_cast_or_null<scf::ForOp>(parentOp)) {
-      auto iterArgs = forOp.getRegionIterArgs();
-      auto it = llvm::find(iterArgs, blockArg);
-      if (it == iterArgs.end()) {
-        return unknown(parentOp);
-      }
-      unsigned index = it - iterArgs.begin();
-      return traceForCarriedValue(forOp, index);
-    }
-    if (auto forallOp = dyn_cast_or_null<scf::ForallOp>(parentOp)) {
-      OpOperand *tied = forallOp.getTiedOpOperand(blockArg);
-      return tied ? trace(tied->get()) : unknown(parentOp);
-    }
-    return unknown(parentOp);
-  }
-
-  llvm::SmallPtrSet<Value, 16> active;
-};
-
 struct HmxMatmulInfo {
-  linalg::MatmulOp op;
+  linalg::LinalgOp op;
+  // 1 for a batch matmul, whose batch is the leading dimension of every
+  // operand; 0 otherwise.
+  int64_t batchRank;
+  // The static batch extent, when batchRank is 1.
+  int64_t batch;
+  // Which of the two matrix dimensions carries M (LHS) and K (RHS), counted
+  // after the batch dimension.
   int64_t lhsInterleaveDim;
   int64_t rhsInterleaveDim;
   int64_t mUpperBound;
   int64_t nUpperBound;
   int64_t kUpperBound;
+  // A +0.0 fill permits overwrite. Record it for removal after conversion.
+  linalg::FillOp zeroFill;
+  // The uses of the f32 result whose payload only rounds it to f16.
+  SmallVector<OpOperand *> truncfUses;
+  // A consumer that only rounds the result, elementwise, into a VTCM
+  // destination. The read-out then writes that destination directly.
+  linalg::GenericOp truncfCopy;
 };
 
-// Analyzes a named matmul. An empty optional means that the operation is not an
-// HMX candidate. A failure means that an HMX candidate violates a pipeline
-// invariant and conversion cannot safely continue.
-static FailureOr<std::optional<HmxMatmulInfo>>
-analyzeHmxMatmul(linalg::MatmulOp matmulOp) {
-  FailureOr<linalg::ContractionDimensions> contractionDims =
-      matchHmxContractionShape(matmulOp);
-  if (failed(contractionDims) || !contractionDims->batch.empty()) {
-    return std::optional<HmxMatmulInfo>{};
-  }
+//===----------------------------------------------------------------------===//
+// Read-out mode selection.
+//
+// An HMX matmul accumulates its whole K in the HMX accumulator and reads it
+// out once, as f16 (TensorHmxMatmulOp). The unpack then either adds that
+// read-out into the matmul's init (accumulate), or stores it in the
+// destination element type, leaving the init unread. Storing is exact only when
+// the init is +0.0: x + 0.0 == x except that -0.0 + 0.0 is +0.0, a zero-sign
+// difference we accept. Rounding the widened read-out back to f16 returns the
+// original value under default (to-nearest-even) rounding.
+//
+// The conditions are local to this matmul, so they hold whatever K this op
+// covers, including one chunk of a split K:
+// - overwrite needs a +0.0 fill init used only by this matmul. Overwriting
+//   that init equals accumulating into it, for any K.
+// - truncation folding requires every use to round the result to f16. A K
+//   chunk consumed by another chunk or a combining add cannot qualify.
+//===----------------------------------------------------------------------===//
 
-  auto outputType = dyn_cast<RankedTensorType>(
-      matmulOp.getDpsInitOperand(0)->get().getType());
-  if (!outputType || outputType.getRank() != 2) {
-    return std::optional<HmxMatmulInfo>{};
+// The init when it is a `linalg.fill` of +0.0 whose only use is the matmul.
+static linalg::FillOp getPositiveZeroFill(Value init) {
+  auto fill = init.getDefiningOp<linalg::FillOp>();
+  if (!fill || !fill->hasOneUse()) {
+    return {};
   }
-
-  unsigned mDim = contractionDims->m.front();
-  unsigned kDim = contractionDims->k.front();
-  OpOperand *lhsOperand = matmulOp.getDpsInputOperand(0);
-  OpOperand *rhsOperand = matmulOp.getDpsInputOperand(1);
-  OpOperand *outputOperand = matmulOp.getDpsInitOperand(0);
-  int64_t lhsInterleaveDim = operandDimForIterator(matmulOp, lhsOperand, mDim);
-  int64_t rhsInterleaveDim = operandDimForIterator(matmulOp, rhsOperand, kDim);
-  if (!planning::isHmxLowerableMatmul(matmulOp)) {
-    matmulOp.emitWarning("unsupported HMX matmul operand layout (rank-2 "
-                         "operands with a canonical MxN output required)");
-    return failure();
+  FloatAttr value;
+  if (!matchPattern(fill.getInputs().front(), m_Constant(&value)) ||
+      !value.getValue().isPosZero()) {
+    return {};
   }
-  assert(lhsInterleaveDim >= 0 && lhsInterleaveDim <= 1 &&
-         rhsInterleaveDim >= 0 && rhsInterleaveDim <= 1 &&
-         "isHmxLowerableMatmul implies rank-2 operands holding M and K");
-
-  // HMX layout conversion and its runtime kernels require every operand to be
-  // VTCM-resident. This is an early tensor-level pipeline check: rewrite only
-  // values whose VTCM staging marker is preserved through supported tensor and
-  // loop carriers. HexagonVerifyHmxRuntimeABI separately validates the concrete
-  // memref memory space, layout, and alignment after bufferization at the
-  // runtime ABI boundary. Inputs must originate at stage_to_vtcm; the
-  // destination may pass through destination-style operations, but must
-  // originate at vtcm_empty.
-  VtcmProvenanceAnalysis provenanceAnalysis;
-  auto checkProvenance = [&](Value value, VtcmProvenance expected,
-                             StringRef role) -> LogicalResult {
-    VtcmProvenanceResult result = provenanceAnalysis.get(value);
-    if (result.provenance == expected) {
-      return success();
-    }
-    InFlightDiagnostic diagnostic = matmulOp.emitError()
-                                    << "could not prove " << role
-                                    << " has the required VTCM provenance";
-    if (result.unsupportedCarrier) {
-      diagnostic.attachNote(result.unsupportedCarrier->getLoc())
-          << "provenance stopped at unsupported carrier operation '"
-          << result.unsupportedCarrier->getName() << "'";
-    } else {
-      diagnostic << "; all provenance paths must resolve to "
-                 << (expected == VtcmProvenance::StagedValue
-                         ? "iree_hexagon.stage_to_vtcm"
-                         : "iree_hexagon.vtcm_empty");
-    }
-    return failure();
-  };
-  if (failed(checkProvenance(lhsOperand->get(), VtcmProvenance::StagedValue,
-                             "lhs")) ||
-      failed(checkProvenance(rhsOperand->get(), VtcmProvenance::StagedValue,
-                             "rhs")) ||
-      failed(checkProvenance(outputOperand->get(),
-                             VtcmProvenance::EmptyDestination,
-                             "output initializer"))) {
-    return failure();
-  }
-
-  Value lhs = lhsOperand->get();
-  Value rhs = rhsOperand->get();
-  FailureOr<int64_t> mUpperBound = alignedUpperBound(lhs, lhsInterleaveDim);
-  FailureOr<int64_t> kUpperBound = alignedUpperBound(lhs, 1 - lhsInterleaveDim);
-  FailureOr<int64_t> nUpperBound = alignedUpperBound(rhs, 1 - rhsInterleaveDim);
-  if (failed(mUpperBound) || failed(kUpperBound) || failed(nUpperBound)) {
-    matmulOp.emitWarning("could not bound HMX matmul shapes for packing");
-    return failure();
-  }
-  if (*mUpperBound <= 0 || *nUpperBound <= 0 || *kUpperBound <= 0) {
-    matmulOp.emitError("HMX matmul requires positive bounded M, N, and K");
-    return failure();
-  }
-
-  return std::optional<HmxMatmulInfo>{
-      HmxMatmulInfo{matmulOp, lhsInterleaveDim, rhsInterleaveDim, *mUpperBound,
-                    *nUpperBound, *kUpperBound}};
+  return fill;
 }
 
-// True for a named f16 batch matmul that would be HMX-eligible after removing
-// its batch dimensions. The batch dim should have been tiled to 1 before this
-// pass so the rank-reducing pattern above could collapse it to a plain matmul;
-// a leftover batch dim means that tiling did not happen.
-static bool isUntiledBatchedHmxMatmul(linalg::LinalgOp linalgOp) {
-  if (!isa<linalg::BatchMatmulOp>(linalgOp.getOperation())) {
-    return false;
+// The uses of `result` if every one is an input of a linalg.generic whose
+// payload only rounds it to f16 with default rounding; empty otherwise.
+static SmallVector<OpOperand *> getTruncfOnlyUses(Value result) {
+  SmallVector<OpOperand *> uses;
+  for (OpOperand &use : result.getUses()) {
+    auto generic = dyn_cast<linalg::GenericOp>(use.getOwner());
+    if (!generic || !generic.isDpsInput(&use)) {
+      return {};
+    }
+    for (Operation *user : generic.getMatchingBlockArgument(&use).getUsers()) {
+      auto truncf = dyn_cast<arith::TruncFOp>(user);
+      if (!truncf || !truncf.getType().isF16() ||
+          truncf.getRoundingmodeAttr()) {
+        return {};
+      }
+    }
+    uses.push_back(&use);
   }
+  return uses;
+}
+
+// `generic` when it is nothing but an elementwise truncf of its one input into
+// a VTCM destination of the same shape whose rows are contiguous (unit inner
+// stride, as the unpack kernel writes them), so that the read-out can write
+// that destination itself. Otherwise the f16 read-out goes to contiguous
+// storage and the consumer stays, as a copy.
+static linalg::GenericOp getTruncfCopy(linalg::GenericOp generic) {
+  if (!planning::getHmxTruncatingCopyMap(generic))
+    return {};
+  Value init = generic.getDpsInitOperand(0)->get();
+  int64_t rank = cast<ShapedType>(init.getType()).getRank();
+  return IREE::Hexagon::isVTCMTensor(init) &&
+                 IREE::Hexagon::hasUnitElementStride(init, rank - 1)
+             ? generic
+             : linalg::GenericOp{};
+}
+
+// Identify a removable fill and any consumers that can use the f16 read-out.
+static void selectReadout(HmxMatmulInfo &info) {
+  linalg::LinalgOp op = info.op;
+  linalg::FillOp zeroFill = getPositiveZeroFill(op.getDpsInitOperand(0)->get());
+  if (!zeroFill) {
+    return;
+  }
+  info.zeroFill = zeroFill;
+  Value result = op->getResult(0);
+  // An f16 result is the f16 read-out itself.
+  if (cast<ShapedType>(result.getType()).getElementType().isF16()) {
+    return;
+  }
+  info.truncfUses = getTruncfOnlyUses(result);
+  if (info.truncfUses.size() == 1) {
+    info.truncfCopy = getTruncfCopy(
+        cast<linalg::GenericOp>(info.truncfUses.front()->getOwner()));
+  }
+}
+
+// Analyzes a named (batch) matmul. An empty optional means that the operation
+// is not an HMX candidate. A failure means that an HMX candidate violates a
+// pipeline invariant and conversion cannot safely continue.
+static FailureOr<std::optional<HmxMatmulInfo>>
+analyzeHmxMatmul(linalg::LinalgOp linalgOp) {
   FailureOr<linalg::ContractionDimensions> contractionDims =
       matchHmxContractionShape(linalgOp);
-  if (failed(contractionDims) || contractionDims->batch.empty()) {
-    return false;
+  if (failed(contractionDims) || contractionDims->batch.size() > 1) {
+    return std::optional<HmxMatmulInfo>{};
   }
-
-  SmallVector<int64_t> loopRanges = linalgOp.getStaticLoopRanges();
-  for (unsigned dim : {contractionDims->m.front(), contractionDims->n.front(),
-                       contractionDims->k.front()}) {
-    // Ragged (non-multiple-of-32) static dims are accepted; the pack pass pads
-    // them up to a whole tile. Only dynamic dims are rejected for now.
-    if (dim >= loopRanges.size() || loopRanges[dim] == ShapedType::kDynamic) {
-      return false;
-    }
-  }
-
-  return true;
+  auto tile = planning::getHmxMatmulTile(linalgOp);
+  if (failed(tile))
+    return failure();
+  HmxMatmulInfo info{linalgOp,
+                     tile->batchRank,
+                     tile->batch,
+                     tile->lhsInterleaveDim,
+                     tile->rhsInterleaveDim,
+                     tile->mUpperBound,
+                     tile->nUpperBound,
+                     tile->kUpperBound};
+  selectReadout(info);
+  return std::optional<HmxMatmulInfo>{info};
 }
 
 static IREE::Hexagon::LoweringConfigAttr
-getHmxUnpackLoweringConfig(MLIRContext *context) {
+getHmxUnpackLoweringConfig(Operation *matmul, int64_t batchRank) {
+  auto *context = matmul->getContext();
   llvm::SmallVector<NamedAttribute> items;
-  // Preserve the root-anchor marker in the HMX unpack domain: [m_tile, n_tile].
-  items.emplace_back(
-      IREE::Hexagon::getTilingLevelName(
-          IREE::Hexagon::TilingLevel::DistributionTiles),
-      IREE::Hexagon::LoweringConfigAttr::getTilingLevelAttr(context, {0, 0}));
-  // One HMX output tile per iteration of the tile grid.
+  using Config = IREE::Hexagon::LoweringConfigAttr;
+  if (auto config = getLoweringConfig<Config>(matmul))
+    if (auto packAtHmx = config.getPackAtHmx())
+      items.emplace_back(Config::kPackAtHmx, packAtHmx);
+  // Preserve the root-anchor marker in the HMX unpack domain:
+  // [batch?, m_tile, n_tile].
+  items.emplace_back(IREE::Hexagon::getTilingLevelName(
+                         IREE::Hexagon::TilingLevel::DistributionTiles),
+                     IREE::Hexagon::LoweringConfigAttr::getTilingLevelAttr(
+                         context, SmallVector<int64_t>(batchRank + 2, 0)));
+  // One HMX output tile of one batch per iteration of the tile grid.
   items.emplace_back(
       IREE::Hexagon::getTilingLevelName(IREE::Hexagon::TilingLevel::HmxTiles),
-      IREE::Hexagon::LoweringConfigAttr::getTilingLevelAttr(context, {1, 1}));
+      IREE::Hexagon::LoweringConfigAttr::getTilingLevelAttr(
+          context, SmallVector<int64_t>(batchRank + 2, 1)));
   return IREE::Hexagon::LoweringConfigAttr::get(context, items);
 }
 
-// Drops the unit dimension `pos` of `value` with a rank-reducing extract_slice.
-static FailureOr<Value> dropSingletonDimAt(PatternRewriter &rewriter,
-                                           Value value, int64_t pos) {
-  auto type = dyn_cast<RankedTensorType>(value.getType());
-  if (!type || pos < 0 || pos >= type.getRank() || type.getDimSize(pos) != 1) {
-    return failure();
-  }
-
-  SmallVector<int64_t> droppedShape(type.getShape());
-  droppedShape.erase(droppedShape.begin() + pos);
-  auto droppedType = RankedTensorType::get(droppedShape, type.getElementType());
-  Location loc = value.getLoc();
-  SmallVector<OpFoldResult> offsets(type.getRank(), rewriter.getIndexAttr(0));
-  SmallVector<OpFoldResult> strides(type.getRank(), rewriter.getIndexAttr(1));
-  return tensor::ExtractSliceOp::create(
-             rewriter, loc, droppedType, value, offsets,
-             tensor::getMixedSizes(rewriter, loc, value), strides)
-      .getResult();
-}
-
-static FailureOr<AffineMap> dropUnitBatchDim(AffineMap map,
-                                             unsigned batchIteratorDim,
-                                             int64_t operandBatchDim) {
-  if (map.getNumSymbols() != 0 || map.getNumDims() == 0 ||
-      operandBatchDim < 0 ||
-      operandBatchDim >= static_cast<int64_t>(map.getNumResults())) {
-    return failure();
-  }
-
-  auto batchExpr = dyn_cast<AffineDimExpr>(map.getResult(operandBatchDim));
-  if (!batchExpr || batchExpr.getPosition() != batchIteratorDim) {
-    return failure();
-  }
-
-  MLIRContext *context = map.getContext();
-  SmallVector<AffineExpr> dimReplacements;
-  dimReplacements.reserve(map.getNumDims());
-  for (unsigned i = 0, e = map.getNumDims(); i < e; ++i) {
-    if (i < batchIteratorDim) {
-      dimReplacements.push_back(getAffineDimExpr(i, context));
-    } else if (i > batchIteratorDim) {
-      dimReplacements.push_back(getAffineDimExpr(i - 1, context));
-    } else {
-      // This replacement must not be used by any remaining result expression:
-      // the batch result is dropped below.
-      dimReplacements.push_back(getAffineDimExpr(0, context));
-    }
-  }
-
-  SmallVector<AffineExpr> results;
-  results.reserve(map.getNumResults() - 1);
-  for (auto [i, expr] : llvm::enumerate(map.getResults())) {
-    if (static_cast<int64_t>(i) == operandBatchDim) {
-      continue;
-    }
-    if (expr.isFunctionOfDim(batchIteratorDim)) {
-      return failure();
-    }
-    results.push_back(expr.replaceDimsAndSymbols(dimReplacements, {}));
-  }
-
-  return AffineMap::get(map.getNumDims() - 1, /*symbolCount=*/0, results,
-                        context);
-}
-
-// Rank-reduces a unit-batch batch_matmul to a matmul by dropping only the batch
-// dimension, preserving the (possibly transposed) maps of the other dimensions.
-// MLIR's generic contraction rank-reduction is not used: besides rejecting
-// user-defined maps, it also drops unit M and N dimensions (matmul -> vecmat /
-// matvec), which turns an HMX-eligible matmul into an op HMX cannot take.
-struct RankReduceUnitBatchMatmul final
-    : public OpRewritePattern<linalg::BatchMatmulOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  LogicalResult matchAndRewrite(linalg::BatchMatmulOp batchMatmulOp,
-                                PatternRewriter &rewriter) const override {
-    if (!batchMatmulOp.hasPureTensorSemantics() ||
-        batchMatmulOp.getNumDpsInputs() != 2 ||
-        batchMatmulOp.getNumDpsInits() != 1 ||
-        batchMatmulOp.getResultTensors().size() != 1) {
-      return failure();
-    }
-
-    FailureOr<linalg::ContractionDimensions> contractionDims =
-        linalg::inferContractionDims(batchMatmulOp);
-    if (failed(contractionDims) || contractionDims->batch.size() != 1 ||
-        contractionDims->m.size() != 1 || contractionDims->n.size() != 1 ||
-        contractionDims->k.size() != 1) {
-      return failure();
-    }
-
-    unsigned batchDim = contractionDims->batch.front();
-    OpOperand *lhsOperand = batchMatmulOp.getDpsInputOperand(0);
-    OpOperand *rhsOperand = batchMatmulOp.getDpsInputOperand(1);
-    OpOperand *accOperand = batchMatmulOp.getDpsInitOperand(0);
-    SmallVector<OpOperand *> operands = {lhsOperand, rhsOperand, accOperand};
-
-    SmallVector<int64_t> operandBatchDims;
-    operandBatchDims.reserve(operands.size());
-    for (OpOperand *operand : operands) {
-      int64_t operandBatchDim =
-          operandDimForIterator(batchMatmulOp, operand, batchDim);
-      if (operandBatchDim < 0) {
-        return failure();
-      }
-      auto type = dyn_cast<RankedTensorType>(operand->get().getType());
-      if (!type || type.getDimSize(operandBatchDim) != 1) {
-        return failure();
-      }
-      operandBatchDims.push_back(operandBatchDim);
-    }
-
-    // Validate every indexing map before creating slice operations. Pattern
-    // rewrites must not mutate the IR and then return failure: another pattern
-    // may continue from the partially rewritten operation.
-    SmallVector<AffineMap> collapsedMaps;
-    collapsedMaps.reserve(3);
-    for (auto [map, dim] : llvm::zip_equal(batchMatmulOp.getIndexingMapsArray(),
-                                           operandBatchDims)) {
-      FailureOr<AffineMap> collapsedMap = dropUnitBatchDim(map, batchDim, dim);
-      if (failed(collapsedMap)) {
-        return failure();
-      }
-      collapsedMaps.push_back(*collapsedMap);
-    }
-
-    SmallVector<Value> collapsedOperands;
-    collapsedOperands.reserve(operands.size());
-    for (auto [operand, dim] : llvm::zip_equal(operands, operandBatchDims)) {
-      // Operand types and singleton dimensions were checked above, so these
-      // slices cannot fail after mutation begins.
-      collapsedOperands.push_back(
-          *dropSingletonDimAt(rewriter, operand->get(), dim));
-    }
-
-    Location loc = batchMatmulOp.getLoc();
-    auto collapsedInitType =
-        cast<RankedTensorType>(collapsedOperands[2].getType());
-    auto matmulOp = linalg::MatmulOp::create(
-        rewriter, loc, TypeRange{collapsedInitType},
-        ValueRange{collapsedOperands[0], collapsedOperands[1]},
-        ValueRange{collapsedOperands[2]});
-    matmulOp.setIndexingMapsAttr(rewriter.getAffineMapArrayAttr(collapsedMaps));
-    for (NamedAttribute attr : batchMatmulOp->getAttrs()) {
-      if (attr.getName() ==
-              linalg::LinalgDialect::kMemoizedIndexingMapsAttrName ||
-          attr.getName() == "indexing_maps") {
-        continue;
-      }
-      matmulOp->setAttr(attr.getName(), attr.getValue());
-    }
-
-    // Insert the result back where its init was sliced from, which
-    // bufferizes in place.
-    Value init = accOperand->get();
-    int64_t rank = cast<RankedTensorType>(init.getType()).getRank();
-    Value inserted = tensor::InsertSliceOp::create(
-        rewriter, loc, matmulOp.getResultTensors().front(), init,
-        SmallVector<OpFoldResult>(rank, rewriter.getIndexAttr(0)),
-        tensor::getMixedSizes(rewriter, loc, init),
-        SmallVector<OpFoldResult>(rank, rewriter.getIndexAttr(1)));
-    rewriter.replaceOp(batchMatmulOp, inserted);
-    return success();
-  }
-};
-
 // `rows` and `cols` are already whole multiples of the logical tile size, so
-// the tile counts divide exactly.
-static RankedTensorType getHmxTileGridType(int64_t rows, int64_t cols,
+// the tile counts divide exactly. `batchShape` is empty or the batch extent.
+static RankedTensorType getHmxTileGridType(ArrayRef<int64_t> batchShape,
+                                           int64_t rows, int64_t cols,
                                            Type elementType) {
-  return RankedTensorType::get(
-      {IREE::Hexagon::getHmxTileCount(rows),
-       IREE::Hexagon::getHmxTileCount(cols), IREE::Hexagon::kHmxTileRows,
-       IREE::Hexagon::kHmxTileColumns, IREE::Hexagon::kHmxTileInterleave},
-      elementType);
+  SmallVector<int64_t> shape(batchShape);
+  shape.append({IREE::Hexagon::getHmxTileCount(rows),
+                IREE::Hexagon::getHmxTileCount(cols),
+                IREE::Hexagon::kHmxTileRows, IREE::Hexagon::kHmxTileColumns,
+                IREE::Hexagon::kHmxTileInterleave});
+  return RankedTensorType::get(shape, elementType);
 }
 
 static void rewriteMatmulToHmx(IRRewriter &rewriter,
                                const HmxMatmulInfo &info) {
-  linalg::MatmulOp matmulOp = info.op;
+  linalg::LinalgOp matmulOp = info.op;
   Location loc = matmulOp.getLoc();
   rewriter.setInsertionPoint(matmulOp);
+  SmallVector<int64_t> batchShape;
+  if (info.batchRank) {
+    batchShape.push_back(info.batch);
+  }
 
   auto createVtcmEmpty = [&](RankedTensorType type) -> Value {
     return IREE::Hexagon::VTCMEmptyOp::create(rewriter, loc, type,
@@ -566,8 +262,8 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   auto packTiles = [&](Value source, int64_t rows, int64_t cols,
                        int64_t interleaveDim) -> Value {
     auto sourceType = cast<RankedTensorType>(source.getType());
-    Value destination = createVtcmEmpty(
-        getHmxTileGridType(rows, cols, sourceType.getElementType()));
+    Value destination = createVtcmEmpty(getHmxTileGridType(
+        batchShape, rows, cols, sourceType.getElementType()));
     return IREE::Hexagon::TensorHmxPackOp::create(
                rewriter, loc, TypeRange{destination.getType()}, source,
                destination, rewriter.getI64IntegerAttr(interleaveDim))
@@ -590,20 +286,99 @@ static void rewriteMatmulToHmx(IRRewriter &rewriter,
   // accumulator conversion/read sequence.
   // TODO: Preserve full accumulator precision for f32 outputs.
   Value accumulatorRead = createVtcmEmpty(getHmxTileGridType(
-      info.mUpperBound, info.nUpperBound, rewriter.getF16Type()));
+      batchShape, info.mUpperBound, info.nUpperBound, rewriter.getF16Type()));
   auto hmxMatmul = IREE::Hexagon::TensorHmxMatmulOp::create(
       rewriter, loc, accumulatorRead.getType(), packedLhs, packedRhs,
       accumulatorRead);
 
+  // The destination of the read-out. Accumulate adds into the init. Overwrite
+  // writes where the init's
+  // +0.0 fill wrote, or, for a narrowed f32 result, where the consumer that
+  // only rounds it writes; otherwise into a new (unfilled) f16 VTCM value of
+  // the init's shape. The consumer's permutation is carried by the unpack.
+  linalg::FillOp zeroFill = info.zeroFill;
+  linalg::GenericOp truncfCopy = info.truncfCopy;
+  Value destination = output;
+  if (zeroFill) {
+    destination = zeroFill.getDpsInitOperand(0)->get();
+  }
+  if (truncfCopy) {
+    destination = truncfCopy.getDpsInitOperand(0)->get();
+  } else if (!info.truncfUses.empty()) {
+    SmallVector<Value> dynamicSizes;
+    if (auto empty = destination.getDefiningOp<IREE::Hexagon::VTCMEmptyOp>()) {
+      dynamicSizes = llvm::to_vector(empty.getDynamicSizes());
+    } else {
+      for (OpFoldResult size :
+           tensor::getMixedSizes(rewriter, loc, destination)) {
+        if (auto value = dyn_cast<Value>(size)) {
+          dynamicSizes.push_back(value);
+        }
+      }
+    }
+    auto type = cast<RankedTensorType>(destination.getType())
+                    .clone(rewriter.getF16Type());
+    destination =
+        IREE::Hexagon::VTCMEmptyOp::create(rewriter, loc, type, dynamicSizes);
+  }
+
   // Preserve the logical output extent while the physical HMX grid remains
   // padded. TensorHmxUnpackOp clips boundary destination slices, and runtime
   // lowering passes those logical row and column counts to the unpack kernel.
+  // A read-out into the consumer's destination replaces the consumer, where
+  // that destination is defined.
+  if (truncfCopy) {
+    rewriter.setInsertionPoint(truncfCopy);
+  }
+  DenseI64ArrayAttr permutation;
+  if (truncfCopy) {
+    auto map = planning::getHmxTruncatingCopyMap(truncfCopy);
+    if (!map.isIdentity()) {
+      SmallVector<int64_t> dims;
+      for (unsigned i = 0; i < map.getNumResults(); ++i)
+        dims.push_back(map.getDimPosition(i));
+      permutation = rewriter.getDenseI64ArrayAttr(dims);
+    }
+  }
+  auto mode = zeroFill ? IREE::Hexagon::HmxReadoutMode::Overwrite
+                       : IREE::Hexagon::HmxReadoutMode::Accumulate;
   auto unpack = IREE::Hexagon::TensorHmxUnpackOp::create(
-      rewriter, loc, TypeRange{output.getType()}, hmxMatmul.getResult(), output,
-      IREE::Hexagon::HmxReadoutMode::Accumulate);
-  setLoweringConfig(unpack, getHmxUnpackLoweringConfig(rewriter.getContext()));
+      rewriter, loc, TypeRange{destination.getType()}, hmxMatmul.getResult(),
+      destination, mode, permutation);
+  setLoweringConfig(unpack,
+                    getHmxUnpackLoweringConfig(matmulOp, info.batchRank));
 
-  rewriter.replaceOp(matmulOp, unpack.getResult());
+  if (truncfCopy) {
+    // The consumer's result is the read-out.
+    rewriter.replaceOp(truncfCopy, unpack.getResult());
+    rewriter.eraseOp(matmulOp);
+  } else if (!info.truncfUses.empty()) {
+    // Each consumer takes the f16 read-out, and its truncf goes away.
+    Value readout = unpack.getResult();
+    for (OpOperand *use : info.truncfUses) {
+      auto generic = cast<linalg::GenericOp>(use->getOwner());
+      BlockArgument argument = generic.getMatchingBlockArgument(use);
+      rewriter.modifyOpInPlace(generic, [&] {
+        use->set(readout);
+        argument.setType(rewriter.getF16Type());
+      });
+      for (Operation *user : llvm::make_early_inc_range(argument.getUsers())) {
+        rewriter.replaceOp(user, argument);
+      }
+    }
+    rewriter.eraseOp(matmulOp);
+  } else {
+    rewriter.replaceOp(matmulOp, unpack.getResult());
+  }
+  if (zeroFill) {
+    // Its destination goes too when only the fill wrote it.
+    Value filled = zeroFill.getDpsInitOperand(0)->get();
+    rewriter.eraseOp(zeroFill);
+    if (auto empty = filled.getDefiningOp<IREE::Hexagon::VTCMEmptyOp>();
+        empty && empty->use_empty()) {
+      rewriter.eraseOp(empty);
+    }
+  }
 }
 
 struct HexagonConvertMatmulToHmxPass final
@@ -618,13 +393,13 @@ struct HexagonConvertMatmulToHmxPass final
   void runOnOperation() override {
     mlir::FunctionOpInterface funcOp = getOperation();
 
-    // Reduce named batch_matmul operations whose batch dimension has already
-    // been tiled to one into linalg.matmul. Only the batch dimension is
-    // dropped: unit M, N or K dimensions are legal HMX operands (padded to a
-    // tile) and must stay part of the matmul.
+    // The M, N and K upper bounds are read through the `tensor.dim`s that VTCM
+    // tiling sized the staged operands with. Resolve those to the values they
+    // are defined by (e.g. a dispatch load's dynamic size, whose bound is
+    // known), so that the bounds analysis below can see through them.
     {
       RewritePatternSet patterns(&getContext());
-      patterns.add<RankReduceUnitBatchMatmul>(&getContext());
+      memref::populateResolveRankedShapedTypeResultDimsPatterns(patterns);
       if (failed(applyPatternsGreedily(funcOp, std::move(patterns)))) {
         return signalPassFailure();
       }
@@ -633,30 +408,15 @@ struct HexagonConvertMatmulToHmxPass final
     // linalg.generic contractions are excluded in this pass. Supporting them
     // later requires validating their region semantics, not only their maps and
     // iterator types.
-    SmallVector<linalg::MatmulOp> matmuls;
-    funcOp.walk(
-        [&](linalg::MatmulOp matmulOp) { matmuls.push_back(matmulOp); });
-
-    // This is checking that the pass is being used the way it is expected
-    bool foundUntiledHmxBatchMatmul = false;
+    SmallVector<linalg::LinalgOp> matmuls;
     funcOp.walk([&](linalg::LinalgOp linalgOp) {
-      if (isUntiledBatchedHmxMatmul(linalgOp)) {
-        foundUntiledHmxBatchMatmul = true;
-        linalgOp.emitError()
-            << "HMX-eligible batch matmul still has a batch dimension; "
-               "expected the batch dimension to have been tiled to 1 before "
-               "this pass so "
-               "it could be rank-reduced to a plain matmul (see the "
-               "hmx-stage batch tiling in "
-               "addHexagonHmxMatmulExpertPassPipeline)";
+      if (isa<linalg::MatmulOp, linalg::BatchMatmulOp>(linalgOp)) {
+        matmuls.push_back(linalgOp);
       }
     });
-    if (foundUntiledHmxBatchMatmul) {
-      return signalPassFailure();
-    }
 
     SmallVector<HmxMatmulInfo> eligibleMatmuls;
-    for (linalg::MatmulOp matmulOp : matmuls) {
+    for (linalg::LinalgOp matmulOp : matmuls) {
       FailureOr<std::optional<HmxMatmulInfo>> info = analyzeHmxMatmul(matmulOp);
       if (failed(info)) {
         return signalPassFailure();
@@ -670,6 +430,14 @@ struct HexagonConvertMatmulToHmxPass final
     for (const HmxMatmulInfo &info : eligibleMatmuls) {
       rewriteMatmulToHmx(rewriter, info);
     }
+    WalkResult result = funcOp.walk([&](linalg::LinalgOp op) {
+      if (!isa<linalg::MatmulOp, linalg::BatchMatmulOp>(op))
+        return WalkResult::advance();
+      op.emitOpError("unconverted matmul in the HMX pipeline");
+      return WalkResult::interrupt();
+    });
+    if (result.wasInterrupted())
+      signalPassFailure();
   }
 };
 

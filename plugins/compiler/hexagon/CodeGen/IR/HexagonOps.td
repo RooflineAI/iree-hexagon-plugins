@@ -294,8 +294,10 @@ def IREEHexagon_TensorHmxMatmulOp :
     in its accumulator, at f32 precision or more, then reads the accumulator
     out once, rounded to f16. The op therefore cannot be split along K: its
     iteration domain is [B?, M_tiles, N_tiles], all parallel, and K stays
-    inside each iteration. Splitting K (VTCM tiling does it on `linalg`, before
-    conversion) means one op, and one rounding, per K chunk. Tile sizes must
+    inside each iteration. K can only be split on `linalg`, before
+    conversion; each chunk then becomes its own op, with its own rounding.
+    The init is not read, so a slice of an empty VTCM value as init
+    canonicalizes to an empty VTCM value of the slice's type. Tile sizes must
     divide the two tile-grid dims: a non-dividing size would give the edge block
     a dynamic tile grid, which the verifier rejects, so tiling fails instead.
 
@@ -325,6 +327,7 @@ def IREEHexagon_TensorHmxMatmulOp :
   }];
 
   let hasVerifier = 1;
+  let hasCanonicalizer = 1;
 }
 
 def IREEHexagon_TensorHmxPackOp :
@@ -346,7 +349,8 @@ def IREEHexagon_TensorHmxPackOp :
     names the matrix dimension of the source that holds the interleaved rows.
     Grid tiles beyond the matrix, and the parts of boundary tiles beyond it,
     are zero, so the grid may be larger than ceil(extent / 32) tiles. The
-    destination is not read.
+    destination is not read, so a slice of an empty VTCM value as destination
+    canonicalizes to an empty VTCM value of the slice's type.
 
     The iteration domain is the outer grid, in tiles: [B?, grid dim 0,
     grid dim 1], all parallel. A tile of it reads the matching rows and
@@ -373,6 +377,7 @@ def IREEHexagon_TensorHmxPackOp :
   }];
 
   let hasVerifier = 1;
+  let hasCanonicalizer = 1;
 }
 
 def IREEHexagon_TensorHmxUnpackOp :
@@ -399,14 +404,21 @@ def IREEHexagon_TensorHmxUnpackOp :
     - `accumulate`: dest + read-out, the read-out widened to an f32
       destination or added in f16 to an f16 one. The destination is read:
       this is how a matmul's initial value (zero, a bias) enters the result.
-    - `overwrite`: the read-out widened to the f32 destination, which is not
-      read. Equal to `accumulate` on a +0.0-filled destination, except that a
-      -0.0 read-out stays -0.0 (+0.0 + -0.0 is +0.0).
-    - `narrow`: the read-out stored as is into the f16 destination, which is
-      not read. Equal to rounding `accumulate`'s f32 result on a +0.0-filled
-      destination to f16 (default rounding), with the same exception for
-      -0.0: that result is the widened f16 read-out, which rounds back to
-      itself.
+    - `overwrite`: store the read-out directly into f16 or widen it into
+      f32. On a +0.0-filled destination this preserves the value except
+      for the sign of a negative zero read-out.
+
+    The optional permutation lists logical axes in destination order. The
+    contiguous column axis must remain last. For example [1, 0, 2] writes
+    each logical [batch, row, column] at [row, batch, column].
+
+    The HMX conversion selects overwrite for a matmul whose init is a +0.0
+    fill used only by that matmul. It can write f16 when every use of an f32
+    result only rounds it to f16, or when the result is already f16. Both
+    conditions are local to the matmul, so they hold for one chunk of a split
+    K as well: overwriting a +0.0 init equals accumulating into it for any K,
+    and a chunk's result feeds the next chunk or a combining add, never only
+    a rounding.
 
     A rank-3 source ([16, 32, 2]) is one tile. The iteration domain is the
     outer grid, in tiles: [B?, M_tiles, N_tiles], all parallel. Tile sizes must
@@ -417,7 +429,8 @@ def IREEHexagon_TensorHmxUnpackOp :
   let arguments = (ins
     AnyRankedTensor:$source,
     AnyRankedTensor:$dest,
-    IREEHexagon_HmxReadoutModeProp:$mode
+    IREEHexagon_HmxReadoutModeProp:$mode,
+    OptionalAttr<DenseI64ArrayAttr>:$permutation
   );
 
   let results = (outs AnyRankedTensor:$result);
@@ -428,6 +441,8 @@ def IREEHexagon_TensorHmxUnpackOp :
   }];
 
   let extraClassDeclaration = [{
+    unsigned getDestDim(unsigned logicalDim);
+    ::mlir::RankedTensorType getLogicalDestType();
     ::mlir::MutableOperandRange getDpsInitsMutable() { return getDestMutable(); }
   }];
 

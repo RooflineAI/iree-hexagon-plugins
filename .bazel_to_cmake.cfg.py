@@ -869,6 +869,8 @@ class CustomTargetConverter(bazel_to_cmake_targets.TargetConverter):
                 "@hexagon_sdk//:qhl_hvx_headers": ["hexagon_sdk::qhl_hvx_headers"],
                 # HexKL (fetched/exposed by cmake/HexKL.cmake).
                 "@hexkl//:hexkl_micro_v79": ["hexkl::hexkl_micro_v79"],
+                # stb_image.h (third-party/stb, exposed by cmake/Stb.cmake).
+                "@stb//:stb_image": ["stb::stb_image"],
             }
         )
 

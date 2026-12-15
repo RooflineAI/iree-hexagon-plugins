@@ -62,3 +62,8 @@ func.func @unpack_dividing_grid_tile(
       <mode = overwrite> {lowering_config = #iree_hexagon.lowering_config<distribution = [0, 0], hmx = [1, 2]>} -> tensor<64x128xf32>
   return %result : tensor<64x128xf32>
 }
+
+// -----
+
+// expected-error @+1 {{pack_at_hmx expects a sorted list of distinct input indices 0 or 1}}
+#invalid = #iree_hexagon.lowering_config<hmx = [1, 1], pack_at_hmx = [1, 1]>

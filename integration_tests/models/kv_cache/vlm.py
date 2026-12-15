@@ -39,7 +39,7 @@ from typing import Any
 import torch
 from transformers.exporters.utils import precompute_export_inputs
 
-from integration_tests.models.kv_cache import KvCacheLM
+from integration_tests.models.kv_cache.llm import KvCacheLM
 
 
 class VisionEncoder(torch.nn.Module):

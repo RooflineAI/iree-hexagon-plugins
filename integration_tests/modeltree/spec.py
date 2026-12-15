@@ -128,7 +128,7 @@ class GenerationTurnSpec:
     prompt: str
     max_new_tokens: int = 32
     min_margin: float = 0.25
-    # For a VLM (a model with a `vision` function, e.g. models/qwen3_vl.py): an
+    # For a VLM (a model with a `vision` function, e.g. models/Qwen/qwen3_vl.py): an
     # image file, relative to model.yaml. `prompt` is then the user's prompt,
     # which iree-run-vlm puts into the chat template with the image (see
     # tools/vlm_chat.py). The device preprocesses the image and runs the

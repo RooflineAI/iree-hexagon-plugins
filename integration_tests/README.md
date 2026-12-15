@@ -66,7 +66,7 @@ repeatable filters), `--run-skipped`, `--keep-device-dir`,
 | `tool_paths.py` | resolve an artifact path, or ask Bazel |
 | `conftest.py` | options and fixtures, the only pytest glue |
 | `test_models.py` | the device test, parametrized over the tree |
-| `test_kv_cache.py` | a host test of `models/kv_cache.py`, no device needed |
+| `test_kv_cache.py` | a host test of `models/kv_cache/llm.py`, no device needed |
 
 ## On the device
 
@@ -196,7 +196,7 @@ Description of the flow:
 
 By default the module has one function, `main`: the model's forward on the
 spec's inputs. A `model.py` whose `get_model()` returns a `KvCacheLM`
-(`models/kv_cache.py`) instead gets a causal LM exported for token generation,
+(`models/kv_cache/llm.py`) instead gets a causal LM exported for token generation,
 with the KV cache in module state (globals): `prefill` on a prompt, at
 position 0 or after the tokens already in the cache, and `decode` of the next
 token, with dynamic shapes. The spec's inputs, a prompt of token ids, only
@@ -251,12 +251,12 @@ history without a cache.
 
 #### Image + text (VLM)
 
-A VLM is a `KvCacheVLM` (`models/vlm.py`): a `KvCacheLM` whose `prefill`
+A VLM is a `KvCacheVLM` (`models/kv_cache/vlm.py`): a `KvCacheLM` whose `prefill`
 also takes the vision encoder's outputs, and which has the encoder as a third
 function, `vision`. All three are exported into one module at import time,
 because the whole multimodal forward does not export as one graph.
 `iree-run-llm` relies on these three functions.
- A model adds only its own hooks, e.g. `Qwen3VLKvCacheLM` in `models/qwen3_vl.py` for
+ A model adds only its own hooks, e.g. `Qwen3VLKvCacheLM` in `models/Qwen/qwen3_vl.py` for
 `Qwen/Qwen3-VL-2B-Instruct-kv-cache` to be able to export the vision tower.
 Its prompt names an image, and is the only prompt: further prompts after an
 image are not supported yet.

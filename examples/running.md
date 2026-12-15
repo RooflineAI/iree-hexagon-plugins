@@ -128,7 +128,7 @@ adb shell "echo 1000 > /proc/self/oom_score_adj && \
 
 `iree-run-llm` runs a model exported as `prefill` and `decode` with the KV
 cache in module state (`KvCacheLM` in
-[integration_tests/models/kv_cache.py](../integration_tests/models/kv_cache.py)),
+[integration_tests/models/kv_cache/llm.py](../integration_tests/models/kv_cache/llm.py)),
 in a greedy generation loop: it tokenizes the prompt with the model's
 HuggingFace `tokenizer.json`, prefills it, then calls `decode` once per token
 and prints the text as it is generated. Timings go to stderr.
@@ -188,7 +188,7 @@ printf ' The capital of Germany is\n' | adb shell "... $REMOTE_DIR/bin/iree-run-
 ### Image + text (VLM)
 
 `iree-run-vlm` runs a VLM (e.g. `Qwen3VLKvCacheLM` in
-[integration_tests/models/qwen3_vl.py](../integration_tests/models/qwen3_vl.py)),
+[integration_tests/models/Qwen/qwen3_vl.py](../integration_tests/models/Qwen/qwen3_vl.py)),
 whose module exports a vision function next to `prefill` and `decode`. It is
 `iree-run-llm` plus images: `--image` attaches an image file (PNG, JPEG or
 BMP) to the next prompt. `iree-run-vlm` preprocesses the image on the host,

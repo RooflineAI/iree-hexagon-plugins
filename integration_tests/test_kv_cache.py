@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""A host test of `KvCacheLM` (`models/kv_cache.py`), needing no device.
+"""A host test of `KvCacheLM` (`models/kv_cache/llm.py`), needing no device.
 
 The device tests check iree-run-llm against `KvCacheLM.generate_greedy`, which
 runs the same `prefill` and `decode` code eagerly, mask included. This checks

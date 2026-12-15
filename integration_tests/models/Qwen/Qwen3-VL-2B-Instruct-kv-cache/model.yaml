@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 # Qwen3-VL-2B-Instruct, image + text in, generated tokens out (see
-# models/qwen3_vl.py): one module with the vision encoder as `vision`, the
+# models/Qwen/qwen3_vl.py): one module with the vision encoder as `vision`, the
 # language model as `prefill`, which also takes the encoder's outputs, and
 # `decode`. The device runs `vision` on the image first, end to end. The image
 # is inputs/keyboard-256.png (resnet-50-keyboard's photograph, 256x256).

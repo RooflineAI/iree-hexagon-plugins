@@ -18,7 +18,7 @@
 --image_merge_size=2
 # Not from the HF files:
 # The export's own: one 256x256 image, fitted and padded with mid-grey, in
-# f16 (models/qwen3_vl.py vision_encoder); its prefill takes the image.
+# f16 (models/Qwen/qwen3_vl.py vision_encoder); its prefill takes the image.
 --image_resize=fit
 --image_size=256
 --image_pad

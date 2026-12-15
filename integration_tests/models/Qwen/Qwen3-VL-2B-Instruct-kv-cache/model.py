@@ -6,7 +6,7 @@
 
 """Qwen3-VL-2B-Instruct exported for image + text token generation.
 
-One module, a `Qwen3VLKvCacheLM` (models/qwen3_vl.py): `vision` runs the
+One module, a `Qwen3VLKvCacheLM` (models/Qwen/qwen3_vl.py): `vision` runs the
 vision encoder on one 256x256 image, `prefill` takes its outputs, and `decode`
 continues from the KV cache.
 """
@@ -17,7 +17,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import Qwen3VLForConditionalGeneration
 
-from integration_tests.models.qwen3_vl import Qwen3VLKvCacheLM, vision_encoder
+from integration_tests.models.Qwen.qwen3_vl import Qwen3VLKvCacheLM, vision_encoder
 
 _MODEL_ID = "Qwen/Qwen3-VL-2B-Instruct"
 _REVISION = "89644892e4d85e24eaac8bacfd4f463576704203"

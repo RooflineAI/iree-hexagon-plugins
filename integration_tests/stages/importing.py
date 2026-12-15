@@ -19,7 +19,7 @@ as parameters of scope `encoding.IMPORT_SCOPE` and they are written to
 `weights.irpa` beside it (see `stages/encoding.py` for what becomes of them).
 
 The exported entry point is named `main`, which is iree-turbine's default.
-A model that `get_model()` returns as a `KvCacheLM` (`models/kv_cache.py`) is
+A model that `get_model()` returns as a `KvCacheLM` (`models/kv_cache/llm.py`) is
 exported as two functions instead, `prefill` and `decode`. It needs a
 `generation` block in its model.yaml: instead of a reference per function, the
 import records the model's tokenizer, and the prefill logits and tokens an
@@ -46,7 +46,7 @@ from torch._export.utils import (
     _get_decomp_for_cia,
 )
 
-from integration_tests.models.kv_cache import KvCacheLM
+from integration_tests.models.kv_cache.llm import KvCacheLM
 from integration_tests.modeltree.spec import (
     GenerationTurnSpec,
     InputSpec,
@@ -829,7 +829,7 @@ def _image_inputs(
     if not hasattr(model, _VISION_FUNCTION):
         raise TypeError(
             f"{spec.name}: a prompt's 'image' needs a model with "
-            f"{_VISION_FUNCTION}() (a KvCacheVLM, models/vlm.py), which "
+            f"{_VISION_FUNCTION}() (a KvCacheVLM, models/kv_cache/vlm.py), which "
             f"{type(model).__name__} has not"
         )
     image_path = spec.directory / turn_spec.image

@@ -24,7 +24,7 @@ import torch
 from transformers import Qwen3VLConfig
 from transformers.models.qwen3_vl import modeling_qwen3_vl as mq
 
-from integration_tests.models.qwen3_vl import mrope_positions
+from integration_tests.models.Qwen.qwen3_vl import mrope_positions
 
 _IMAGE_TOKEN = 7
 _TEXT_TOKEN = 3

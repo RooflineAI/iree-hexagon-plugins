@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 # HuggingFaceTB/SmolLM2-135M exported for token generation (see
-# models/kv_cache.py): `prefill` on the prompt, and `decode` of the next token
+# models/kv_cache/llm.py): `prefill` on the prompt, and `decode` of the next token
 # against prefill's KV cache, both with dynamic sequence lengths.
 # Tolerances are copied from HuggingFaceTB/SmolLM2-135M, except atol and
 # relative_l2_percent: see below.

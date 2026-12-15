@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Qwen3-VL as a `KvCacheVLM` (see vlm.py): vision, prefill and decode.
+"""Qwen3-VL as a `KvCacheVLM` (see models/kv_cache/vlm.py): vision, prefill and decode.
 
 * `vision_encoder`: the vision tower on one image size, `pixel_values` in
   (Qwen2VLImageProcessor's, prepared by iree-run-vlm's preprocessing),
@@ -22,7 +22,7 @@ from typing import Any
 
 import torch
 
-from integration_tests.models.vlm import KvCacheVLM, VisionEncoder
+from integration_tests.models.kv_cache.vlm import KvCacheVLM, VisionEncoder
 
 
 def vision_encoder(visual: torch.nn.Module, side: int) -> VisionEncoder:

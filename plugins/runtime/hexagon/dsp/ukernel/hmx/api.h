@@ -40,7 +40,8 @@ void iree_hexagon_hmx_pack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
 void iree_hexagon_hmx_unpack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
                                                uint32_t cols);
 
-// Aligned pack loads can fetch 64 extra bytes from the following row.
+// Pack can read, but not use, the rest of the aligned 128-byte blocks that hold
+// the source rows.
 // Packs a batch of f16 matrices, zero-filling padding. SOURCE_TRANSPOSED
 // selects a source stored as [cols][rows]. A single transposed tile can
 // overlap its input. Multi-tile or multi-batch calls require disjoint grids:

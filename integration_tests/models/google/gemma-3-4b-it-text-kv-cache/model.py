@@ -19,7 +19,7 @@ from huggingface_hub import hf_hub_download
 from transformers import AutoModelForCausalLM
 from transformers.models.gemma3.modeling_gemma3 import Gemma3RMSNorm
 
-from integration_tests.models.kv_cache import KvCacheLM
+from integration_tests.models.kv_cache.llm import KvCacheLM
 
 _MODEL_ID = "google/gemma-3-4b-it"
 _REVISION = "093f9f388b31de276ce2de164bdc2081324b9767"

@@ -22,7 +22,7 @@
 // that are needed to create executables.
 iree_status_t iree_hal_hexagon_executable_cache_create(
     iree_string_view_t identifier, iree_allocator_t host_allocator,
-    rpc_session_handle_t rpc_session_handle,
+    rpc_session_handle_t rpc_session_handle, int keep_executable_files,
     iree_hal_executable_cache_t **out_executable_cache);
 
 #endif // IREE_HAL_DRIVERS_HEXAGON_EXECUTABLE_CACHE_H_

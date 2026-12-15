@@ -27,6 +27,12 @@ IREE_FLAG(int32_t, hexagon_dsp_residency_budget_mib,
           "Max. MiB of buffers the Hexagon DSP keeps mapped. Unused ones are\n"
           "unmapped, least recently used first.");
 
+IREE_FLAG(bool, hexagon_keep_executable_files, false,
+          "Keep the temporary .so file of each Hexagon executable until the\n"
+          "executable is destroyed instead of deleting it right after the DSP\n"
+          "has loaded it (useful for debuggers/profilers that read symbols\n"
+          "from the file).");
+
 static iree_status_t iree_hal_hexagon_apply_pmu_event_flags(
     iree_hal_hexagon_device_options_t *options) {
   const iree_flag_string_list_t list = FLAG_hexagon_pmu_events_list();
@@ -102,6 +108,8 @@ static iree_status_t iree_hal_hexagon_driver_factory_try_create(
   }
   options.default_device_options.dsp_residency_budget_mib =
       (uint32_t)FLAG_hexagon_dsp_residency_budget_mib;
+  options.default_device_options.keep_executable_files =
+      FLAG_hexagon_keep_executable_files ? 1 : 0;
 
   status = iree_hal_hexagon_driver_create(driver_name, &options, host_allocator,
                                           out_driver);

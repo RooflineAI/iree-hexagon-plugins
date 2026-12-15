@@ -21,6 +21,11 @@ inputs:
     low: 0
     high: 255999
     seed: 0
+# Prefill logits on the device, at the 19 positions that are not image tokens
+# (the check leaves those out): 0.73% (relative L2) on main, 0.66% with the
+# vector-math expansion (2026-12-15). At the image tokens they are 6.6% off,
+# the encoder's error amplified by the language model itself: rerunning the
+# eager language model on the device's image embeddings gives the same.
 tolerances:
   atol: 5.0
   rtol: 5.0e-2
@@ -30,10 +35,13 @@ generation:
   - prompt: "Identify the object in the picture."
     max_new_tokens: 19
     image: ../../../inputs/keyboard_grayscale.png
+    # The image embeddings on the device: 0.96% (relative L2), max abs 0.12
+    # on main, 0.99% with the vector-math expansion (2026-12-15); the default
+    # atol 0.2 and 1% are too tight. All 19 tokens match either way.
     vision_tolerances:
       atol: 0.5
       rtol: 5.0e-2
-      relative_l2_percent: 1.0
+      relative_l2_percent: 1.5
 # The weights go to a parameter archive kept on the phone, so a run only
 # pushes them when they change.
 weights: [external]

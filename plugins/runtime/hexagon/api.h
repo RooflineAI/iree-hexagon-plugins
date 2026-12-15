@@ -55,6 +55,12 @@ typedef struct iree_hal_hexagon_device_options_t {
   /// first, to stay below it. IREE_HAL_HEXAGON_DEFAULT_DSP_RESIDENCY_BUDGET_MIB
   /// by default.
   uint32_t dsp_residency_budget_mib;
+  /// Keep the temporary .so file of each executable until the executable is
+  /// destroyed, 0 by default, 1 if enabled. By default, the file is deleted
+  /// right after the DSP has loaded it, so no files are left behind if the
+  /// process does not exit cleanly. Keeping it helps tools that look up kernel
+  /// symbols by the file path (debuggers, profilers).
+  int keep_executable_files;
   // note: This sdata structure is copied into the device data in
   // iree_hal_hexagon_device_create()
   // TODO(hexagon): options for initializing a device such as hardware

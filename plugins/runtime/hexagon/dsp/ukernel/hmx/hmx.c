@@ -166,8 +166,8 @@ static inline void iree_hexagon_hmx_store_row(uint8_t *p, HVX_Vector value,
 //   row 0: a0 a1 .. a31 | b0 b1 .. b31      left:  a0 c0 a1 c1 .. a31 c31
 //   row 1: c0 c1 .. c31 | d0 d1 .. d31      right: b0 d0 b1 d1 .. b31 d31
 //
-// These helpers see registers only. Which addresses are read and written, and
-// in which order when the two overlap, is up to the caller.
+// The transforms see registers only. The loops that apply them state which
+// vectors they read before they write.
 //===----------------------------------------------------------------------===//
 
 // Packs two row vectors into the left (low) and right (high) tile's vector.
@@ -296,9 +296,8 @@ iree_hexagon_hmx_load_padded_row(const uint8_t *p, uint32_t bytes,
 // store1 + i * store_step, in order. A pair can be stored over itself, but not
 // over one that is not loaded yet: three pairs are in flight, one loading, one
 // in the transform and one storing. Hexagon clang 19 does not overlap them
-// itself, and the plain loop takes twice as long. The constants
-// `kind` and `store_second` (false
-// drops the second result) select the variant.
+// itself, and the plain loop takes twice as long. `kind` and `store_second` are
+// constants. Without `store_second`, the second result is dropped.
 static inline __attribute__((always_inline)) void
 iree_hexagon_hmx_run_row_pairs(const uint8_t *load0, const uint8_t *load1,
                                uint32_t load_step, uint8_t *store0,

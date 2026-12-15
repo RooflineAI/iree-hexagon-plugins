@@ -97,27 +97,6 @@ iree_cc_library(
 
 iree_cc_library(
   NAME
-    image_flags
-  HDRS
-    "image_flags.h"
-  SRCS
-    "image_flags.c"
-  DEPS
-    ::cli
-    ::hf_config
-    ::image
-    ::tokenizer
-    iree::base
-    iree::base::tooling::flags
-    iree::tokenizer
-  INCLUDES
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
-  PUBLIC
-)
-
-iree_cc_library(
-  NAME
     tokenizer
   HDRS
     "tokenizer.h"
@@ -137,25 +116,6 @@ iree_cc_library(
 
 iree_cc_library(
   NAME
-    image
-  HDRS
-    "image.h"
-  SRCS
-    "image.c"
-    "stb_image_impl.c"
-  DEPS
-    iree::base
-    iree::base::internal
-    iree::io::file_handle
-    stb::stb_image
-  INCLUDES
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
-  PUBLIC
-)
-
-iree_cc_library(
-  NAME
     hf_config
   HDRS
     "hf_config.h"
@@ -163,10 +123,10 @@ iree_cc_library(
     "hf_config.c"
     "hf_image_processors.h"
   DEPS
-    ::image
     iree::base
     iree::base::internal::json
     iree::io::file_handle
+    iree_hexagon_plugins::tools::image
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
@@ -182,26 +142,6 @@ iree_cc_library(
     "media.c"
   DEPS
     iree::base
-  INCLUDES
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"
-  PUBLIC
-)
-
-iree_cc_library(
-  NAME
-    vlm
-  HDRS
-    "vlm.h"
-  SRCS
-    "vlm.c"
-  DEPS
-    ::engine
-    iree::base
-    iree::hal
-    iree::modules::hal::types
-    iree::tooling::function_util
-    iree::vm
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/..>"
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/..>"

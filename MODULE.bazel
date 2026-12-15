@@ -170,7 +170,7 @@ new_local_repository(
 )
 
 # "stb", the third-party/stb submodule: stb_image.h decodes the images of
-# iree-run-vlm (//tools/llm:image).
+# iree-run-vlm (//tools/image).
 new_local_repository(
     name = "stb",
     build_file = "//build_tools/bazel/stb:BUILD.stb.bazel",

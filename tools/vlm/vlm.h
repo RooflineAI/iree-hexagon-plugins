@@ -7,10 +7,10 @@
 // VLM support for the LLM inference engine (llm/engine.h).
 //
 // A VLM's module exports a vision function (e.g. `vision`, see
-// integration_tests/models/qwen3_vl.py) next to prefill and decode. It takes
-// the preprocessed image and returns the image features, which prefill takes
-// after input_length. Running it in the model's VM context leaves its results
-// on the device, so they are passed on to prefill as they are, as
+// integration_tests/models/Qwen/qwen3_vl.py) next to prefill and decode. It
+// takes the preprocessed image and returns the image features, which prefill
+// takes after input_length. Running it in the model's VM context leaves its
+// results on the device, so they are passed on to prefill as they are, as
 // iree_llm_generate_params_t's prefill_inputs. The prompt must already hold the
 // image's tokens (e.g. Qwen3-VL's <|image_pad|> once per image embedding).
 //
@@ -20,8 +20,8 @@
 // Thread safety: as the model's (see llm/engine.h); the vision function runs
 // in the model's context, so callers serialize its calls with the model's.
 
-#ifndef IREE_HEXAGON_PLUGINS_TOOLS_LLM_VLM_H_
-#define IREE_HEXAGON_PLUGINS_TOOLS_LLM_VLM_H_
+#ifndef IREE_HEXAGON_PLUGINS_TOOLS_VLM_VLM_H_
+#define IREE_HEXAGON_PLUGINS_TOOLS_VLM_VLM_H_
 
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
@@ -70,4 +70,4 @@ iree_status_t iree_llm_vision_encode(
 } // extern "C"
 #endif // __cplusplus
 
-#endif // IREE_HEXAGON_PLUGINS_TOOLS_LLM_VLM_H_
+#endif // IREE_HEXAGON_PLUGINS_TOOLS_VLM_VLM_H_

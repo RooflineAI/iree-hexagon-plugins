@@ -8,14 +8,14 @@
 //
 // iree-run-llm (llm/cli.h) plus images: --image attaches an image file to the
 // next prompt. For a turn with an image, the image is decoded and
-// preprocessed on the host (llm/image.h), the module's vision function runs on
-// it on the device (llm/vlm.h), and its results go to the image prefill
+// preprocessed on the host (image/image.h), the module's vision function runs
+// on it on the device (vlm/vlm.h), and its results go to the image prefill
 // function, together with the prompt in which the image's placeholder token
 // is repeated once per image embedding (llm/media.h).
 //
 // The preprocessing and the image token come from the model's HuggingFace
-// files in --hf_dir (llm/hf_config.h); the image flags (llm/image_flags.h)
-// override them.
+// files in --hf_dir (llm/hf_config.h); the flags (vlm/vlm_flags.h,
+// image/image_flags.h) override them.
 //
 // Example:
 //   iree-run-vlm --device=hexagon --module=model.vmfb --flagfile=vlm.flags \
@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "image/image.h"
 #include "iree/base/api.h"
 #include "iree/base/tooling/flags.h"
 #include "iree/hal/api.h"
@@ -36,10 +37,9 @@
 #include "iree/tooling/numpy_io.h"
 #include "iree/vm/api.h"
 #include "llm/cli.h"
-#include "llm/image.h"
-#include "llm/image_flags.h"
 #include "llm/media.h"
-#include "llm/vlm.h"
+#include "vlm/vlm.h"
+#include "vlm/vlm_flags.h"
 
 //===----------------------------------------------------------------------===//
 // Flags

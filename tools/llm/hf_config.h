@@ -13,7 +13,7 @@
 //                             if generation_config.json has none
 //   processor_config.json     its "image_processor", if it has one, else
 //   preprocessor_config.json  the image processor: resize, rescale,
-//                             normalize, patches (llm/image.h)
+//                             normalize, patches (image/image.h)
 //
 // Every file is optional. Flags take precedence: callers load these files
 // first and then apply the flags on top, and use the text config only for
@@ -29,8 +29,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "image/image.h"
 #include "iree/base/api.h"
-#include "llm/image.h"
 
 #ifdef __cplusplus
 extern "C" {

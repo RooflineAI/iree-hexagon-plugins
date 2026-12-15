@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "llm/vlm.h"
+#include "vlm/vlm.h"
 
 #include "iree/modules/hal/types.h"
 #include "iree/tooling/function_util.h"

@@ -13,7 +13,7 @@ package(
 )
 
 # LLM inference engine: runs an LLM exported as prefill/decode
-# (integration_tests/models/kv_cache.py) token by token. Shared by
+# (integration_tests/models/kv_cache/llm.py) token by token. Shared by
 # iree-run-llm and other frontends; reads no flags of its own: the caller
 # creates the VM context and HAL device(s).
 cc_library(
@@ -88,24 +88,6 @@ cc_library(
     ],
 )
 
-# The image flags: which prompts take an image, its preprocessing and how the
-# model takes it, in one struct, for the tools that take images.
-cc_library(
-    name = "image_flags",
-    srcs = ["image_flags.c"],
-    hdrs = ["image_flags.h"],
-    strip_include_prefix = "/tools",
-    deps = [
-        ":cli",
-        ":hf_config",
-        ":image",
-        ":tokenizer",
-        "@iree//runtime/src/iree/base",
-        "@iree//runtime/src/iree/base/tooling:flags",
-        "@iree//runtime/src/iree/tokenizer",
-    ],
-)
-
 # Text side of the engine: tokenizes the prompt and detokenizes the generated
 # tokens with IREE's tokenizer, from a HuggingFace tokenizer.json. Separate so
 # that frontends that only exchange token IDs do not link a tokenizer.
@@ -123,25 +105,6 @@ cc_library(
     ],
 )
 
-# Image preprocessing for VLMs, on the host: decodes PNG, JPEG and BMP files
-# (stb_image) and turns them into a vision encoder's pixel values as HF's
-# image processors do. Reads no flags.
-cc_library(
-    name = "image",
-    srcs = [
-        "image.c",
-        "stb_image_impl.c",
-    ],
-    hdrs = ["image.h"],
-    strip_include_prefix = "/tools",
-    deps = [
-        "@iree//runtime/src/iree/base",
-        "@iree//runtime/src/iree/base/internal",
-        "@iree//runtime/src/iree/io:file_handle",
-        "@stb//:stb_image",
-    ],
-)
-
 # Reads a model's settings from its HuggingFace JSON files (tokenizer, stop
 # tokens, image processor), for the values flags leave open. Reads no flags.
 cc_library(
@@ -153,7 +116,7 @@ cc_library(
     hdrs = ["hf_config.h"],
     strip_include_prefix = "/tools",
     deps = [
-        ":image",
+        "//tools/image",
         "@iree//runtime/src/iree/base",
         "@iree//runtime/src/iree/base/internal:json",
         "@iree//runtime/src/iree/io:file_handle",
@@ -168,21 +131,4 @@ cc_library(
     hdrs = ["media.h"],
     strip_include_prefix = "/tools",
     deps = ["@iree//runtime/src/iree/base"],
-)
-
-# VLM support for the engine: runs a VLM's vision function, whose results
-# prefill takes. Reads no flags, like the engine.
-cc_library(
-    name = "vlm",
-    srcs = ["vlm.c"],
-    hdrs = ["vlm.h"],
-    strip_include_prefix = "/tools",
-    deps = [
-        ":engine",
-        "@iree//runtime/src/iree/base",
-        "@iree//runtime/src/iree/hal",
-        "@iree//runtime/src/iree/modules/hal:types",
-        "@iree//runtime/src/iree/tooling:function_util",
-        "@iree//runtime/src/iree/vm",
-    ],
 )

@@ -36,11 +36,11 @@ iree_cc_binary(
     iree::tooling::function_util
     iree::tooling::numpy_io
     iree::vm
+    iree_hexagon_plugins::tools::image
     iree_hexagon_plugins::tools::llm::cli
-    iree_hexagon_plugins::tools::llm::image
-    iree_hexagon_plugins::tools::llm::image_flags
     iree_hexagon_plugins::tools::llm::media
-    iree_hexagon_plugins::tools::llm::vlm
+    iree_hexagon_plugins::tools::vlm
+    iree_hexagon_plugins::tools::vlm::vlm_flags
 )
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

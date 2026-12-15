@@ -16,14 +16,14 @@
 //   -> layout (NCHW, or Qwen2-VL's flattened patches) and element type.
 //
 // How each step goes is set by iree_llm_image_options_t: from a model's HF
-// preprocessor config (llm/hf_config.h) and the image flags
-// (llm/image_flags.h). Reads no flags itself.
+// preprocessor config (llm/hf_config.h) and the --image_* flags
+// (image/image_flags.h). Reads no flags itself.
 //
 // PNG and BMP decode exactly as PIL does; JPEG may differ by a few levels, as
 // stb_image's decoder is not libjpeg's.
 
-#ifndef IREE_HEXAGON_PLUGINS_TOOLS_LLM_IMAGE_H_
-#define IREE_HEXAGON_PLUGINS_TOOLS_LLM_IMAGE_H_
+#ifndef IREE_HEXAGON_PLUGINS_TOOLS_IMAGE_IMAGE_H_
+#define IREE_HEXAGON_PLUGINS_TOOLS_IMAGE_IMAGE_H_
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -205,4 +205,4 @@ void iree_llm_pixel_values_deinitialize(iree_llm_pixel_values_t *pixel_values,
 } // extern "C"
 #endif // __cplusplus
 
-#endif // IREE_HEXAGON_PLUGINS_TOOLS_LLM_IMAGE_H_
+#endif // IREE_HEXAGON_PLUGINS_TOOLS_IMAGE_IMAGE_H_

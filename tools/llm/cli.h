@@ -26,7 +26,7 @@
 // What a tool adds is how it turns a prompt into what prefill runs on
 // (iree_llm_cli_turn_builder_t): iree-run-llm tokenizes it, a VLM tool also
 // runs its image through the vision encoder. Each modality's flags, e.g. the
-// image flags (llm/image_flags.h), say which prompts take its media.
+// VLM flags (vlm/vlm_flags.h), say which prompts take its media.
 
 #ifndef IREE_HEXAGON_PLUGINS_TOOLS_LLM_CLI_H_
 #define IREE_HEXAGON_PLUGINS_TOOLS_LLM_CLI_H_

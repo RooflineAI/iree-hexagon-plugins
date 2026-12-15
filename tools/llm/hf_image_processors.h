@@ -11,8 +11,8 @@
 #ifndef IREE_HEXAGON_PLUGINS_TOOLS_LLM_HF_IMAGE_PROCESSORS_H_
 #define IREE_HEXAGON_PLUGINS_TOOLS_LLM_HF_IMAGE_PROCESSORS_H_
 
+#include "image/image.h"
 #include "iree/base/api.h"
-#include "llm/image.h"
 
 // What an HF image processor class does that its JSON may leave out.
 typedef struct iree_llm_hf_image_processor_t {

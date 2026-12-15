@@ -7,8 +7,8 @@
 // LLM inference engine: runs a compiled causal LM token by token.
 //
 // The module is expected to export the two functions of
-// integration_tests/models/kv_cache.py's KvCacheLM, which keeps its KV cache
-// in module globals shared by both:
+// integration_tests/models/kv_cache/llm.py's KvCacheLM, which keeps its KV
+// cache in module globals shared by both:
 //
 //   prefill(input_ids: i64[1, P], cache_position: i64[pos + P],
 //           input_length: i64[1])
@@ -24,7 +24,7 @@
 //
 // prefill may take more arguments after input_length, which the caller passes
 // as values (e.g. a VLM's image features, see
-// integration_tests/models/qwen3_vl.py). The engine passes them through as
+// integration_tests/models/Qwen/qwen3_vl.py). The engine passes them through as
 // they are; what they mean is between the caller and the module. A module may
 // export more prefill functions of that form next to the text-only one, e.g. a
 // VLM's prefill_image, which the caller registers with

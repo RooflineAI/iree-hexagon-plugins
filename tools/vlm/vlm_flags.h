@@ -4,14 +4,15 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// The image flags: which prompts take an image, how an image is preprocessed,
+// The VLM flags: which prompts take an image, how an image is preprocessed,
 // and how the model takes it. They fill one struct, iree_llm_image_config_t,
 // for a tool that takes images.
 //
 // Flags:
 //   --image                 an image file for the next prompt
-//   --image_resize, ...     the preprocessing (llm/image.h), over the values
-//                           of --hf_dir's image processor (llm/hf_config.h)
+//   --image_resize, ...     the preprocessing (image/image_flags.h), over the
+//                           values of --hf_dir's image processor
+//                           (llm/hf_config.h)
 //   --image_token, --image_prompt, --image_token_count
 //                           how the image goes into the prompt
 //   --vision_function, --prefill_image_function
@@ -19,16 +20,16 @@
 //   --pixel_values_output_prefix, --vision_output_prefix
 //                           files to write the intermediate values to
 
-#ifndef IREE_HEXAGON_PLUGINS_TOOLS_LLM_IMAGE_FLAGS_H_
-#define IREE_HEXAGON_PLUGINS_TOOLS_LLM_IMAGE_FLAGS_H_
+#ifndef IREE_HEXAGON_PLUGINS_TOOLS_VLM_VLM_FLAGS_H_
+#define IREE_HEXAGON_PLUGINS_TOOLS_VLM_VLM_FLAGS_H_
 
 #include <stdint.h>
 #include <stdio.h>
 
+#include "image/image.h"
 #include "iree/base/api.h"
 #include "iree/tokenizer/tokenizer.h"
 #include "llm/cli.h"
-#include "llm/image.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -118,4 +119,4 @@ void iree_llm_image_config_deinitialize(iree_llm_image_config_t *config);
 } // extern "C"
 #endif // __cplusplus
 
-#endif // IREE_HEXAGON_PLUGINS_TOOLS_LLM_IMAGE_FLAGS_H_
+#endif // IREE_HEXAGON_PLUGINS_TOOLS_VLM_VLM_FLAGS_H_

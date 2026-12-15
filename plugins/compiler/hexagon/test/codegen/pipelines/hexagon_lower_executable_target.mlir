@@ -152,8 +152,9 @@ hal.executable private @test_conv {
 
 // -----
 
-// CHECK-LABEL: IR Dump After HexagonTilePass: iree-hexagon-tile{{.*}}tiling-level=hmx
+// CHECK-LABEL: IR Dump After HexagonVTCMTilingPass
 // CHECK: func.func @matmul_dispatch
+// CHECK-NOT: IR Dump After HexagonTilePass: iree-hexagon-tile{{.*}}tiling-level=hmx
 // CHECK-LABEL: IR Dump After HexagonConvertMatmulToHmxPass
 // CHECK: func.func @matmul_dispatch
 // CHECK-LABEL: IR Dump After HexagonTileAndFuseProducerConsumerPass: {{.*}}tiling-level=hmx

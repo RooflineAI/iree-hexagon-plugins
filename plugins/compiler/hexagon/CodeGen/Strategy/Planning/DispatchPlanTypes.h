@@ -20,6 +20,27 @@ namespace mlir::iree_compiler::hexagon::codegen::planning {
 
 using GlobalDimId = uint32_t;
 
+/// Root allocations costed by the HMX tile search, before bufferization.
+struct HmxVTCMEstimate {
+  struct StagedOperand {
+    int64_t bytesPerBuffer;
+    int64_t buffers;
+  };
+  SmallVector<StagedOperand, 3> staged;
+  StagedOperand consumerOutput{0, 0};
+  int64_t packedA = 0;
+  int64_t packedB = 0;
+  int64_t readout = 0;
+  int64_t config = 0;
+
+  int64_t totalBytes() const {
+    int64_t total = packedA + packedB + readout + config;
+    for (auto operand : staged)
+      total += operand.bytesPerBuffer * operand.buffers;
+    return total + consumerOutput.bytesPerBuffer * consumerOutput.buffers;
+  }
+};
+
 /// One tile decision before it is assigned to an encoded tiling level.
 struct TileDecision {
   /// Zero means that this dimension has no explicit tile at the selected
@@ -99,6 +120,12 @@ struct TargetInfo {
   int64_t architecturalVectorRegisterCount = 32;
   int64_t hmxM = 32;
   int64_t hmxN = 32;
+  int64_t hmxK = 32;
+  /// Bytes of one packed f16 HMX tile ([16, 32, 2]), which is also the size of
+  /// a read-out tile.
+  int64_t hmxTileBytes = 2048;
+  /// Bytes of the HMX output config buffer.
+  int64_t hmxConfigBytes = 2048;
 };
 
 /// User-controlled planning behavior.
@@ -108,6 +135,15 @@ struct PlanningOptions {
   /// Whether VTCM tile loops are double-buffered. `vtcmTileBudgetBytes` is
   /// then already halved.
   bool doubleBuffering = false;
+  /// With double buffering enabled, also consider VTCM tile loops that
+  /// contain another VTCM tile loop.
+  bool doubleBufferOuterTileLoops = true;
+  /// VTCM bytes the HMX matmul tile search plans for, in total: it counts
+  /// second buffers and the HMX lowering's buffers itself, so this is not
+  /// halved for double buffering.
+  int64_t hmxVTCMTileBudgetBytes;
+  /// VTCM bytes of the target. No HMX tile the search counts exceeds it.
+  int64_t vtcmCapacityBytes;
 };
 
 class DecisionTrace;
@@ -124,6 +160,7 @@ struct PlanningContext {
 /// root's lowering config and applied before the other stages by the VTCM
 /// tiling pass.
 struct VTCMPlan {
+  llvm::SmallVector<int64_t, 2> packAtHmx;
   llvm::SmallVector<TileDecision> tileSizes;
 };
 
@@ -134,9 +171,6 @@ struct RootTilingPlan {
   std::optional<VTCMPlan> vtcm;
   llvm::SmallVector<TileDecision> distributionTile;
   llvm::SmallVector<TileDecision> cacheTile;
-  /// HMX pipeline only: tiles applied to the root before HMX conversion, which
-  /// accepts only an unbatched matmul. Empty for other strategies.
-  llvm::SmallVector<TileDecision> hmxTile;
   /// The root's compute/fusion tile in root-local loop order. This is the sole
   /// source of root compute tiling; root operations do not also receive an
   /// OpComputeTilePlan.

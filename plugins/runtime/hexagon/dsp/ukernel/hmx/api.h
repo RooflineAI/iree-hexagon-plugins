@@ -30,15 +30,16 @@ void iree_hexagon_hmx_acc_clear_f16(void);
 // Aligned pack loads can fetch 64 extra bytes from the following row.
 // Packs a batch of f16 matrices, zero-filling padding. SOURCE_TRANSPOSED
 // selects a source stored as [cols][rows].
-void iree_hexagon_hmx_pack_f16_batch(
-    _Float16 *dest, const _Float16 *source, uint32_t batch_count,
-    uint32_t dest_batch_stride, uint32_t source_batch_stride,
-    uint32_t source_stride, uint32_t actual_rows, uint32_t actual_cols,
-    uint32_t row_tiles, uint32_t col_tiles, uint32_t flags);
+void iree_hexagon_hmx_pack_f16(_Float16 *dest, const _Float16 *source,
+                               uint32_t batch_count, uint32_t dest_batch_stride,
+                               uint32_t source_batch_stride,
+                               uint32_t source_stride, uint32_t actual_rows,
+                               uint32_t actual_cols, uint32_t row_tiles,
+                               uint32_t col_tiles, uint32_t flags);
 
 // Widens each f16 read-out to f32 and accumulates or overwrites the valid
 // destination elements according to mode.
-void iree_hexagon_hmx_unpack_f16_to_f32_batch(
+void iree_hexagon_hmx_unpack_f16_to_f32(
     float *dest, const _Float16 *source, uint32_t batch_count,
     uint32_t dest_batch_stride, uint32_t source_batch_stride,
     uint32_t dest_stride, uint32_t actual_rows, uint32_t actual_cols,
@@ -46,44 +47,17 @@ void iree_hexagon_hmx_unpack_f16_to_f32_batch(
 
 // Unpacks each f16 read-out into an f16 matrix, accumulating or overwriting
 // the valid destination elements according to mode.
-void iree_hexagon_hmx_unpack_f16_to_f16_batch(
+void iree_hexagon_hmx_unpack_f16_to_f16(
     _Float16 *dest, const _Float16 *source, uint32_t batch_count,
     uint32_t dest_batch_stride, uint32_t source_batch_stride,
     uint32_t dest_stride, uint32_t actual_rows, uint32_t actual_cols,
     uint32_t row_tiles, uint32_t col_tiles, uint32_t mode);
 
-// Packs one row-major matrix.
-void iree_hexagon_hmx_pack_f16(_Float16 *dest, const _Float16 *source,
-                               uint32_t source_stride, uint32_t actual_rows,
-                               uint32_t actual_cols, uint32_t row_tiles,
-                               uint32_t col_tiles);
-
-// Packs one matrix stored in transposed order.
-void iree_hexagon_hmx_pack_transposed_f16(
-    _Float16 *dest, const _Float16 *source, uint32_t source_stride,
-    uint32_t actual_interleave, uint32_t actual_other,
-    uint32_t interleave_tiles, uint32_t other_tiles);
-
-// Widens one f16 grid and adds it to an f32 destination.
-void iree_hexagon_hmx_unpack_acc_f16_to_f32(float *dest, const _Float16 *source,
-                                            uint32_t dest_stride,
-                                            uint32_t actual_rows,
-                                            uint32_t actual_cols,
-                                            uint32_t row_tiles,
-                                            uint32_t col_tiles);
-
-// Adds one f16 grid to an f16 destination.
-void iree_hexagon_hmx_unpack_acc_f16_to_f16(
-    _Float16 *dest, const _Float16 *source, uint32_t dest_stride,
-    uint32_t actual_rows, uint32_t actual_cols, uint32_t row_tiles,
-    uint32_t col_tiles);
-
 // Issues one 32x32x32 f16 HMX multiply-accumulate.
 void iree_hexagon_hmx_mma_f16(const _Float16 *activation,
                               const _Float16 *weight);
 
-// Reads the hardware accumulator into one packed f16 tile. No intentionally
-// large stack allocation is used; compiler-generated spills are not included.
+// Reads the hardware accumulator into one packed f16 tile.
 void iree_hexagon_hmx_acc_read_f16(_Float16 *output);
 
 #ifdef __cplusplus

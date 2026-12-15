@@ -147,6 +147,11 @@ ordinals. In a `dbg` or `opt_dbg` build, enable it with:
 --debug-only=iree-hexagon-dispatch-planning
 ```
 
+The selected HMX tile includes a byte breakdown for staged operands, packed
+inputs, read-out and config. To print just this estimate in any build, use
+`--iree-hexagon-report-hmx-vtcm`. The final resource annotation counts the
+lowered allocations, including allocator rounding.
+
 The trace uses LLVM debug logging and is therefore unavailable in `opt` builds.
 
 Currently, decisions are simple enough, but the logic is expected to grow enough

@@ -15,6 +15,7 @@
 #include "llvm/ADT/STLExtras.h"
 
 #include <array>
+#include <functional>
 
 namespace mlir::iree_compiler::IREE::Hexagon {
 
@@ -43,6 +44,18 @@ LoweringConfigAttr::verify(function_ref<InFlightDiagnostic()> emitError,
                            DictionaryAttr config) {
   std::optional<size_t> rank;
   for (NamedAttribute item : config) {
+    if (item.getName() == kPackAtHmx) {
+      auto inputs = dyn_cast<DenseI64ArrayAttr>(item.getValue());
+      ArrayRef<int64_t> indices =
+          inputs ? inputs.asArrayRef() : ArrayRef<int64_t>();
+      if (indices.empty() ||
+          llvm::adjacent_find(indices, std::greater_equal<>()) !=
+              indices.end() ||
+          indices.front() < 0 || indices.back() > 1)
+        return emitError() << "pack_at_hmx expects a sorted list of distinct "
+                              "input indices 0 or 1";
+      continue;
+    }
     if (!llvm::is_contained(tilingLevelNames, item.getName().getValue()))
       return emitError() << "unknown Hexagon tiling stage " << item.getName();
     auto level =
@@ -87,8 +100,12 @@ Attribute LoweringConfigAttr::parse(AsmParser &parser, Type) {
               return parser.emitError(parser.getCurrentLocation(),
                                       "duplicate Hexagon tiling stage ")
                      << key;
-            items.emplace_back(StringAttr::get(parser.getContext(), key),
-                               getTilingLevelAttr(parser.getContext(), sizes));
+            items.emplace_back(
+                StringAttr::get(parser.getContext(), key),
+                key == kPackAtHmx
+                    ? Attribute(
+                          DenseI64ArrayAttr::get(parser.getContext(), sizes))
+                    : getTilingLevelAttr(parser.getContext(), sizes));
             return success();
           }))
     return {};
@@ -100,6 +117,12 @@ void LoweringConfigAttr::print(AsmPrinter &printer) const {
   printer << "<";
   llvm::interleaveComma(getConfig(), printer, [&](NamedAttribute item) {
     printer << item.getName().getValue() << " = [";
+    if (item.getName() == kPackAtHmx) {
+      llvm::interleaveComma(
+          cast<DenseI64ArrayAttr>(item.getValue()).asArrayRef(), printer);
+      printer << "]";
+      return;
+    }
     llvm::interleaveComma(
         cast<Codegen::LoweringConfigTilingLevelAttr>(item.getValue())
             .getSizes(),
@@ -107,6 +130,10 @@ void LoweringConfigAttr::print(AsmPrinter &printer) const {
     printer << "]";
   });
   printer << ">";
+}
+
+DenseI64ArrayAttr LoweringConfigAttr::getPackAtHmx() const {
+  return getConfig().getAs<DenseI64ArrayAttr>(kPackAtHmx);
 }
 
 LoweringConfigAttr LoweringConfigAttr::get(MLIRContext *ctx,
@@ -145,7 +172,7 @@ bool LoweringConfigAttr::hasWorkgroupTilingLevel() const {
 }
 
 std::optional<unsigned> LoweringConfigAttr::getNumTilingLevels() const {
-  return getConfig().size();
+  return getConfig().size() - (getPackAtHmx() ? 1 : 0);
 }
 
 SmallVector<int64_t>

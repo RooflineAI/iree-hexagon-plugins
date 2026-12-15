@@ -57,17 +57,20 @@ func.func @reject_transposed_output(
 
 // -----
 
-// A batch dimension larger than one shows that the required outer batch tiling
-// did not run.
-func.func @leave_untiled_batch_matmul(
-    %lhs: tensor<4x32x64xf16>, %rhs: tensor<4x64x32xf16>)
-    -> tensor<4x32x32xf32> {
-  %init = tensor.empty() : tensor<4x32x32xf32>
-  // expected-error @+1 {{HMX-eligible batch matmul still has a batch dimension}}
+// The grids hold one batch per batch of the operands, so the batch extent of
+// the VTCM tile must be static: VTCM planning only picks batch tiles that
+// divide the batch.
+func.func @reject_dynamic_batch(
+    %lhs: tensor<?x32x64xf16>, %rhs: tensor<?x64x32xf16>, %b: index)
+    -> tensor<?x32x32xf32> {
+  %lhs_vtcm = iree_hexagon.stage_to_vtcm %lhs : tensor<?x32x64xf16>
+  %rhs_vtcm = iree_hexagon.stage_to_vtcm %rhs : tensor<?x64x32xf16>
+  %init = iree_hexagon.vtcm_empty(%b) : tensor<?x32x32xf32>
+  // expected-error @+1 {{HMX batch matmul needs a static batch extent in its VTCM tile}}
   %result = linalg.batch_matmul
-      ins(%lhs, %rhs : tensor<4x32x64xf16>, tensor<4x64x32xf16>)
-      outs(%init : tensor<4x32x32xf32>) -> tensor<4x32x32xf32>
-  return %result : tensor<4x32x32xf32>
+      ins(%lhs_vtcm, %rhs_vtcm : tensor<?x32x64xf16>, tensor<?x64x32xf16>)
+      outs(%init : tensor<?x32x32xf32>) -> tensor<?x32x32xf32>
+  return %result : tensor<?x32x32xf32>
 }
 
 // -----

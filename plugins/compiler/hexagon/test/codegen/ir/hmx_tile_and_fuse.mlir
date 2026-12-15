@@ -4,9 +4,10 @@
 
 // CHECK-LABEL: func.func @tile_and_fuse_chain(
 // CHECK: iree_hexagon.hmx.tensor_pack
-// CHECK: iree_hexagon.hmx.tensor_pack
+// CHECK-NOT: iree_hexagon.hmx.tensor_pack
 // CHECK: scf.forall
-// CHECK: %[[INIT:.+]] = iree_hexagon.vtcm_empty() : tensor<1x1x16x32x2xf16>
+// CHECK-DAG: iree_hexagon.hmx.tensor_pack
+// CHECK-DAG: %[[INIT:.+]] = iree_hexagon.vtcm_empty() : tensor<1x1x16x32x2xf16>
 // CHECK: iree_hexagon.hmx.tensor_matmul {{.*}} outs(%[[INIT]]
 // CHECK: iree_hexagon.hmx.tensor_unpack
 // CHECK: tensor.parallel_insert_slice
@@ -29,7 +30,7 @@ func.func @tile_and_fuse_chain(
       -> tensor<2x2x16x32x2xf16>
   %result = iree_hexagon.hmx.tensor_unpack
       ins(%product : tensor<2x2x16x32x2xf16>) outs(%c : tensor<64x64xf32>)
-      <mode = overwrite> {lowering_config = #iree_hexagon.lowering_config<distribution = [0, 0], hmx = [1, 1]>} -> tensor<64x64xf32>
+      <mode = overwrite> {lowering_config = #iree_hexagon.lowering_config<distribution = [0, 0], hmx = [1, 1], pack_at_hmx = [0]>} -> tensor<64x64xf32>
   return %result : tensor<64x64xf32>
 }
 

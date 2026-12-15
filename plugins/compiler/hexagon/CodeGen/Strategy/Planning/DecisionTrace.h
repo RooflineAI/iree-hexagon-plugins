@@ -16,6 +16,7 @@
 namespace mlir::iree_compiler::hexagon::codegen::planning {
 
 struct TileDecision;
+struct HmxVTCMEstimate;
 
 enum class DecisionStage {
   Analysis,
@@ -51,6 +52,10 @@ public:
                       uint32_t opOrdinal, llvm::StringRef opName,
                       llvm::StringRef label,
                       llvm::ArrayRef<TileDecision> tiles);
+  void recordHmxVTCMEstimate(llvm::StringRef function,
+                             llvm::ArrayRef<int64_t> tiles,
+                             const HmxVTCMEstimate &estimate,
+                             int64_t budgetBytes);
   void recordAdjustment(DecisionStage stage, uint32_t opOrdinal,
                         llvm::StringRef opName, llvm::StringRef label,
                         uint32_t localDim, int64_t before, int64_t after,

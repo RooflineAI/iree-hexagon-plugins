@@ -254,6 +254,8 @@ LogicalResult collectResources(FunctionOpInterface funcOp, SymbolTable &symbols,
 struct HexagonAnnotateDispatchResourcesPass
     : impl::HexagonAnnotateDispatchResourcesPassBase<
           HexagonAnnotateDispatchResourcesPass> {
+  using Base::Base;
+
   void runOnOperation() override {
     IREE::HAL::ExecutableVariantOp variantOp = getOperation();
     ModuleOp innerModule = variantOp.getInnerModule();
@@ -280,6 +282,17 @@ struct HexagonAnnotateDispatchResourcesPass
       int64_t vtcmBytes = resources.vtcmUnbounded
                               ? DispatchResourcesAttr::kUnboundedVTCMBytes
                               : resources.vtcmBytes;
+      // The DSP runtime aborts a dispatch that declares more VTCM than its
+      // pool holds. An unbounded dispatch takes the whole pool instead.
+      if (!resources.vtcmUnbounded && vtcmBytes > vtcmCapacityBytes) {
+        exportOp.emitError()
+            << "dispatch declares " << vtcmBytes
+            << " bytes of VTCM, more than the target's "
+            << static_cast<int64_t>(vtcmCapacityBytes)
+            << " (--iree-hexagon-vtcm-capacity-bytes); the DSP runtime would "
+               "abort it";
+        return signalPassFailure();
+      }
       exportOp->setAttr(DispatchResourcesAttr::getAttrName(),
                         DispatchResourcesAttr::get(&getContext(), resources.hvx,
                                                    resources.hmx, threads,

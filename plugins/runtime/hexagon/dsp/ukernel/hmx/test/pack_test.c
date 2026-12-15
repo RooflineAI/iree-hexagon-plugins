@@ -181,6 +181,18 @@ static int run_transposed_overlap_cases(hmx_test_resource_t *resource) {
       }
     }
   }
+  // An empty source cannot overlap anything. The tile is all padding.
+  for (uint32_t empty_rows = 0; empty_rows <= 1; ++empty_rows) {
+    memset(actual, 0x5a, bytes);
+    memset(expected, 0x5a, bytes);
+    memset(reference, 0, HMX_TEST_TILE_BYTES);
+    iree_hexagon_hmx_pack_f16(dest, dest + 32, 1, 0, 0, 32, empty_rows ? 0 : 32,
+                              empty_rows ? 32 : 0, 1, 1,
+                              IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED);
+    if (hmx_test_compare_bytes("empty transposed tile", actual, expected,
+                               bytes))
+      return 1;
+  }
   return 0;
 }
 
@@ -328,6 +340,13 @@ int main(int argc, char **argv) {
       &resource, "pack_transposed_ragged_35x37", 35u, 37u, 39u, 3u, 3u);
 
   const uint32_t kTransposed = IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED;
+  // No valid rows or columns: every tile is padding.
+  for (uint32_t flags = 0; flags <= kTransposed; ++flags) {
+    failures += run_batch_pack_case(&resource, "pack_no_rows", 1u, 0u, 0u, 0u,
+                                    40u, 64u, 2u, 2u, 0u, flags);
+    failures += run_batch_pack_case(&resource, "pack_no_cols", 1u, 0u, 0u, 40u,
+                                    0u, 64u, 2u, 2u, 0u, flags);
+  }
   // Unaligned single sources: 2-, 6- and 34-byte offsets, full and ragged.
   failures += run_batch_pack_case(&resource, "pack_unaligned_2B_64x64", 1u, 1u,
                                   0u, 64u, 64u, 64u, 2u, 2u, 0u, 0u);

@@ -607,7 +607,7 @@ void iree_hexagon_hmx_pack_f16(_Float16 *dest, const _Float16 *source,
   assert_assume(batch_count == 1u ||
                 dest_batch_stride % IREE_HEXAGON_HMX_TILE_ELEMENTS == 0u);
   if ((flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED) && batch_count == 1u &&
-      row_tiles * col_tiles == 1u) {
+      row_tiles * col_tiles == 1u && actual_rows && actual_cols) {
     const _Float16 *source_end =
         source + (size_t)(actual_cols - 1u) * source_stride + actual_rows;
     if ((uintptr_t)source <

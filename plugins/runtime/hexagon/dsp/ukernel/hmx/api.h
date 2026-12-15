@@ -40,7 +40,7 @@ void iree_hexagon_hmx_unpack_tile_in_place_f16(_Float16 *buffer, uint32_t rows,
 
 // Pack from compact physical [cols][rows] into logical [rows][cols]
 // tile order, with the same shape and storage limits as normal in-place pack.
-void iree_hexagon_hmx_pack_tile_transposed_in_place_f16(_Float16 *slot,
+void iree_hexagon_hmx_pack_tile_transposed_in_place_f16(_Float16 *buffer,
                                                         uint32_t rows,
                                                         uint32_t cols);
 

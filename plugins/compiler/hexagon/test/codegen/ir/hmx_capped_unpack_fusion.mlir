@@ -2,7 +2,7 @@
 
 // The consumer takes at most %limit rows from each 32-row block. Canonicalizing
 // the two minima combines the consumer's cap with the ordinary boundary clip.
-// With %limit = 1, each call must see one row, including the final block.
+// After fusion, the row count passed to @consume must still depend on %limit.
 module attributes {transform.with_named_sequence} {
   func.func private @consume(tensor<1x?x32xf32>)
 

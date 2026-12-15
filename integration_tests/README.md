@@ -67,6 +67,7 @@ repeatable filters), `--run-skipped`, `--keep-device-dir`,
 | `conftest.py` | options and fixtures, the only pytest glue |
 | `test_models.py` | the device test, parametrized over the tree |
 | `test_kv_cache.py` | a host test of `models/kv_cache/llm.py`, no device needed |
+| `test_checking.py` | a host test of the generation check in `stages/checking.py` |
 
 ## On the device
 
@@ -290,8 +291,10 @@ its chat template and image token expansion. It also writes the vision
 results out (`--vision_output_prefix`), and the test checks them first, against the eager
 encoder's within the prompt's `vision_tolerances` (default: atol 0.2, rtol
 0.05, 1% relative L2), so an encoder error shows as such. Then the
-generation is checked as above. Its prefill logits carry the encoder's error
-as well as the language model's, which the entry's `tolerances` allow for.
+generation is checked as above, except that the prefill logits at the image
+tokens are left out: they predict nothing, and the encoder's error dominates
+them. The other prefill logits carry the encoder's error as well as the
+language model's, which the entry's `tolerances` allow for.
 
 The log has the text and, under `generation timings:`, the time of the whole
 `iree-run-llm` run (`generate`) and its own times of `prefill` and of one

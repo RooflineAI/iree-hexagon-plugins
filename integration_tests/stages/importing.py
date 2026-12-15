@@ -810,6 +810,11 @@ def _generation_reference(
                 generated=tuple(generated),
                 prefill_logits_file=prefill_logits_file,
                 vision=visions[turn - 1],
+                image_token_id=(
+                    getattr(model, "image_token_id", None)
+                    if visions[turn - 1] is not None
+                    else None
+                ),
             )
         )
     reference = GenerationReference(

@@ -1,0 +1,22 @@
+# iree-run-vlm's flags for this entry, so it runs without --hf_dir. The
+# lines up to "# Not from the HF files:" hold what --hf_dir would read from
+# google/gemma-3-4b-it@093f9f388b31de276ce2de164bdc2081324b9767.
+# Paths are relative to the directory iree-run-vlm runs in.
+--chat_template=chat_template.txt
+--add_special_tokens=false
+--image_prompt=\n\n<start_of_image>{image_token}<end_of_image>\n\n
+--image_token=<image_soft_token>
+--stop_token_id=1
+--stop_token_id=106
+--image_resize=stretch
+--image_resample=bilinear
+--image_size=896x896
+--image_rescale_factor=0.00392156862745098
+--image_mean=0.5,0.5,0.5
+--image_std=0.5,0.5,0.5
+--image_layout=nchw
+# Not from the HF files:
+# The export's own: its vision function takes f16 (models/google/gemma3_vlm.py),
+# and its prefill takes the image.
+--image_dtype=f16
+--prefill_image_function=prefill

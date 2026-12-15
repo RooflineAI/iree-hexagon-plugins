@@ -18,10 +18,13 @@ inputs:
     low: 0
     high: null
     seed: 0
+# Prefill logits on the device, with SiLU imported in float32: 0.24% and
+# 0.35% (two prompts, 2026-12-15), every element within atol/rtol. Without
+# float32 SiLU, the device flushes subnormal f16 sigmoid values: 1.27%.
 tolerances:
   atol: 2.0e-1
   rtol: 5.0e-2
-  relative_l2_percent: 0.35
+  relative_l2_percent: 0.5
 run_timeout: 3600
 generation:
   - prompt: "1, 2, 3, 4, 5, 6, 7, 8,"

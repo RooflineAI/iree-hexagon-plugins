@@ -10,7 +10,7 @@ import torch
 from huggingface_hub import hf_hub_download
 from transformers import AutoModelForCausalLM
 
-from integration_tests.models.kv_cache import KvCacheLM
+from integration_tests.models.kv_cache.llm import KvCacheLM
 
 _MODEL_ID = "Qwen/Qwen3-0.6B"
 _REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"

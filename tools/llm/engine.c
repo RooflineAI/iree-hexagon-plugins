@@ -25,7 +25,10 @@ struct iree_llm_model_t {
   iree_hal_allocator_t *device_allocator; // Unretained; lead_device's.
   // Retained, as prefill and decode point into it.
   iree_vm_module_t *main_module;
-  iree_vm_function_t prefill;
+  // prefill_functions[0] is options.prefill_function; the others come from
+  // iree_llm_model_add_prefill_function.
+  iree_host_size_t prefill_function_count;
+  iree_vm_function_t prefill_functions[IREE_LLM_MAX_PREFILL_FUNCTIONS];
   iree_vm_function_t decode;
   // The position the next prefill or decode runs at; 0 for a new sequence.
   iree_host_size_t position;
@@ -110,7 +113,8 @@ iree_status_t iree_llm_model_create(iree_vm_context_t *context,
   }
   if (iree_status_is_ok(status)) {
     status = iree_llm_lookup_function(main_module, options->prefill_function,
-                                      &model->prefill);
+                                      &model->prefill_functions[0]);
+    model->prefill_function_count = 1;
   }
   if (iree_status_is_ok(status)) {
     status = iree_llm_lookup_function(main_module, options->decode_function,
@@ -123,6 +127,21 @@ iree_status_t iree_llm_model_create(iree_vm_context_t *context,
     iree_llm_model_free(model);
   }
   return status;
+}
+
+iree_status_t iree_llm_model_add_prefill_function(iree_llm_model_t *model,
+                                                  iree_string_view_t name,
+                                                  iree_host_size_t *out_index) {
+  if (model->prefill_function_count == IREE_LLM_MAX_PREFILL_FUNCTIONS) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "at most %d prefill functions",
+                            IREE_LLM_MAX_PREFILL_FUNCTIONS);
+  }
+  IREE_RETURN_IF_ERROR(iree_llm_lookup_function(
+      model->main_module, name,
+      &model->prefill_functions[model->prefill_function_count]));
+  *out_index = model->prefill_function_count++;
+  return iree_ok_status();
 }
 
 const iree_llm_model_options_t *
@@ -157,11 +176,26 @@ iree_llm_copy_to_mapping(iree_hal_buffer_mapping_t *mapping, void *user_data) {
   return iree_ok_status();
 }
 
-// Appends an i64 tensor of |shape| holding |values| to |list|.
-//
 // Written through a host mapping of the buffer, as iree-run-module does for
 // its inputs: an upload with iree_hal_device_transfer_h2d would need command
 // buffer update_buffer, which the Hexagon driver does not implement.
+iree_status_t iree_llm_upload_tensor(
+    iree_hal_device_t *device, iree_hal_allocator_t *device_allocator,
+    iree_hal_element_type_t element_type, iree_host_size_t rank,
+    const iree_hal_dim_t *shape, const void *data, iree_host_size_t byte_length,
+    iree_hal_buffer_view_t **out_buffer_view) {
+  const iree_hal_buffer_params_t params = {
+      .type = IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL,
+      .usage = IREE_HAL_BUFFER_USAGE_DEFAULT,
+  };
+  iree_const_byte_span_t span = iree_make_const_byte_span(data, byte_length);
+  return iree_hal_buffer_view_generate_buffer(
+      device, device_allocator, rank, shape, element_type,
+      IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR, params, iree_llm_copy_to_mapping,
+      &span, out_buffer_view);
+}
+
+// Appends an i64 tensor of |shape| holding |values| to |list|.
 static iree_status_t iree_llm_append_i64(iree_llm_model_t *model,
                                          iree_host_size_t rank,
                                          const iree_hal_dim_t *shape,
@@ -170,17 +204,10 @@ static iree_status_t iree_llm_append_i64(iree_llm_model_t *model,
   iree_host_size_t count = 1;
   for (iree_host_size_t i = 0; i < rank; ++i)
     count *= shape[i];
-  const iree_hal_buffer_params_t params = {
-      .type = IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL,
-      .usage = IREE_HAL_BUFFER_USAGE_DEFAULT,
-  };
-  iree_const_byte_span_t data =
-      iree_make_const_byte_span(values, count * sizeof(values[0]));
   iree_hal_buffer_view_t *buffer_view = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_buffer_view_generate_buffer(
-      model->lead_device, model->device_allocator, rank, shape,
-      IREE_HAL_ELEMENT_TYPE_INT_64, IREE_HAL_ENCODING_TYPE_DENSE_ROW_MAJOR,
-      params, iree_llm_copy_to_mapping, &data, &buffer_view));
+  IREE_RETURN_IF_ERROR(iree_llm_upload_tensor(
+      model->lead_device, model->device_allocator, IREE_HAL_ELEMENT_TYPE_INT_64,
+      rank, shape, values, count * sizeof(values[0]), &buffer_view));
   iree_vm_ref_t ref = iree_hal_buffer_view_move_ref(buffer_view);
   return iree_vm_list_push_ref_move(list, &ref);
 }
@@ -301,17 +328,23 @@ static iree_status_t iree_llm_check_fits(const iree_llm_model_t *model,
   return iree_ok_status();
 }
 
-// iree_llm_model_prefill on |prefix| followed by |prompt|, so that
-// iree_llm_generate can put the last token in front of a prompt without
-// copying it.
+// iree_llm_model_prefill with prefill function |function_index| on |prefix|
+// followed by |prompt|, so that iree_llm_generate can put the last token in
+// front of a prompt without copying it.
 static iree_status_t
-iree_llm_prefill_tokens(iree_llm_model_t *model, const int64_t *prefix,
+iree_llm_prefill_tokens(iree_llm_model_t *model,
+                        iree_host_size_t function_index, const int64_t *prefix,
                         iree_host_size_t prefix_length, const int64_t *prompt,
                         iree_host_size_t prompt_length, int64_t pad_token,
-                        int64_t *out_token,
+                        iree_vm_list_t *extra_inputs, int64_t *out_token,
                         iree_hal_buffer_view_t **out_logits) {
   if (out_logits)
     *out_logits = NULL;
+  if (function_index >= model->prefill_function_count) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "no prefill function %zu; the model has %zu",
+                            function_index, model->prefill_function_count);
+  }
   const iree_host_size_t prefill_length = prefix_length + prompt_length;
   if (prefill_length == 0) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -331,8 +364,11 @@ iree_llm_prefill_tokens(iree_llm_model_t *model, const int64_t *prefix,
   }
   const int64_t input_length = (int64_t)prefill_length - 1;
 
+  const iree_host_size_t extra_count =
+      extra_inputs ? iree_vm_list_size(extra_inputs) : 0;
   iree_vm_list_t *inputs = NULL;
-  IREE_RETURN_IF_ERROR(iree_vm_list_create(iree_vm_make_undefined_type_def(), 3,
+  IREE_RETURN_IF_ERROR(iree_vm_list_create(iree_vm_make_undefined_type_def(),
+                                           3 + extra_count,
                                            model->host_allocator, &inputs));
   const iree_hal_dim_t input_ids_shape[2] = {1, padded_length};
   const iree_hal_dim_t positions_shape[1] = {start + padded_length};
@@ -347,11 +383,18 @@ iree_llm_prefill_tokens(iree_llm_model_t *model, const int64_t *prefix,
     status = iree_llm_append_i64(model, 1, input_length_shape, &input_length,
                                  inputs);
   }
+  for (iree_host_size_t i = 0; i < extra_count && iree_status_is_ok(status);
+       ++i) {
+    iree_vm_variant_t value = iree_vm_variant_empty();
+    status = iree_vm_list_get_variant_assign(extra_inputs, i, &value);
+    if (iree_status_is_ok(status))
+      status = iree_vm_list_push_variant_retain(inputs, &value);
+  }
   if (iree_status_is_ok(status)) {
     // On failure, the sequence stays as it was: prefill writes the cache only
     // from start on, which is rewritten before it is read again.
-    status =
-        iree_llm_invoke(model, model->prefill, inputs, out_token, out_logits);
+    status = iree_llm_invoke(model, model->prefill_functions[function_index],
+                             inputs, out_token, out_logits);
   }
   iree_vm_list_release(inputs);
   if (iree_status_is_ok(status)) {
@@ -361,13 +404,14 @@ iree_llm_prefill_tokens(iree_llm_model_t *model, const int64_t *prefix,
   return status;
 }
 
-iree_status_t iree_llm_model_prefill(iree_llm_model_t *model,
-                                     const int64_t *prompt,
-                                     iree_host_size_t prompt_length,
-                                     int64_t pad_token, int64_t *out_token,
-                                     iree_hal_buffer_view_t **out_logits) {
-  return iree_llm_prefill_tokens(model, /*prefix=*/NULL, /*prefix_length=*/0,
-                                 prompt, prompt_length, pad_token, out_token,
+iree_status_t
+iree_llm_model_prefill(iree_llm_model_t *model, const int64_t *prompt,
+                       iree_host_size_t prompt_length, int64_t pad_token,
+                       iree_vm_list_t *extra_inputs, int64_t *out_token,
+                       iree_hal_buffer_view_t **out_logits) {
+  return iree_llm_prefill_tokens(model, /*function_index=*/0, /*prefix=*/NULL,
+                                 /*prefix_length=*/0, prompt, prompt_length,
+                                 pad_token, extra_inputs, out_token,
                                  out_logits);
 }
 
@@ -476,8 +520,9 @@ iree_status_t iree_llm_generate(iree_llm_model_t *model, const int64_t *prompt,
   int64_t token = 0;
   const iree_time_t prefill_start = iree_time_now();
   iree_status_t status = iree_llm_prefill_tokens(
-      model, &model->last_token, prefix_length, prompt, prompt_length,
-      params->pad_token, &token, out_prefill_logits);
+      model, params->prefill_function, &model->last_token, prefix_length,
+      prompt, prompt_length, params->pad_token, params->prefill_inputs, &token,
+      out_prefill_logits);
   out_stats->prefill_duration = iree_time_now() - prefill_start;
   while (iree_status_is_ok(status)) {
     if (iree_llm_is_stop_token(params, token)) {

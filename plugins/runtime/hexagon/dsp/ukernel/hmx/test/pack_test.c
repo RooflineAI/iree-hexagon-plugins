@@ -89,7 +89,7 @@ static int run_transposed_pack_case(hmx_test_resource_t *resource,
 // 2048-aligned buffer, so a nonzero offset or an odd batch stride places
 // sources at addresses aligned only to their element. The destination batch
 // stride leaves `gap_tiles` tiles between grids, which, like the trailing
-// canary, must keep their fill pattern.
+// canary, must keep their fill pattern. The source must be left unchanged.
 static int run_batch_pack_case(hmx_test_resource_t *resource,
                                const char *case_name, uint32_t batch_count,
                                uint32_t source_offset,
@@ -102,7 +102,7 @@ static int run_batch_pack_case(hmx_test_resource_t *resource,
       (flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED) ? cols : rows;
   size_t source_count = source_offset +
                         (size_t)(batch_count - 1u) * source_batch_stride +
-                        (size_t)source_rows * stride;
+                        (size_t)source_rows * stride + 1u;
   uint32_t grid_elements = row_tiles * col_tiles * HMX_TEST_TILE_ELEMENTS;
   uint32_t dest_batch_stride =
       grid_elements + gap_tiles * HMX_TEST_TILE_ELEMENTS;
@@ -112,8 +112,10 @@ static int run_batch_pack_case(hmx_test_resource_t *resource,
       hmx_test_alloc(resource, source_count * sizeof(*buffer), 2048u);
   _Float16 *actual = hmx_test_alloc(resource, checked_size, 2048u);
   _Float16 *expected = hmx_test_alloc(resource, checked_size, 2048u);
-  if (!buffer || !actual || !expected) {
-    hmx_test_report_message("%s: VTCM arena exhausted\n", case_name);
+  _Float16 *original = malloc(source_count * sizeof(*original));
+  if (!buffer || !actual || !expected || !original) {
+    hmx_test_report_message("%s: out of memory\n", case_name);
+    free(original);
     return 1;
   }
 
@@ -136,10 +138,16 @@ static int run_batch_pack_case(hmx_test_resource_t *resource,
                                   source, stride, rows, cols, row_tiles,
                                   col_tiles, flags);
   }
+  memcpy(original, buffer, source_count * sizeof(*buffer));
   iree_hexagon_hmx_pack_f16(actual, buffer + source_offset, batch_count,
                             dest_batch_stride, source_batch_stride, stride,
                             rows, cols, row_tiles, col_tiles, flags);
-  return hmx_test_compare_bytes(case_name, actual, expected, checked_size);
+  int failures =
+      hmx_test_compare_bytes(case_name, actual, expected, checked_size);
+  failures += hmx_test_compare_bytes(case_name, buffer, original,
+                                     source_count * sizeof(*buffer));
+  free(original);
+  return failures;
 }
 
 // The single-tile transposed path loads its source before writing its
@@ -265,6 +273,8 @@ static int run_grid_case(hmx_test_resource_t *resource, uint32_t rows,
   iree_hexagon_hmx_pack_grid_in_place_f16(slot, rows, cols, flags);
   failures = hmx_test_compare_bytes("in-place grid pack", raw, expected,
                                     bytes + 2 * guard);
+  // Unpack the scalar layout, so that a pack error cannot hide an unpack one.
+  memcpy(slot, expected + guard, bytes);
   iree_hexagon_hmx_unpack_grid_in_place_f16(slot, rows, cols);
   for (uint32_t r = 0; r < rows; ++r)
     for (uint32_t c = 0; c < cols; ++c)
@@ -295,9 +305,13 @@ int main(int argc, char **argv) {
   }
 
   int failures = run_in_place_cases(&resource);
-  const uint32_t grid_shapes[][2] = {{32, 64},   {64, 32}, {64, 64}, {65, 97},
-                                     {31, 65},   {33, 31}, {3, 127}, {257, 31},
-                                     {256, 256}, {1, 2047}};
+  // Even and odd tile counts on each axis, with and without padding: they
+  // permute differently in place.
+  const uint32_t grid_shapes[][2] = {
+      {32, 64},   {64, 32},   {64, 64},   {65, 97},  {31, 65}, {33, 31},
+      {3, 127},   {257, 31},  {256, 256}, {1, 2047}, {32, 96}, {96, 96},
+      {32, 128},  {128, 128}, {35, 37},   {65, 64},  {64, 65}, {97, 160},
+      {160, 161}, {224, 288}, {2048, 32}, {33, 1024}};
   for (uint32_t i = 0; i < sizeof(grid_shapes) / sizeof(grid_shapes[0]); ++i)
     for (uint32_t flags = 0; flags <= IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED;
          ++flags)
@@ -335,6 +349,37 @@ int main(int argc, char **argv) {
   failures +=
       run_batch_pack_case(&resource, "pack_batch3_transposed", 3u, 1u,
                           65u * 33u, 33u, 65u, 33u, 2u, 3u, 0u, kTransposed);
+
+  // Adjacent column tiles, alone and followed by an odd full tile or a tail,
+  // with compact and padded rows. The second batch of each case starts one
+  // element past the first one's alignment. Extents of zero leave a grid of
+  // padding tiles.
+  const struct {
+    const char *name;
+    uint32_t rows, cols, stride, row_tiles, col_tiles;
+  } grids[] = {
+      {"pack_pair_32x64", 32u, 64u, 64u, 1u, 2u},
+      {"pack_pair_odd_tile_32x96", 32u, 96u, 96u, 1u, 3u},
+      {"pack_pair_odd_tile_32x96_s128", 32u, 96u, 128u, 1u, 3u},
+      {"pack_pair_tail_32x65", 32u, 65u, 65u, 1u, 3u},
+      {"pack_pair_tail_32x65_s128", 32u, 65u, 128u, 1u, 3u},
+      {"pack_pair_rows_33x64", 33u, 64u, 64u, 2u, 2u},
+      {"pack_pair_rows_47x70", 47u, 70u, 71u, 2u, 3u},
+      {"pack_pairs_32x128", 32u, 128u, 128u, 1u, 4u},
+      {"pack_no_rows", 0u, 32u, 64u, 1u, 2u},
+      {"pack_no_cols", 32u, 0u, 64u, 2u, 1u},
+  };
+  for (uint32_t i = 0; i < sizeof(grids) / sizeof(grids[0]); ++i) {
+    for (uint32_t flags = 0; flags <= kTransposed; ++flags) {
+      uint32_t source_rows = flags ? grids[i].cols : grids[i].rows;
+      uint32_t stride = grids[i].stride;
+      for (uint32_t offset = 0; offset <= 32u; offset += 32u)
+        failures += run_batch_pack_case(
+            &resource, grids[i].name, 2u, offset, source_rows * stride + 1u,
+            grids[i].rows, grids[i].cols, stride, grids[i].row_tiles,
+            grids[i].col_tiles, 1u, flags);
+    }
+  }
 
   rc = hmx_test_resource_release(&resource);
   if (rc != 0) {

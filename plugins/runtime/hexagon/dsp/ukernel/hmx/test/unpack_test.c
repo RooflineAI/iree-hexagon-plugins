@@ -266,6 +266,40 @@ int main(int argc, char **argv) {
       &resource, "unpack_f16_batch3_accumulate_33x65", 3u, 1u, 33u * 65u + 3u,
       33u, 65u, 65u, 2u, 3u, kAcc, (_Float16)0.25f);
 
+  // Adjacent column tiles, alone and followed by an odd full tile or a tail,
+  // with compact and padded rows, in both element types and modes. The second
+  // batch of each case starts one element past the first one's alignment.
+  // Extents of zero leave a grid of padding tiles, which unpack skips.
+  const struct {
+    const char *name;
+    uint32_t rows, cols, stride, row_tiles, col_tiles;
+  } grids[] = {
+      {"unpack_pair_32x64", 32u, 64u, 64u, 1u, 2u},
+      {"unpack_pair_odd_tile_32x96", 32u, 96u, 96u, 1u, 3u},
+      {"unpack_pair_odd_tile_32x96_s128", 32u, 96u, 128u, 1u, 3u},
+      {"unpack_pair_tail_32x65", 32u, 65u, 65u, 1u, 3u},
+      {"unpack_pair_tail_32x65_s128", 32u, 65u, 128u, 1u, 3u},
+      {"unpack_pair_rows_33x64", 33u, 64u, 64u, 2u, 2u},
+      {"unpack_pair_rows_47x70", 47u, 70u, 71u, 2u, 3u},
+      {"unpack_no_rows", 0u, 32u, 64u, 1u, 2u},
+      {"unpack_no_cols", 32u, 0u, 64u, 2u, 1u},
+  };
+  for (uint32_t i = 0; i < sizeof(grids) / sizeof(grids[0]); ++i) {
+    uint32_t batch_stride = grids[i].rows * grids[i].stride + 1u;
+    for (uint32_t offset = 0; offset <= 32u; offset += 32u) {
+      for (uint32_t mode = kAcc; mode <= kOver; ++mode) {
+        failures += run_batch_unpack_f16_case(
+            &resource, grids[i].name, 2u, offset, batch_stride, grids[i].rows,
+            grids[i].cols, grids[i].stride, grids[i].row_tiles,
+            grids[i].col_tiles, mode, mode == kOver ? kNanF16 : (_Float16)1.5f);
+        failures += run_batch_unpack_f32_case(
+            &resource, grids[i].name, 2u, offset, batch_stride, grids[i].rows,
+            grids[i].cols, grids[i].stride, grids[i].row_tiles,
+            grids[i].col_tiles, mode, mode == kOver ? kNanF32 : 16.0f);
+      }
+    }
+  }
+
   rc = hmx_test_resource_release(&resource);
   if (rc != 0) {
     hmx_test_report_message("resource release failed: rc=%d\n", rc);

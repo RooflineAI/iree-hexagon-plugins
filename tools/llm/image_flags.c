@@ -7,6 +7,7 @@
 #include "llm/image_flags.h"
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,6 +21,11 @@
 
 // At most this many --image flags.
 #define IREE_LLM_IMAGE_MAX_FILES 64
+// Limits of the preprocessing options, far above any model's, so that typos
+// fail early and every size computed from them fits in an int (as the resize
+// takes them) and its byte count in an iree_host_size_t.
+#define IREE_LLM_IMAGE_MAX_SIDE 16384
+#define IREE_LLM_IMAGE_MAX_TEMPORAL_PATCH_SIZE 64
 
 typedef struct iree_llm_image_files_t {
   iree_host_size_t count;
@@ -476,6 +482,77 @@ iree_llm_image_apply_option_flags(iree_llm_image_options_t *options) {
   return iree_ok_status();
 }
 
+// Rejects |options| that preprocessing could not use: sizes of 0 where one is
+// needed, sizes above the limits, image sizes that the patches do not divide,
+// and values that are not finite or would divide by 0. Checked once, after the
+// --hf_dir values and the flags are merged, as either can set them.
+static iree_status_t
+iree_llm_image_options_validate(const iree_llm_image_options_t *options) {
+  const bool needs_size = options->resize == IREE_LLM_IMAGE_RESIZE_STRETCH ||
+                          options->resize == IREE_LLM_IMAGE_RESIZE_FIT ||
+                          options->pad;
+  if (needs_size && (options->width == 0 || options->height == 0)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "--image_resize=stretch, --image_resize=fit and "
+                            "--image_pad need a non-zero --image_size");
+  }
+  if (options->width > IREE_LLM_IMAGE_MAX_SIDE ||
+      options->height > IREE_LLM_IMAGE_MAX_SIDE) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "--image_size=%zux%zu is above the limit of %d "
+                            "per side",
+                            options->width, options->height,
+                            IREE_LLM_IMAGE_MAX_SIDE);
+  }
+  if (!isfinite(options->rescale_factor) || options->rescale_factor < 0) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "--image_rescale_factor=%g is not a finite, "
+                            "non-negative number",
+                            options->rescale_factor);
+  }
+  if (options->normalize) {
+    for (int c = 0; c < 3; ++c) {
+      if (!isfinite(options->mean[c]) || !isfinite(options->std[c]) ||
+          options->std[c] == 0) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "--image_mean and --image_std need finite "
+                                "values, and a non-zero --image_std");
+      }
+    }
+  }
+  if (options->layout == IREE_LLM_IMAGE_LAYOUT_PATCHES) {
+    const iree_host_size_t P = options->patch_size;
+    const iree_host_size_t T = options->temporal_patch_size;
+    const iree_host_size_t M = options->merge_size;
+    if (P == 0 || M == 0 || P > IREE_LLM_IMAGE_MAX_SIDE ||
+        M > IREE_LLM_IMAGE_MAX_SIDE || P * M > IREE_LLM_IMAGE_MAX_SIDE) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "--image_patch_size=%zu and "
+                              "--image_merge_size=%zu need to be non-zero, "
+                              "with a product of at most %d",
+                              P, M, IREE_LLM_IMAGE_MAX_SIDE);
+    }
+    if (T == 0 || T > IREE_LLM_IMAGE_MAX_TEMPORAL_PATCH_SIZE) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "--image_temporal_patch_size=%zu is not in "
+                              "1-%d",
+                              T, IREE_LLM_IMAGE_MAX_TEMPORAL_PATCH_SIZE);
+    }
+    // Stretch and pad give an image of --image_size, which the blocks of
+    // patches have to tile; fit's size depends on the image.
+    const bool fixed_size =
+        options->resize == IREE_LLM_IMAGE_RESIZE_STRETCH || options->pad;
+    if (fixed_size && (options->width % (P * M) || options->height % (P * M))) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "--image_size=%zux%zu is not a multiple of "
+                              "--image_patch_size * --image_merge_size = %zu "
+                              "on each side",
+                              options->width, options->height, P * M);
+    }
+  }
+  return iree_ok_status();
+}
+
 //===----------------------------------------------------------------------===//
 // The image config
 //===----------------------------------------------------------------------===//
@@ -485,6 +562,11 @@ iree_llm_image_config_load_from_flags(iree_string_view_t hf_dir,
                                       iree_allocator_t host_allocator,
                                       iree_llm_image_config_t *out_config) {
   memset(out_config, 0, sizeof(*out_config));
+  if (FLAG_image_token_count < 0) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "--image_token_count=%" PRId64 " is negative",
+                            FLAG_image_token_count);
+  }
   out_config->host_allocator = host_allocator;
   out_config->config_token = -1;
   out_config->token = -1;
@@ -513,7 +595,8 @@ iree_llm_image_config_load_from_flags(iree_string_view_t hf_dir,
                              &out_config->options, &out_config->config_token),
                          "--hf_dir=%.*s", (int)hf_dir.size, hf_dir.data);
   }
-  return iree_llm_image_apply_option_flags(&out_config->options);
+  IREE_RETURN_IF_ERROR(iree_llm_image_apply_option_flags(&out_config->options));
+  return iree_llm_image_options_validate(&out_config->options);
 }
 
 // Resolves the \n, \t and \\ escapes of |value| into |builder|.

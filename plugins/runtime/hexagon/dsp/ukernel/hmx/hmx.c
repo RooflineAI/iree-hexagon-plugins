@@ -523,11 +523,33 @@ iree_hexagon_hmx_expand_compact_rows(_Float16 *buffer, uint32_t rows,
   HMX_ASSUME_TILE_EXTENT(rows);
   HMX_ASSUME_TILE_EXTENT(cols);
   HVX_Vector *tile = (HVX_Vector *)buffer;
-  if (rows == HMX_TILE && cols == HMX_TILE) {
-    if (!interleave)
+  // With 32 columns a compact row is exactly 64 bytes, so row pair p already
+  // occupies vector p in both layouts, whatever the number of rows. rows only
+  // decides which vectors hold data: an odd last row fills the low half of
+  // its vector, and the high half and all later vectors become zero padding.
+  // The full tile gets its own loop with a constant trip count.
+  if (cols == HMX_TILE) {
+    if (rows == HMX_TILE) {
+      if (!interleave)
+        return;
+      for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p)
+        tile[p] = Q6_Vh_vshuff_Vh(tile[p]);
       return;
-    for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p)
-      tile[p] = Q6_Vh_vshuff_Vh(tile[p]);
+    }
+    uint32_t pairs = rows / 2u;
+    if (interleave) {
+      for (uint32_t p = 0; p < pairs; ++p)
+        tile[p] = Q6_Vh_vshuff_Vh(tile[p]);
+    }
+    uint32_t p = pairs;
+    if (rows & 1u) {
+      HVX_Vector last =
+          Q6_V_vmux_QVV(iree_hexagon_hmx_lanes_below(HMX_VECTOR_BYTES / 2u),
+                        tile[p], Q6_V_vzero());
+      tile[p++] = interleave ? Q6_Vh_vshuff_Vh(last) : last;
+    }
+    for (; p < HMX_TILE_VECTORS; ++p)
+      tile[p] = Q6_V_vzero();
     return;
   }
 
@@ -823,9 +845,25 @@ void iree_hexagon_hmx_unpack_tile_in_place_f16(_Float16 *buffer, uint32_t rows,
   HMX_ASSUME_TILE_EXTENT(rows);
   HMX_ASSUME_TILE_EXTENT(cols);
   HVX_Vector *tile = (HVX_Vector *)buffer;
-  if (rows == HMX_TILE && cols == HMX_TILE) {
-    for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p)
+  // With 32 columns a compact row is exactly 64 bytes, so row pair p already
+  // occupies vector p in both layouts, whatever the number of rows; vdeal
+  // each full pair in place. An odd last row fills only the low half of its
+  // vector, so store just those 64 bytes and leave the rest of the slot
+  // untouched. The full tile gets its own loop with a constant trip count.
+  if (cols == HMX_TILE) {
+    if (rows == HMX_TILE) {
+      for (uint32_t p = 0; p < HMX_TILE_VECTORS; ++p)
+        tile[p] = Q6_Vh_vdeal_Vh(tile[p]);
+      return;
+    }
+    uint32_t pairs = rows / 2u;
+    for (uint32_t p = 0; p < pairs; ++p)
       tile[p] = Q6_Vh_vdeal_Vh(tile[p]);
+    if (rows & 1u) {
+      iree_hexagon_hmx_store_bytes((uint8_t *)&tile[pairs],
+                                   Q6_Vh_vdeal_Vh(tile[pairs]), 0u,
+                                   HMX_VECTOR_BYTES / 2u);
+    }
     return;
   }
 

@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 # microsoft/Phi-4-mini-instruct exported for token generation (see
-# models/kv_cache.py): `prefill` on the prompt, and `decode` of the next token
+# models/kv_cache/llm.py): `prefill` on the prompt, and `decode` of the next token
 # against prefill's KV cache, both with dynamic sequence lengths. Tolerances
 # from microsoft/Phi-4-mini-instruct.
 dtype: float16

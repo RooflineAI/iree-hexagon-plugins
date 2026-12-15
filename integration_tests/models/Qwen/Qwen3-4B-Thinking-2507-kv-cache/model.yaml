@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 # Qwen/Qwen3-4B-Thinking-2507 exported for token generation (see
-# models/kv_cache.py): `prefill` on the prompt, and `decode` of the next token
+# models/kv_cache/llm.py): `prefill` on the prompt, and `decode` of the next token
 # against prefill's KV cache, both with dynamic sequence lengths. Tolerances
 # as for Qwen/Qwen3-4B-kv-cache.
 dtype: float16

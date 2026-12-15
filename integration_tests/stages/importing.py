@@ -222,6 +222,39 @@ def f32_gelu(x: torch.Tensor, approximate: str = "none") -> torch.Tensor:
     return out.to(x.dtype)
 
 
+# The largest f32 scores [heads, L, S] one unmasked attention materializes.
+_MAX_SCORES_BYTES = 256 * 1024 * 1024
+
+
+def _query_blocks(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    attn_mask: torch.Tensor | None,
+    is_causal: bool,
+) -> int:
+    """How many blocks of queries an attention is split into, so that each
+    block's f32 scores fit `_MAX_SCORES_BYTES`. 1 for masked or causal
+    attention, and for shapes that are not static or do not divide evenly.
+
+    gemma-3-4b-it's SigLIP encoder has scores [16, 4096, 4096], 1 GiB, which
+    the device cannot always map next to the rest of the VLM (the mapping
+    failed in 3 of 4 runs). The split changes the memory, not the result:
+    softmax is per query row, so each block is an attention of its own over
+    the same keys and values.
+    """
+    if attn_mask is not None or is_causal:
+        return 1
+    shape = (*query.shape[:-1], key.shape[-2])
+    if not all(isinstance(dim, int) for dim in shape):
+        return 1
+    scores_bytes = math.prod(shape) * 4
+    blocks = 1
+    length = query.shape[-2]
+    while scores_bytes // blocks > _MAX_SCORES_BYTES and length % (blocks * 2) == 0:
+        blocks *= 2
+    return blocks
+
+
 def model_dtype_attention(
     query: torch.Tensor,
     key: torch.Tensor,
@@ -250,6 +283,18 @@ def model_dtype_attention(
         value = value.repeat_interleave(groups, dim=-3)
     if scale is None:
         scale = 1.0 / math.sqrt(query.shape[-1])
+    blocks = _query_blocks(query, key, attn_mask, is_causal)
+    if blocks > 1:
+        # Each block of queries is a separate attention with the same keys;
+        # the softmax is per query row, so the result is the same.
+        out = torch.cat(
+            [
+                model_dtype_attention(q, key, value, scale=scale)
+                for q in torch.chunk(query, blocks, dim=-2)
+            ],
+            dim=-2,
+        )
+        return _sdpa_strides(out)
     scores = torch.matmul(query * scale, key.transpose(-2, -1)).float()
     if is_causal:
         causal = torch.ones(
@@ -261,15 +306,25 @@ def model_dtype_attention(
             scores = scores.masked_fill(~attn_mask, float("-inf"))
         else:
             scores = scores + attn_mask.float()
-    # As the math kernel: a fully masked row gives zeros, not NaN.
-    weights = _aten._safe_softmax(scores, -1).to(query.dtype)
-    out = torch.matmul(weights, value)
+    if attn_mask is None and not is_causal:
+        # No row can be fully masked, so the plain softmax is the same. The
+        # safe one adds a reduction over all the scores, [heads, L, S], to
+        # find such rows: for a vision encoder's long unmasked attention it
+        # costs more on the device than both matmuls together.
+        weights = torch.softmax(scores, -1).to(query.dtype)
+    else:
+        # As the math kernel: a fully masked row gives zeros, not NaN.
+        weights = _aten._safe_softmax(scores, -1).to(query.dtype)
+    return _sdpa_strides(torch.matmul(weights, value))
+
+
+def _sdpa_strides(out: torch.Tensor) -> torch.Tensor:
+    """`out` with the strides the op had before decomposition, as torch's own
+    scaled_dot_product_flash_attention_for_cpu decomposition keeps them: model
+    code views the output after a transpose (e.g. SigLIP's reshape to
+    [B, L, H * E]), which is only valid for these strides."""
     if out.dim() != 4:
         return out
-    # The strides the op had before decomposition, as torch's own
-    # scaled_dot_product_flash_attention_for_cpu decomposition keeps them:
-    # model code views the output after a transpose (e.g. SigLIP's reshape to
-    # [B, L, H * E]), which is only valid for these strides.
     return out.permute(2, 0, 1, 3).contiguous().permute(1, 2, 0, 3)
 
 

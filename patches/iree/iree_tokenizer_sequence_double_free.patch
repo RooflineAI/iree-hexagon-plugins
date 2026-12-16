@@ -1,0 +1,277 @@
+diff --git a/runtime/src/iree/tokenizer/format/huggingface/BUILD.bazel b/runtime/src/iree/tokenizer/format/huggingface/BUILD.bazel
+index dff23a54a3..05d3cfa0c4 100644
+--- a/runtime/src/iree/tokenizer/format/huggingface/BUILD.bazel
++++ b/runtime/src/iree/tokenizer/format/huggingface/BUILD.bazel
+@@ -141,6 +141,7 @@ iree_runtime_cc_test(
+         "//runtime/src/iree/base",
+         "//runtime/src/iree/testing:gtest",
+         "//runtime/src/iree/testing:gtest_main",
++        "//runtime/src/iree/tokenizer/normalizer:sequence",
+     ],
+ )
+ 
+diff --git a/runtime/src/iree/tokenizer/format/huggingface/CMakeLists.txt b/runtime/src/iree/tokenizer/format/huggingface/CMakeLists.txt
+index 56e23f8224..a864521322 100644
+--- a/runtime/src/iree/tokenizer/format/huggingface/CMakeLists.txt
++++ b/runtime/src/iree/tokenizer/format/huggingface/CMakeLists.txt
+@@ -154,6 +154,7 @@ iree_cc_test(
+     iree::base
+     iree::testing::gtest
+     iree::testing::gtest_main
++    iree::tokenizer::normalizer::sequence
+ )
+ 
+ iree_cc_library(
+diff --git a/runtime/src/iree/tokenizer/format/huggingface/decoder_json.c b/runtime/src/iree/tokenizer/format/huggingface/decoder_json.c
+index f1bbfaf659..af81eb41a1 100644
+--- a/runtime/src/iree/tokenizer/format/huggingface/decoder_json.c
++++ b/runtime/src/iree/tokenizer/format/huggingface/decoder_json.c
+@@ -404,7 +404,9 @@ static iree_status_t iree_tokenizer_parse_sequence_decoder(
+   if (iree_status_is_ok(status) && children) {
+     for (iree_host_size_t i = 0; i < json_child_count; ++i) {
+       if (children[i]) {
+-        children[non_null_count++] = children[i];
++        iree_tokenizer_decoder_t* child = children[i];
++        children[i] = NULL;
++        children[non_null_count++] = child;
+       }
+     }
+   }
+diff --git a/runtime/src/iree/tokenizer/format/huggingface/decoder_json_test.cc b/runtime/src/iree/tokenizer/format/huggingface/decoder_json_test.cc
+index ee517238c2..435076271b 100644
+--- a/runtime/src/iree/tokenizer/format/huggingface/decoder_json_test.cc
++++ b/runtime/src/iree/tokenizer/format/huggingface/decoder_json_test.cc
+@@ -251,6 +251,22 @@ TEST_F(DecoderJsonTest, MistralStyleDecoder) {
+   iree_tokenizer_decoder_free(decoder);
+ }
+ 
++TEST_F(DecoderJsonTest, SequenceDecoderRejectedAfterCompaction) {
++  // Fuse compacts out, then the sequence rejects WordPiece because it is not a
++  // shrinking decoder.
++  iree_tokenizer_decoder_t* decoder = nullptr;
++  IREE_EXPECT_STATUS_IS(
++      IREE_STATUS_INVALID_ARGUMENT,
++      iree_tokenizer_huggingface_parse_decoder(
++          IREE_SV(R"({"type":"Sequence","decoders":[)"
++                  R"({"type":"Fuse"},)"
++                  R"({"type":"WordPiece","prefix":"##","cleanup":true},)"
++                  R"({"type":"ByteFallback"})"
++                  R"(]})"),
++          allocator_, &decoder));
++  EXPECT_EQ(decoder, nullptr);
++}
++
+ //===----------------------------------------------------------------------===//
+ // CTC Decoder
+ //===----------------------------------------------------------------------===//
+diff --git a/runtime/src/iree/tokenizer/format/huggingface/normalizer_json.c b/runtime/src/iree/tokenizer/format/huggingface/normalizer_json.c
+index 6334bc1fd1..0c8195118f 100644
+--- a/runtime/src/iree/tokenizer/format/huggingface/normalizer_json.c
++++ b/runtime/src/iree/tokenizer/format/huggingface/normalizer_json.c
+@@ -285,7 +285,9 @@ static iree_status_t iree_tokenizer_parse_sequence_normalizer(
+   if (iree_status_is_ok(status) && children) {
+     for (iree_host_size_t i = 0; i < json_child_count; ++i) {
+       if (children[i]) {
+-        children[non_null_count++] = children[i];
++        iree_tokenizer_normalizer_t* child = children[i];
++        children[i] = NULL;
++        children[non_null_count++] = child;
+       }
+     }
+   }
+diff --git a/runtime/src/iree/tokenizer/format/huggingface/normalizer_json_test.cc b/runtime/src/iree/tokenizer/format/huggingface/normalizer_json_test.cc
+index 86112ec7c6..5e533e846c 100644
+--- a/runtime/src/iree/tokenizer/format/huggingface/normalizer_json_test.cc
++++ b/runtime/src/iree/tokenizer/format/huggingface/normalizer_json_test.cc
+@@ -6,9 +6,12 @@
+ 
+ #include "iree/tokenizer/format/huggingface/normalizer_json.h"
+ 
++#include <string>
++
+ #include "iree/base/api.h"
+ #include "iree/testing/gtest.h"
+ #include "iree/testing/status_matchers.h"
++#include "iree/tokenizer/normalizer/sequence.h"
+ 
+ namespace {
+ 
+@@ -208,6 +211,24 @@ TEST_F(NormalizerJsonTest, SequenceNormalizerSingleChild) {
+   iree_tokenizer_normalizer_free(normalizer);
+ }
+ 
++TEST_F(NormalizerJsonTest, SequenceNormalizerRejectedAfterCompaction) {
++  // The empty Sequence compacts out, then the flattened sequence exceeds the
++  // maximum depth by one child.
++  std::string json = R"({"type":"Sequence","normalizers":[)"
++                     R"({"type":"Sequence","normalizers":[]},)"
++                     R"({"type":"Sequence","normalizers":[)";
++  for (int i = 0; i < IREE_TOKENIZER_NORMALIZER_SEQUENCE_MAX_DEPTH; ++i) {
++    json += i == 0 ? R"({"type":"Lowercase"})" : R"(,{"type":"Lowercase"})";
++  }
++  json += R"(]},{"type":"Lowercase"}]})";
++  iree_tokenizer_normalizer_t* normalizer = nullptr;
++  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
++                        iree_tokenizer_huggingface_parse_normalizer(
++                            iree_make_string_view(json.data(), json.size()),
++                            allocator_, &normalizer));
++  EXPECT_EQ(normalizer, nullptr);
++}
++
+ //===----------------------------------------------------------------------===//
+ // Error Cases
+ //===----------------------------------------------------------------------===//
+diff --git a/runtime/src/iree/tokenizer/normalizer/sequence.c b/runtime/src/iree/tokenizer/normalizer/sequence.c
+index bb23ea2786..d216a15c15 100644
+--- a/runtime/src/iree/tokenizer/normalizer/sequence.c
++++ b/runtime/src/iree/tokenizer/normalizer/sequence.c
+@@ -193,6 +193,12 @@ iree_status_t iree_tokenizer_normalizer_sequence_allocate(
+                             IREE_TOKENIZER_NORMALIZER_SEQUENCE_MAX_DEPTH);
+   }
+ 
++  // Allocate the sequence normalizer.
++  iree_tokenizer_normalizer_sequence_t* normalizer = NULL;
++  IREE_RETURN_AND_END_ZONE_IF_ERROR(
++      z0, iree_allocator_malloc(allocator, sizeof(*normalizer),
++                                (void**)&normalizer));
++
+   // Build flattened children array, transferring ownership as we go.
+   // For sequence children: steal their grandchildren and free the shell.
+   // For non-sequence children: transfer ownership directly.
+@@ -222,6 +228,7 @@ iree_status_t iree_tokenizer_normalizer_sequence_allocate(
+   // Handle degenerate case: after flattening, we may have only 1 child.
+   // Return that child directly instead of wrapping in a sequence.
+   if (flattened_count == 1) {
++    iree_allocator_free(allocator, normalizer);
+     *out_normalizer = flattened_children[0];
+     return iree_ok_status();
+   }
+@@ -237,18 +244,6 @@ iree_status_t iree_tokenizer_normalizer_sequence_allocate(
+     state_size += iree_tokenizer_normalizer_state_size(flattened_children[i]);
+   }
+ 
+-  // Allocate the sequence normalizer.
+-  iree_tokenizer_normalizer_sequence_t* normalizer = NULL;
+-  iree_status_t status = iree_allocator_malloc(allocator, sizeof(*normalizer),
+-                                               (void**)&normalizer);
+-  if (!iree_status_is_ok(status)) {
+-    // Cleanup: we've taken ownership of the children, so free them on failure.
+-    for (iree_host_size_t i = 0; i < flattened_count; ++i) {
+-      iree_tokenizer_normalizer_free(flattened_children[i]);
+-    }
+-    return status;
+-  }
+-
+   // Initialize base.
+   iree_tokenizer_normalizer_initialize(
+       &normalizer->base, &iree_tokenizer_normalizer_sequence_vtable,
+diff --git a/runtime/src/iree/tokenizer/normalizer/sequence_test.cc b/runtime/src/iree/tokenizer/normalizer/sequence_test.cc
+index 8a33240555..87b1f2aa0e 100644
+--- a/runtime/src/iree/tokenizer/normalizer/sequence_test.cc
++++ b/runtime/src/iree/tokenizer/normalizer/sequence_test.cc
+@@ -368,6 +368,37 @@ TEST_F(SequenceNormalizerTest, FlatteningSingleChildReturnsChildDirectly) {
+                         /*expect_pending_after_process=*/false);
+ }
+ 
++iree_status_t FailingAllocatorCtl(void*, iree_allocator_command_t, const void*,
++                                  void**) {
++  return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
++                          "test allocator fails every request");
++}
++
++TEST_F(SequenceNormalizerTest, FlatteningAllocationFailureKeepsChildren) {
++  std::vector<ScopedNormalizer> inner_children;
++  inner_children.push_back(CreatePassthrough());
++  inner_children.push_back(CreatePassthrough());
++  auto inner_seq = CreateSequence(std::move(inner_children));
++  ASSERT_NE(inner_seq.get(), nullptr);
++  auto passthrough = CreatePassthrough();
++  ASSERT_NE(passthrough.get(), nullptr);
++
++  // On failure the caller keeps both children and the nested sequence keeps
++  // its own children.
++  std::vector<iree_tokenizer_normalizer_t*> raw_children = {inner_seq.get(),
++                                                            passthrough.get()};
++  iree_allocator_t failing_allocator = {/*self=*/nullptr,
++                                        /*ctl=*/FailingAllocatorCtl};
++  iree_tokenizer_normalizer_t* raw_normalizer = nullptr;
++  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
++                        iree_tokenizer_normalizer_sequence_allocate(
++                            raw_children.data(), raw_children.size(),
++                            failing_allocator, &raw_normalizer));
++  EXPECT_EQ(raw_normalizer, nullptr);
++  TestWithAllChunkSizes(inner_seq.get(), "hello world", "hello world",
++                        /*expect_pending_after_process=*/false);
++}
++
+ //===----------------------------------------------------------------------===//
+ // Tile Boundaries
+ //===----------------------------------------------------------------------===//
+diff --git a/runtime/src/iree/tokenizer/segmenter/split.c b/runtime/src/iree/tokenizer/segmenter/split.c
+index 77d3ddad85..8990559930 100644
+--- a/runtime/src/iree/tokenizer/segmenter/split.c
++++ b/runtime/src/iree/tokenizer/segmenter/split.c
+@@ -600,7 +600,6 @@ iree_status_t iree_tokenizer_segmenter_split_allocate(
+   if (iree_status_is_ok(status)) {
+     *out_segmenter = &segmenter->base;
+   } else {
+-    iree_allocator_free(allocator, dfa_data);
+     iree_allocator_free(allocator, segmenter);
+   }
+   IREE_TRACE_ZONE_END(z0);
+diff --git a/runtime/src/iree/tokenizer/segmenter/split_test.cc b/runtime/src/iree/tokenizer/segmenter/split_test.cc
+index 86139d3871..d4cbcbed26 100644
+--- a/runtime/src/iree/tokenizer/segmenter/split_test.cc
++++ b/runtime/src/iree/tokenizer/segmenter/split_test.cc
+@@ -74,6 +74,51 @@ TEST(SplitSegmenterTest, CreateAndDestroy) {
+   ASSERT_NE(segmenter.get(), nullptr);
+ }
+ 
++// Allocator that forwards to the system allocator but fails the allocation
++// with index |fail_at|.
++struct FailingAllocator {
++  int allocations = 0;
++  int fail_at = 0;
++};
++
++iree_status_t FailingAllocatorCtl(void* self, iree_allocator_command_t command,
++                                  const void* params, void** inout_ptr) {
++  auto* failing = static_cast<FailingAllocator*>(self);
++  if (command != IREE_ALLOCATOR_COMMAND_FREE &&
++      failing->allocations++ == failing->fail_at) {
++    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
++                            "test allocation failure");
++  }
++  iree_allocator_t system = iree_allocator_system();
++  return system.ctl(system.self, command, params, inout_ptr);
++}
++
++TEST(SplitSegmenterTest, AllocationFailureLeavesDfaToCaller) {
++  iree_tokenizer_regex_dfa_t dfa;
++  uint8_t* dfa_storage = nullptr;
++  iree_tokenizer_regex_compile_error_t error = {0};
++  IREE_ASSERT_OK(iree_tokenizer_regex_compile_and_load(
++      IREE_SV("\\s+"), IREE_TOKENIZER_UTIL_REGEX_COMPILE_FLAG_NONE,
++      iree_allocator_system(), &dfa, &dfa_storage, &error));
++
++  // The segmenter is the first allocation and its stride data the second.
++  FailingAllocator failing;
++  failing.fail_at = 1;
++  iree_allocator_t allocator = {/*self=*/&failing,
++                                /*ctl=*/FailingAllocatorCtl};
++  iree_tokenizer_segmenter_t* segmenter = nullptr;
++  IREE_EXPECT_STATUS_IS(
++      IREE_STATUS_RESOURCE_EXHAUSTED,
++      iree_tokenizer_segmenter_split_allocate(
++          dfa, dfa_storage, IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED,
++          /*invert=*/false, allocator, &segmenter));
++  EXPECT_EQ(segmenter, nullptr);
++  EXPECT_EQ(failing.allocations, 2);
++
++  // The caller still owns the DFA data.
++  iree_allocator_free(iree_allocator_system(), dfa_storage);
++}
++
+ TEST(SplitSegmenterTest, StateSizeIsReasonable) {
+   ScopedSplitSegmenter segmenter("\\s+",
+                                  IREE_TOKENIZER_UTIL_REGEX_SPLIT_ISOLATED);

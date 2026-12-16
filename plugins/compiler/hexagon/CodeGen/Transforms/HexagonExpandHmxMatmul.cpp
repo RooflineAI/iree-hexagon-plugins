@@ -17,7 +17,7 @@
 // and becomes (a leading unit batch dimension is dropped):
 //
 //   %cfg = hexagonmem.alloc() <alignment = 2048> : memref<2048xi8, 1>
-//   hmx.acc.setup_read %cfg                       // once, at function entry
+//   hmx.acc.setup_read %cfg                       // hoisted when preserved
 //   %a0 = hmx.acc.zero
 //   %aK = scf.for %k = 0 to K step 32 iter_args(%it = %a0) {
 //     %lt = subview %lhs[0, %k/32, 0, 0, 0] [1, 1, 16, 32, 2]
@@ -36,9 +36,11 @@
 
 #include "hexagon/Dialect/HexagonMem/IR/HexagonMemDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 
 namespace mlir::iree_compiler::hexagon::codegen {
 
@@ -90,9 +92,34 @@ struct HexagonExpandHmxMatmulPass final
     mlir::FunctionOpInterface funcOp = getOperation();
 
     SmallVector<IREE::Hexagon::HmxMatmulOp> matmuls;
-    funcOp.walk([&](IREE::Hexagon::HmxMatmulOp op) { matmuls.push_back(op); });
+    Operation *primitive = nullptr;
+    bool mayClobberReadState = false;
+    funcOp.getFunctionBody().walk<WalkOrder::PreOrder>([&](Operation *op) {
+      if (isa<FunctionOpInterface>(op))
+        return WalkResult::skip();
+      if (auto matmul = dyn_cast<IREE::Hexagon::HmxMatmulOp>(op)) {
+        matmuls.push_back(matmul);
+      } else if (isa<IREE::Hexagon::HmxAccSetupReadOp,
+                     IREE::Hexagon::HmxAccZeroOp, IREE::Hexagon::HmxMmaOp,
+                     IREE::Hexagon::HmxAccReadOp>(op)) {
+        primitive = op;
+      } else if (isa<CallOpInterface, LLVM::CallIntrinsicOp, LLVM::InlineAsmOp>(
+                     op)) {
+        mayClobberReadState = true;
+      }
+      return WalkResult::advance();
+    });
     if (matmuls.empty()) {
       return;
+    }
+
+    // Explicit primitives own their accumulator and read configuration. A
+    // high-level matmul also clears the accumulator and sets the read state;
+    // neither sequence can preserve the other across arbitrary control flow.
+    if (primitive) {
+      primitive->emitError("cannot mix HMX accumulator primitives with "
+                           "hmx.matmul before expansion");
+      return signalPassFailure();
     }
 
     IRRewriter rewriter(&getContext());
@@ -112,14 +139,27 @@ struct HexagonExpandHmxMatmulPass final
                         MemRefLayoutAttrInterface{},
                         IntegerAttr::get(rewriter.getI32Type(), 1));
     Value config = createEntryAlloc(configTy, IREE::Hexagon::kHmxAlignment);
-    {
-      OpBuilder::InsertionGuard guard(rewriter);
+    FloatAttr firstBias = matmuls.front().getBiasAttr();
+    bool canHoistSetup =
+        !mayClobberReadState &&
+        llvm::all_of(matmuls, [&](IREE::Hexagon::HmxMatmulOp op) {
+          return op.getBiasAttr() == firstBias;
+        });
+    if (canHoistSetup) {
       rewriter.setInsertionPointAfterValue(config);
       IREE::Hexagon::HmxAccSetupReadOp::create(rewriter, funcOp.getLoc(),
-                                               config);
+                                               config, firstBias);
     }
 
     for (IREE::Hexagon::HmxMatmulOp op : matmuls) {
+      // A function can interleave differently configured reads across loop
+      // iterations or branches. Calls and inline assembly may also reprogram
+      // the device. Restore the selected state at each use in these cases.
+      if (!canHoistSetup) {
+        rewriter.setInsertionPoint(op);
+        IREE::Hexagon::HmxAccSetupReadOp::create(rewriter, op.getLoc(), config,
+                                                 op.getBiasAttr());
+      }
       if (failed(expand(rewriter, op))) {
         return signalPassFailure();
       }

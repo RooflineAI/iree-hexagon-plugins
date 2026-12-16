@@ -118,8 +118,9 @@ _REVISION = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
 
 Each model is compiled once (with VTCM tiling and HMX, which are always on) and
 run on the device once per run case, a runtime
-configuration passed as flags to `iree-benchmark-module`. With no `run_cases`, a model
-runs only `parallel`:
+configuration passed as flags to `iree-benchmark-module`. Every run case uses the
+caching allocator, which keeps released device buffers for reuse (up to
+4 GiB). With no `run_cases`, a model runs only `parallel`:
 
 * `parallel`: the runtime default, executing **up to** one dispatch per HVX context
   at the same time.

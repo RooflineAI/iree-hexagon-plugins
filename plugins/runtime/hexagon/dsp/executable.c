@@ -7,6 +7,7 @@
 #include "executable.h"
 
 #include <dlfcn.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -183,23 +184,42 @@ int hexagon_dsp_executable_close(remote_handle64 rpc_handle,
   return AEE_SUCCESS;
 }
 
-int hexagon_dsp_executable_lookup_function(remote_handle64 rpc_handle,
-                                           int64 executable_handle,
-                                           const char *name,
-                                           int64 *function_handle) {
-  if (!executable_handle || !name || !function_handle) {
+int hexagon_dsp_executable_functions(remote_handle64 rpc_handle,
+                                     int64 executable_handle,
+                                     int64 *function_handles,
+                                     int function_handles_capacity, char *names,
+                                     int names_capacity, int *function_count,
+                                     int *names_length) {
+  if (!executable_handle || !function_count || !names_length) {
     return AEE_EBADPARM;
   }
-  hexagon_dsp_executable_t *executable =
-      (hexagon_dsp_executable_t *)executable_handle;
+  const hexagon_dsp_executable_t *executable =
+      (const hexagon_dsp_executable_t *)executable_handle;
+  size_t length = 0;
   for (uint32_t i = 0; i < executable->function_count; ++i) {
-    hexagon_dsp_function_t *function = &executable->functions[i];
-    if (function->name && strcmp(function->name, name) == 0) {
-      *function_handle = (int64)function;
-      return AEE_SUCCESS;
+    if (!executable->functions[i].name) {
+      return AEE_EBADPARM;
     }
+    length += strlen(executable->functions[i].name) + 1;
   }
-  return AEE_ERESOURCENOTFOUND;
+  if (length > INT_MAX) {
+    return AEE_EBADSIZE;
+  }
+  *function_count = (int)executable->function_count;
+  *names_length = (int)length;
+  if (function_handles_capacity < *function_count ||
+      names_capacity < *names_length) {
+    return AEE_SUCCESS;
+  }
+  char *next_name = names;
+  for (uint32_t i = 0; i < executable->function_count; ++i) {
+    const hexagon_dsp_function_t *function = &executable->functions[i];
+    function_handles[i] = (int64)function;
+    size_t size = strlen(function->name) + 1;
+    memcpy(next_name, function->name, size);
+    next_name += size;
+  }
+  return AEE_SUCCESS;
 }
 
 hexagon_executable_dispatch_fn_t

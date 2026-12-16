@@ -43,6 +43,13 @@ class RunCase:
 
 
 _SEQUENTIAL_FLAGS = ("--hexagon_max_concurrent_dispatches=1",)
+# Every run pools device buffers for reuse, e.g. for an LLM whose decode
+# allocates the same sizes every step. The pool keeps a released buffer while
+# all buffers, in use or not, total at most 4 GiB, and frees it otherwise. This
+# bounds the RPC memory (host RAM) it holds; a model that needs more still
+# runs, with less reuse. Not tuned. Weights are never pooled. "*" picks the
+# only heap of the Hexagon device.
+_CACHING_ALLOCATOR_FLAG = "--device_allocator=caching:*=*;4gib;*"
 
 RUN_CASES: tuple[RunCase, ...] = (
     # The runtime default: as many concurrent dispatches as HVX contexts.
@@ -266,6 +273,7 @@ def _run_module_argv(
         "--module_mode=mmap",
         f"--function={call.function}",
         "--device=hexagon",
+        _CACHING_ALLOCATOR_FLAG,
         # ony needed for iree-benchmark module:
         "--enable_output_processing",
         "--benchmark_min_time=1x",
@@ -333,15 +341,6 @@ def run_module_on_device(
             adb.push(push_files, remote_dir + "/")
     timings["push_total"] = time.time() - push_total_start
 
-    # adbd runs with oom_score_adj -1000 and its children inherit that, so when
-    # memory runs out Android kills system_server, which kills the device instead of the
-    # run. Set it to 1000 so the run is killed first. Raising it works without root.
-    # DSP_LIBRARY_PATH is where the DSP side looks for the skel and for the
-    # FARF mask file; see examples/running.md.
-    script = (
-        "echo 1000 > /proc/self/oom_score_adj && "
-        f"cd {remote_dir} && export DSP_LIBRARY_PATH={deployment.dsp_library_path} && "
-    )
     # Set for the run only, not for the Tracy tools of a profiled run.
     env = (
         f"LIBC_DEBUG_MALLOC_OPTIONS={shlex.quote(_DEBUG_MALLOC_OPTIONS)} "
@@ -356,23 +355,18 @@ def run_module_on_device(
         for call in calls
     ]
     if tracy_port is None:
-        script += " && ".join(run_commands)
+        command = " && ".join(run_commands)
     else:
         # FIXME tracy runs are only supported with one function so far
-        script += _capture_script(deployment, run_commands[0], tracy_port)
+        command = _capture_script(deployment, run_commands[0], tracy_port)
 
     local_output_dir.mkdir(parents=True, exist_ok=True)
     run_start = time.time()
     with timeline.span(timeline.PHONE, "run", case_dir_name):
-        exit_code, stdout, stderr = adb.shell_exit_code_split(
-            _with_logcat(script), timeout=timeout
+        exit_code, log, logcat = run_script_on_device(
+            device_script(deployment, remote_dir, command), timeout
         )
     host_run = time.time() - run_start
-    stdout, marker, logcat = stdout.partition(_LOGCAT_MARKER + "\n")
-    if not marker:
-        # The shell ended before the dump, e.g. killed: fetch it separately.
-        logcat = _dump_logcat()
-    log = stdout + stderr
     invocation = _invocation_time(log, host_run)
     if invocation is None:
         # No usable device time, e.g. the run never started: keep the host
@@ -410,7 +404,7 @@ def run_module_on_device(
         remote_dir=remote_dir,
         exit_code=exit_code,
         log=log,
-        logcat=_filter_logcat_lines(logcat),
+        logcat=logcat,
         output_files=pulled,
         timings=timings,
         profile_csv=profile_csv,
@@ -547,6 +541,7 @@ def run_llm_on_device(
         *runner_flags,
         "--module_mode=mmap",
         "--device=hexagon",
+        _CACHING_ALLOCATOR_FLAG,
         f"--tokenizer={generation.tokenizer_json.name}",
         # All apply to the prompt after them.
         *(
@@ -568,23 +563,12 @@ def run_llm_on_device(
         *parameter_flags,
         *extra_flags,
     ]
-    # See run_module_on_device for oom_score_adj and DSP_LIBRARY_PATH.
-    script = (
-        "echo 1000 > /proc/self/oom_score_adj && "
-        f"cd {remote_dir} && export DSP_LIBRARY_PATH={deployment.dsp_library_path} && "
-        + shlex.join(argv)
-    )
     run_start = time.time()
     with timeline.span(timeline.PHONE, "run", case_dir_name):
-        exit_code, stdout, stderr = adb.shell_exit_code_split(
-            _with_logcat(script), timeout=timeout
+        exit_code, log, logcat = run_script_on_device(
+            device_script(deployment, remote_dir, shlex.join(argv)), timeout
         )
     timings["generate"] = time.time() - run_start
-    stdout, marker, logcat = stdout.partition(_LOGCAT_MARKER + "\n")
-    if not marker:
-        # The shell ended before the dump, e.g. killed: fetch it separately.
-        logcat = _dump_logcat()
-    log = stdout + stderr
     local_output_dir.mkdir(parents=True, exist_ok=True)
     names = [_prefill_logits_name(turn) for turn in range(1, len(generation.turns) + 1)]
     for name in names:
@@ -623,7 +607,7 @@ def run_llm_on_device(
         remote_dir=remote_dir,
         exit_code=exit_code,
         log=log,
-        logcat=_filter_logcat_lines(logcat),
+        logcat=logcat,
         prompt_ids=_parse_ids(_PROMPT_IDS, log),
         tokens=_parse_ids(_GENERATED_IDS, log),
         prefill_logits_files=tuple(prefill_logits_files),
@@ -663,6 +647,40 @@ def _with_logcat(script: str) -> str:
         f"logcat -c; ( {script} ); exit_code=$?; "
         f"echo {shlex.quote(_LOGCAT_MARKER)}; {_LOGCAT_DUMP}; exit $exit_code"
     )
+
+
+def device_script(deployment: Deployment, remote_dir: str, command: str) -> str:
+    """The shell script that runs `command` on the device in `remote_dir`, as
+    every test run does.
+
+    adbd runs with oom_score_adj -1000 and its children inherit that, so when
+    memory runs out Android kills system_server, which kills the device instead
+    of the run. The script sets it to 1000 so the run is killed first. Raising it
+    works without root. DSP_LIBRARY_PATH is where the DSP side looks for the skel
+    and for the FARF mask file; see examples/running.md.
+    """
+    return (
+        "echo 1000 > /proc/self/oom_score_adj && "
+        f"cd {shlex.quote(remote_dir)} && "
+        f"export DSP_LIBRARY_PATH={shlex.quote(deployment.dsp_library_path)} && "
+        + command
+    )
+
+
+def run_script_on_device(script: str, timeout: float) -> tuple[int, str, str]:
+    """Run `script` in one adb shell, with the adsprpc logcat it produced.
+
+    Returns the exit code, the output (stdout, then stderr) and the filtered
+    logcat. If the shell ended before dumping logcat, e.g. killed at the
+    timeout, logcat is fetched in a separate shell.
+    """
+    exit_code, stdout, stderr = adb.shell_exit_code_split(
+        _with_logcat(script), timeout=timeout
+    )
+    stdout, marker, logcat = stdout.partition(_LOGCAT_MARKER + "\n")
+    if not marker:
+        logcat = _dump_logcat()
+    return exit_code, stdout + stderr, _filter_logcat_lines(logcat)
 
 
 # Files the on-device capture and export leave in the case directory.

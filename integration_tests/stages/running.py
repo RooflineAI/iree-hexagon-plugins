@@ -43,17 +43,17 @@ class RunCase:
 
 
 _SEQUENTIAL_FLAGS = ("--hexagon_max_concurrent_dispatches=1",)
-# Pools device buffers for reuse, e.g. for an LLM whose decode allocates the
-# same sizes every step. The pool keeps a released buffer while all pooled
-# buffers, in use or not, total at most 4 GiB, and frees it otherwise, which
-# bounds the RPC memory (host RAM) it holds. Not tuned. Weights are never
-# pooled. "*" picks the only heap of the Hexagon device.
-_CACHING_ALLOCATOR_FLAGS = ("--device_allocator=caching:*=*;4gib;*",)
+# Every run pools device buffers for reuse, e.g. for an LLM whose decode
+# allocates the same sizes every step. The pool keeps a released buffer while
+# all buffers, in use or not, total at most 4 GiB, and frees it otherwise. This
+# bounds the RPC memory (host RAM) it holds; a model that needs more still
+# runs, with less reuse. Not tuned. Weights are never pooled. "*" picks the
+# only heap of the Hexagon device.
+_CACHING_ALLOCATOR_FLAG = "--device_allocator=caching:*=*;4gib;*"
 
 RUN_CASES: tuple[RunCase, ...] = (
     # The runtime default: as many concurrent dispatches as HVX contexts.
     RunCase(name="parallel"),
-    RunCase(name="parallel-caching", flags=_CACHING_ALLOCATOR_FLAGS),
     RunCase(name="sequential", flags=_SEQUENTIAL_FLAGS),
     RunCase(name="parallel-profile", profile=True),
     RunCase(name="sequential-profile", flags=_SEQUENTIAL_FLAGS, profile=True),
@@ -273,6 +273,7 @@ def _run_module_argv(
         "--module_mode=mmap",
         f"--function={call.function}",
         "--device=hexagon",
+        _CACHING_ALLOCATOR_FLAG,
         # ony needed for iree-benchmark module:
         "--enable_output_processing",
         "--benchmark_min_time=1x",
@@ -540,6 +541,7 @@ def run_llm_on_device(
         *runner_flags,
         "--module_mode=mmap",
         "--device=hexagon",
+        _CACHING_ALLOCATOR_FLAG,
         f"--tokenizer={generation.tokenizer_json.name}",
         # All apply to the prompt after them.
         *(

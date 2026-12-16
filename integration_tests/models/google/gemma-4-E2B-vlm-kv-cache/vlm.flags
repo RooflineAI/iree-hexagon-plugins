@@ -1,0 +1,25 @@
+# iree-run-vlm's flags for this entry, so it runs without --hf_dir. The
+# lines up to "# Not from the HF files:" hold what --hf_dir would read from
+# google/gemma-4-E2B@433813a669639fd7eaa83155828e9000ed357d53.
+# Paths are relative to the directory iree-run-vlm runs in.
+# google/gemma-4-E2B is a base model without a chat template: the template
+# puts the image in front of the prompt, a text to continue.
+--chat_template=chat_template.txt
+--add_special_tokens=false
+--image_prompt=<|image>{image_token}<image|>
+--image_token=<|image|>
+--stop_token_id=1
+--image_resample=bicubic
+--image_rescale_factor=0.00392156862745098
+--image_mean=0,0,0
+--image_std=1,1,1
+# Not from the HF files:
+# The export's own: one 384x384 image, stretched (HF's processor keeps the
+# aspect ratio within a soft-token budget), as [1, 3, 384, 384] f16, which
+# the vision function cuts into patches (models/google/gemma4_vlm.py); its
+# prefill takes the image.
+--image_resize=stretch
+--image_size=384
+--image_layout=nchw
+--image_dtype=f16
+--prefill_image_function=prefill

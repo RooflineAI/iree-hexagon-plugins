@@ -135,6 +135,12 @@ class KvCacheVLM(KvCacheLM):
         features after the embeddings and the image token mask [batch, P]."""
         return {}
 
+    def _token_kwargs(self, input_ids: torch.Tensor) -> dict[str, Any]:
+        """Further language model arguments of prefill and decode, from the
+        token ids (e.g. Gemma 4's per-layer embeddings, which a model fed
+        `inputs_embeds` cannot look up itself)."""
+        return {}
+
     # The shared parts.
 
     def _run(
@@ -180,6 +186,7 @@ class KvCacheVLM(KvCacheLM):
             mask,
             self._prefill_positions(input_ids, image_features),
             **self._image_kwargs(is_image, image_features),
+            **self._token_kwargs(input_ids),
         )
 
     def _decode_logits(
@@ -187,7 +194,13 @@ class KvCacheVLM(KvCacheLM):
     ) -> torch.Tensor:
         embeds = self.model.get_input_embeddings()(input_ids)
         mask = torch.zeros((input_ids.shape[0], 1, 1, 1), dtype=self.model.dtype)
-        return self._run(embeds, kv_length, mask, self._decode_positions(kv_length))
+        return self._run(
+            embeds,
+            kv_length,
+            mask,
+            self._decode_positions(kv_length),
+            **self._token_kwargs(input_ids),
+        )
 
     def _prefill(
         self,

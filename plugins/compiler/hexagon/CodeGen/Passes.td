@@ -84,7 +84,12 @@ def HexagonConvertMatmulToHmxPass :
       compact prefix of its padded VTCM destination and packs there in place.
       Decides each read-out's mode: with a +0.0 fill init and K whole, an f32
       result is overwritten and a result only rounded to f16 is narrowed (its
-      truncf absorbed), the fill erased; otherwise it accumulates.
+      truncf absorbed), the fill erased. A contraction explicitly marked with
+      the unit attribute `iree_hexagon.allow_pre_rounding_bias` permits
+      adding its finite nonzero scalar f16 fill to the HMX accumulator
+      before conversion to f16. A single-use fill of this form can be
+      absorbed when `--iree-hexagon-enable-hmx-readout-bias` is enabled
+      (default). Other initial values accumulate after conversion.
   }];
 }
 

@@ -192,3 +192,66 @@ func.func @expand_tiled_subviews() {
       outs(%acc : memref<16x32x2xf16, strided<[64, 2, 1], offset: ?>, 1>)
   return
 }
+
+// -----
+
+// Both the biased and neutral read must explicitly program their state when
+// they occur in the same function.
+// CHECK-LABEL: func.func @mixed_readout_bias(
+// CHECK: iree_hexagon.hmx.acc.setup_read %[[CFG:[^ ]+]] <bias = -1.000000e+00>
+// CHECK: iree_hexagon.hmx.acc.read
+// CHECK: iree_hexagon.hmx.acc.setup_read %[[CFG]] : memref
+// CHECK: iree_hexagon.hmx.acc.read
+func.func @mixed_readout_bias() {
+  %lhs = hexagonmem.alloc() <alignment = 2048> : memref<1x1x16x32x2xf16, 1>
+  %rhs = hexagonmem.alloc() <alignment = 2048> : memref<1x1x16x32x2xf16, 1>
+  %acc = hexagonmem.alloc() <alignment = 2048> : memref<16x32x2xf16, 1>
+  iree_hexagon.hmx.matmul
+      ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <bias = -1.0>
+  iree_hexagon.hmx.matmul
+      ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>)
+  return
+}
+
+// -----
+
+// Both matmuls request the same bias. The call may reprogram the hardware.
+// CHECK-LABEL: func.func @call_clobbers_uniform_bias(
+// CHECK: iree_hexagon.hmx.acc.setup_read %[[CFG:[^ ]+]] <bias = -1.000000e+00>
+// CHECK: iree_hexagon.hmx.acc.read
+// CHECK: call @clobber
+// CHECK: iree_hexagon.hmx.acc.setup_read %[[CFG]] <bias = -1.000000e+00>
+// CHECK: iree_hexagon.hmx.acc.read
+func.func private @clobber()
+func.func @call_clobbers_uniform_bias() {
+  %lhs = hexagonmem.alloc() <alignment = 2048> : memref<1x1x16x32x2xf16, 1>
+  %rhs = hexagonmem.alloc() <alignment = 2048> : memref<1x1x16x32x2xf16, 1>
+  %acc = hexagonmem.alloc() <alignment = 2048> : memref<16x32x2xf16, 1>
+  iree_hexagon.hmx.matmul
+      ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <bias = -1.0>
+  func.call @clobber() : () -> ()
+  iree_hexagon.hmx.matmul
+      ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <bias = -1.0>
+  return
+}
+
+// -----
+
+// Target intrinsics can write the same register without a CallOpInterface.
+// CHECK-LABEL: func.func @intrinsic_clobbers_bias(
+// CHECK: llvm.call_intrinsic "llvm.hexagon.M8.mxmem2.bias"
+// CHECK: iree_hexagon.hmx.acc.setup_read {{.*}} <bias = -1.000000e+00>
+// CHECK: iree_hexagon.hmx.acc.read
+func.func @intrinsic_clobbers_bias(%cfg: !llvm.ptr,
+    %lhs: memref<1x1x16x32x2xf16, 1>, %rhs: memref<1x1x16x32x2xf16, 1>,
+    %acc: memref<16x32x2xf16, 1>) {
+  llvm.call_intrinsic "llvm.hexagon.M8.mxmem2.bias"(%cfg) : (!llvm.ptr) -> ()
+  iree_hexagon.hmx.matmul
+      ins(%lhs, %rhs : memref<1x1x16x32x2xf16, 1>, memref<1x1x16x32x2xf16, 1>)
+      outs(%acc : memref<16x32x2xf16, 1>) <bias = -1.0>
+  return
+}

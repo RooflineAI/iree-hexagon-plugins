@@ -74,7 +74,7 @@ func.func @tile_ragged_unpack_grid(
 // CHECK:     %[[ACC_TILE:.+]] = tensor.extract_slice %{{.+}}[{{.+}}, {{.+}}, 0, 0, 0] [1, 1, 16, 32, 2] [1, 1, 1, 1, 1]
 // CHECK:     %[[TILED:.+]] = iree_hexagon.hmx.tensor_matmul
 // CHECK-SAME:  ins(%[[LHS_TILE]], %[[RHS_TILE]]
-// CHECK-SAME:  outs(%[[ACC_TILE]]
+// CHECK-SAME:  outs(%[[ACC_TILE]]{{.*}}bias = 1.500000e+00
 // CHECK:     tensor.insert_slice %[[TILED]]
 func.func @tile_matmul_grid(
     %lhs: tensor<2x4x16x32x2xf16>,
@@ -83,7 +83,7 @@ func.func @tile_matmul_grid(
   %result = iree_hexagon.hmx.tensor_matmul
       ins(%lhs, %rhs : tensor<2x4x16x32x2xf16>,
                        tensor<4x3x16x32x2xf16>)
-      outs(%acc : tensor<2x3x16x32x2xf16>)
+      outs(%acc : tensor<2x3x16x32x2xf16>) <bias = 1.5>
       {lowering_config = #tile_config}
       -> tensor<2x3x16x32x2xf16>
   return %result : tensor<2x3x16x32x2xf16>

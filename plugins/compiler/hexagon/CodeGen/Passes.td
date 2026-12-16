@@ -165,9 +165,7 @@ def HexagonLowerVTCMStagingPass :
                   "mlir::FunctionOpInterface"> {
   let summary = [{
       Lower iree_hexagon VTCM staging ops to bufferization.alloc_tensor,
-      preserving copies and materializing VTCM allocations. For an eligible
-      terminal overwrite-unpack, expose the private readout grid as a writable
-      buffer and copy the compact result from the same VTCM allocation.
+      preserving copies and materializing VTCM allocations.
   }];
 }
 

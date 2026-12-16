@@ -1,9 +1,11 @@
-// RUN: iree-compile %s --iree-hal-target-device=hexagon --iree-hexagon-v=79 --iree-opt-data-tiling=false --iree-hexagon-vtcm-capacity-bytes=32768 --mlir-print-assume-verified --mlir-disable-threading --mlir-print-ir-before=iree-hexagon-vtcm-tiling --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources -o %t.vmfb 2>&1 | FileCheck %s
+// RUN: iree-compile %s --iree-hal-target-device=hexagon --iree-hexagon-v=79 --iree-opt-data-tiling=false --iree-hexagon-vtcm-capacity-bytes=32768 --mlir-print-assume-verified --mlir-disable-threading --mlir-print-ir-before=iree-hexagon-vtcm-tiling --mlir-print-ir-after=iree-hexagon-expand-hmx-matmul,iree-hexagon-annotate-dispatch-resources -o %t.vmfb 2>&1 | FileCheck %s
 // RUN: iree-compile %s --iree-hal-target-device=hexagon --iree-hexagon-v=79 --iree-opt-data-tiling=false --iree-hexagon-vtcm-capacity-bytes=32768 --iree-hexagon-enable-hmx-in-place=false --compile-to=executable-configurations --mlir-print-assume-verified -o - | FileCheck %s --check-prefix=OFF
 
 // RUN: iree-compile %s --iree-hal-target-device=hexagon --iree-hexagon-v=79 --iree-opt-data-tiling=false --iree-hexagon-vtcm-capacity-bytes=32768 --iree-hexagon-enable-hmx-in-place --compile-to=executable-configurations --mlir-print-assume-verified -o - | FileCheck %s --check-prefix=REUSED
 
 // CHECK: linalg.matmul {{.*}}pack_in_staging_buffer = [0, 1]{{.*}}vtcm = [64, 64, 64]
+// CHECK: iree_hexagon.hmx.pack ins({{.*}}) <dim = {{[01]}}, rows = 64, cols = 64>
+// CHECK: iree_hexagon.hmx.unpack ins({{.*}}) outs({{.*}}) <mode = overwrite>
 // CHECK: vtcm_bytes = 28672
 // OFF: linalg.matmul {{.*}}vtcm = [32, 32, 64]
 

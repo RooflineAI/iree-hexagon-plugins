@@ -29,8 +29,7 @@ static llvm::cl::opt<int64_t> clHexagonVTCMTileBudgetBytes(
 
 static llvm::cl::opt<bool> clEnableHmxInPlace(
     "iree-hexagon-enable-hmx-in-place",
-    llvm::cl::desc("Allow the HMX planner and lowering to share VTCM storage "
-                   "for packing and readout"),
+    llvm::cl::desc("Allow HMX input packing to reuse VTCM staging storage"),
     llvm::cl::init(true));
 
 static llvm::cl::opt<int64_t> clHexagonHmxVTCMTileBudgetBytes(

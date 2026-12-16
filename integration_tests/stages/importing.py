@@ -25,6 +25,22 @@ exported as two functions instead, `prefill` and `decode`. It needs a
 import records the model's tokenizer, and the prefill logits and tokens an
 eager greedy loop generates from the prompts, for iree-run-llm on the device to
 reproduce.
+
+Precision. The references come from torch running the model eagerly in its own
+dtype. For a float16 or bfloat16 tensor, torch's CPU kernels compute some ops
+in float32 and round the result once; the device computes what the MLIR says,
+in the dtype the MLIR says. Where the difference fails accuracy checks, the
+decomposition table below writes the op out with its float32 part explicit, so
+the MLIR asks the device for the same precision the reference had:
+
+  * attention (`model_dtype_attention`): QK^T and the value matmul in the
+    model dtype, scores, mask and softmax in float32;
+  * SiLU (`f32_silu`) and GELU (`f32_gelu`): in float32, rounded once to the
+    model dtype. In float16 the sigmoid inside SiLU of x < -9.7 is below the
+    smallest normal float16 (6.1e-5), and the device flushes it to zero.
+
+Everything else runs in the model dtype. The device numbers behind each
+choice are in the docstrings of these functions.
 """
 
 from __future__ import annotations
@@ -110,6 +126,10 @@ DEFAULT_DECOMPOSITIONS = [
     _aten._scaled_dot_product_attention_math.default,
     _aten._scaled_dot_product_flash_attention_for_cpu.default,
     _aten._safe_softmax,
+    # Activations in float32 for float16 and bfloat16 models, see f32_silu,
+    # f32_gelu and "Precision" at the top of this file.
+    _aten.silu.default,
+    _aten.gelu.default,
     # Attention masks are built from a boolean new_ones ANDed with the causal
     # mask. Left alone, new_ones imports as a torch.vtensor.literal of
     # tensor<i1> and __and__ as torch.aten.__and__.Tensor, neither of which
@@ -160,6 +180,81 @@ def _tool_versions() -> dict[str, str]:
     return versions
 
 
+_NARROW_FLOATS = (torch.float16, torch.bfloat16)
+
+
+def f32_silu(x: torch.Tensor) -> torch.Tensor:
+    """`silu`, x * sigmoid(x), computed in float32 for a float16 or bfloat16
+    input and rounded once, as torch's CPU kernel does.
+
+    Computed in float16 on the device, sigmoid(x) for x < -9.7 is below the
+    smallest normal float16 (6.1e-5) and is flushed to zero, so SiLU returns 0
+    where it should be about -1e-4 to -3e-3. An LLM's MLP has thousands of
+    such gates per token, and the down projection amplifies the lost
+    contributions. Measured on the device: Qwen3-4B-Thinking-2507's prefill
+    logits went from 1.27% to 0.24% relative L2 off the reference,
+    Qwen3-4B's from 0.23% to 0.13%, with no slower prefill or decode.
+    """
+    if x.dtype not in _NARROW_FLOATS:
+        return x * torch.sigmoid(x)
+    wide = x.float()
+    return (wide * torch.sigmoid(wide)).to(x.dtype)
+
+
+def f32_gelu(x: torch.Tensor, approximate: str = "none") -> torch.Tensor:
+    """`gelu`, with the erf or tanh formula, computed in float32 for a float16
+    or bfloat16 input and rounded once, as torch's CPU kernel does.
+
+    The same reason as `f32_silu`: the float16 formula loses the small
+    negative tail (1 + erf or 1 + tanh of a large negative input). Measured on
+    the device: gemma-3-4b-it's vision encoder (GELU-tanh) went from 1.11% to
+    0.96% relative L2 off the reference. Which part of the formula loses the
+    precision on the device was not isolated.
+    """
+    if approximate not in ("none", "tanh"):
+        raise ValueError(f"unsupported: approximate={approximate!r}")
+    wide = x.float() if x.dtype in _NARROW_FLOATS else x
+    if approximate == "tanh":
+        inner = math.sqrt(2.0 / math.pi) * (wide + 0.044715 * wide * wide * wide)
+        out = 0.5 * wide * (1.0 + torch.tanh(inner))
+    else:
+        out = 0.5 * wide * (1.0 + torch.erf(wide * (1.0 / math.sqrt(2.0))))
+    return out.to(x.dtype)
+
+
+# The largest f32 scores [heads, L, S] one unmasked attention materializes.
+_MAX_SCORES_BYTES = 256 * 1024 * 1024
+
+
+def _query_blocks(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    attn_mask: torch.Tensor | None,
+    is_causal: bool,
+) -> int:
+    """How many blocks of queries an attention is split into, so that each
+    block's f32 scores fit `_MAX_SCORES_BYTES`. 1 for masked or causal
+    attention, and for shapes that are not static or do not divide evenly.
+
+    gemma-3-4b-it's SigLIP encoder has scores [16, 4096, 4096], 1 GiB, which
+    the device cannot always map next to the rest of the VLM (the mapping
+    failed in 3 of 4 runs). The split changes the memory, not the result:
+    softmax is per query row, so each block is an attention of its own over
+    the same keys and values.
+    """
+    if attn_mask is not None or is_causal:
+        return 1
+    shape = (*query.shape[:-1], key.shape[-2])
+    if not all(isinstance(dim, int) for dim in shape):
+        return 1
+    scores_bytes = math.prod(shape) * 4
+    blocks = 1
+    length = query.shape[-2]
+    while scores_bytes // blocks > _MAX_SCORES_BYTES and length % (blocks * 2) == 0:
+        blocks *= 2
+    return blocks
+
+
 def model_dtype_attention(
     query: torch.Tensor,
     key: torch.Tensor,
@@ -188,6 +283,18 @@ def model_dtype_attention(
         value = value.repeat_interleave(groups, dim=-3)
     if scale is None:
         scale = 1.0 / math.sqrt(query.shape[-1])
+    blocks = _query_blocks(query, key, attn_mask, is_causal)
+    if blocks > 1:
+        # Each block of queries is a separate attention with the same keys;
+        # the softmax is per query row, so the result is the same.
+        out = torch.cat(
+            [
+                model_dtype_attention(q, key, value, scale=scale)
+                for q in torch.chunk(query, blocks, dim=-2)
+            ],
+            dim=-2,
+        )
+        return _sdpa_strides(out)
     scores = torch.matmul(query * scale, key.transpose(-2, -1)).float()
     if is_causal:
         causal = torch.ones(
@@ -199,15 +306,25 @@ def model_dtype_attention(
             scores = scores.masked_fill(~attn_mask, float("-inf"))
         else:
             scores = scores + attn_mask.float()
-    # As the math kernel: a fully masked row gives zeros, not NaN.
-    weights = _aten._safe_softmax(scores, -1).to(query.dtype)
-    out = torch.matmul(weights, value)
+    if attn_mask is None and not is_causal:
+        # No row can be fully masked, so the plain softmax is the same. The
+        # safe one adds a reduction over all the scores, [heads, L, S], to
+        # find such rows: for a vision encoder's long unmasked attention it
+        # costs more on the device than both matmuls together.
+        weights = torch.softmax(scores, -1).to(query.dtype)
+    else:
+        # As the math kernel: a fully masked row gives zeros, not NaN.
+        weights = _aten._safe_softmax(scores, -1).to(query.dtype)
+    return _sdpa_strides(torch.matmul(weights, value))
+
+
+def _sdpa_strides(out: torch.Tensor) -> torch.Tensor:
+    """`out` with the strides the op had before decomposition, as torch's own
+    scaled_dot_product_flash_attention_for_cpu decomposition keeps them: model
+    code views the output after a transpose (e.g. SigLIP's reshape to
+    [B, L, H * E]), which is only valid for these strides."""
     if out.dim() != 4:
         return out
-    # The strides the op had before decomposition, as torch's own
-    # scaled_dot_product_flash_attention_for_cpu decomposition keeps them:
-    # model code views the output after a transpose (e.g. SigLIP's reshape to
-    # [B, L, H * E]), which is only valid for these strides.
     return out.permute(2, 0, 1, 3).contiguous().permute(1, 2, 0, 3)
 
 
@@ -225,7 +342,9 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
         to inline (`aten.conv2d.default`, `aten.__and__.Tensor`).
 
     `aten.scaled_dot_product_attention` is the exception: it decomposes to
-    `model_dtype_attention`, not torch's f32 math kernel.
+    `model_dtype_attention`, not torch's f32 math kernel. `aten.silu` and
+    `aten.gelu` too: they decompose to `f32_silu` and `f32_gelu`. See
+    "Precision" at the top of this file.
     """
     table = dict(current_aot_decompositions())
     table.update(get_decompositions(ops))
@@ -235,6 +354,10 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
             table[op] = _get_decomp_for_cia(op)
     if _aten.scaled_dot_product_attention.default in ops:
         table[_aten.scaled_dot_product_attention.default] = model_dtype_attention
+    if _aten.silu.default in ops:
+        table[_aten.silu.default] = f32_silu
+    if _aten.gelu.default in ops:
+        table[_aten.gelu.default] = f32_gelu
     return table
 
 
@@ -742,6 +865,11 @@ def _generation_reference(
                 generated=tuple(generated),
                 prefill_logits_file=prefill_logits_file,
                 vision=visions[turn - 1],
+                image_token_id=(
+                    getattr(model, "image_token_id", None)
+                    if visions[turn - 1] is not None
+                    else None
+                ),
             )
         )
     reference = GenerationReference(

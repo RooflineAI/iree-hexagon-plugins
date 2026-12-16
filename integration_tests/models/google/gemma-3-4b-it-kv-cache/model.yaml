@@ -1,0 +1,48 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# gemma-3-4b-it, image + text in, generated tokens out (see
+# models/google/gemma3_vlm.py): one module with the SigLIP encoder as
+# `vision`, the language model as `prefill`, which also takes the encoder's
+# 256 image embeddings, and `decode`. The device runs `vision` on the image
+# first, end to end.
+dtype: float16
+inputs:
+  # The export's example prompt (random token ids): a multiple of 32 tokens
+  # (block_seq_stride), at least two blocks, shorter than max_seq_len (512).
+  # Ids from 255999 up are the image/audio special tokens; keep it text-only.
+  # The example image embeddings are gemma3_vlm.py's.
+  - shape: [1, 128]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: 255999
+    seed: 0
+# Prefill logits on the device, at the 19 positions that are not image tokens
+# (the check leaves those out): 0.82% (relative L2) on main, 1.28% with the
+# vector-math expansion (2026-12-15). At the image tokens they are 6.6% off,
+# the encoder's error amplified by the language model itself: rerunning the
+# eager language model on the device's image embeddings gives the same.
+tolerances:
+  atol: 5.0
+  rtol: 5.0e-2
+  relative_l2_percent: 3.0
+run_timeout: 3600
+generation:
+  - prompt: "Identify the object in the picture."
+    max_new_tokens: 19
+    image: ../../../inputs/keyboard_grayscale.png
+    # The image embeddings on the device: 1.13% (relative L2), max abs 0.10
+    # on main, 1.42% with the vector-math expansion (2026-12-15). Most of it
+    # is the reference's: the f16 eager encoder is itself 1.13% from an f32
+    # one, the device 1.03% (on its own pixels). All 19 tokens match.
+    vision_tolerances:
+      atol: 0.5
+      rtol: 5.0e-2
+      relative_l2_percent: 2.0
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]

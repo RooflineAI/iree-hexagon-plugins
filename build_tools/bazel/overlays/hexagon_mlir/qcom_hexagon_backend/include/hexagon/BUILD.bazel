@@ -28,31 +28,6 @@ cc_library(
 )
 
 filegroup(
-    name = "HexKLHeaders",
-    srcs = glob(["Dialect/HexKL/IR/*.h"]),
-)
-
-cc_library(
-    name = "HexKLHeadersLib",
-    hdrs = [":HexKLHeaders"],
-    include_prefix = "hexagon-mlir",
-    strip_include_prefix = ".",
-    deps = [":HexKLTableGen"],
-)
-
-filegroup(
-    name = "HexKLTransformsHeaders",
-    srcs = glob(["Dialect/HexKL/Transforms/*.h"]),
-)
-
-cc_library(
-    name = "HexKLTransformsHeadersLib",
-    hdrs = [":HexKLTransformsHeaders"],
-    include_prefix = "hexagon-mlir",
-    strip_include_prefix = ".",
-)
-
-filegroup(
     name = "CroutonHeaders",
     srcs = glob(["Dialect/Crouton/IR/*.h"]),
 )
@@ -98,7 +73,6 @@ cc_library(
     deps = [
         ":AffineToLLVMConversionPassIncGen",
         ":DMAToLLVMConversionPassIncGen",
-        ":HexKLToLLVMConversionPassIncGen",
         ":HexagonMemToLLVMConversionPassIncGen",
         ":LinalgToLLVMConversionPassIncGen",
     ],
@@ -115,45 +89,6 @@ cc_library(
     include_prefix = "hexagon-mlir",
     strip_include_prefix = ".",
     deps = [":TransformsPassIncGen"],
-)
-
-td_library(
-    name = "HexKLTdFiles",
-    srcs = [
-        "Dialect/HexKL/IR/HexKLDialect.td",
-        "Dialect/HexKL/IR/HexKLOps.td",
-    ],
-    includes = ["/qcom_hexagon_backend/include"],
-    deps = [
-        "@llvm-project//mlir:BuiltinDialectTdFiles",
-        "@llvm-project//mlir:DestinationStyleOpInterfaceTdFiles",
-        "@llvm-project//mlir:OpBaseTdFiles",
-        "@llvm-project//mlir:SideEffectInterfacesTdFiles",
-    ],
-)
-
-gentbl_cc_library(
-    name = "HexKLTableGen",
-    strip_include_prefix = "/qcom_hexagon_backend/include",
-    tbl_outs = {
-        "Dialect/HexKL/IR/HexKLDialect.cpp.inc": [
-            "-gen-dialect-defs",
-            "-dialect=hexkl",
-        ],
-        "Dialect/HexKL/IR/HexKLDialect.h.inc": [
-            "-gen-dialect-decls",
-            "-dialect=hexkl",
-        ],
-        "Dialect/HexKL/IR/HexKLOps.cpp.inc": [
-            "-gen-op-defs",
-        ],
-        "Dialect/HexKL/IR/HexKLOps.h.inc": [
-            "-gen-op-decls",
-        ],
-    },
-    tblgen = "@llvm-project//mlir:mlir-tblgen",
-    td_file = "Dialect/HexKL/IR/HexKLOps.td",
-    deps = [":HexKLTdFiles"],
 )
 
 td_library(
@@ -360,20 +295,5 @@ gentbl_cc_library(
     },
     tblgen = "@llvm-project//mlir:mlir-tblgen",
     td_file = "Conversion/HexagonMemToLLVM/Passes.td",
-    deps = ["@llvm-project//mlir:PassBaseTdFiles"],
-)
-
-gentbl_cc_library(
-    name = "HexKLToLLVMConversionPassIncGen",
-    includes = ["/qcom_hexagon_backend/include"],
-    strip_include_prefix = "/qcom_hexagon_backend/include",
-    tbl_outs = {
-        "Conversion/HexKLToLLVM/Passes.h.inc": [
-            "-gen-pass-decls",
-            "--name=HexKLToLLVM",
-        ],
-    },
-    tblgen = "@llvm-project//mlir:mlir-tblgen",
-    td_file = "Conversion/HexKLToLLVM/Passes.td",
     deps = ["@llvm-project//mlir:PassBaseTdFiles"],
 )

@@ -12,14 +12,14 @@
 
 // LLVM: @hexagon_runtime_alloc_1d_dsp
 // LLVM: @hexagon_runtime_dma_wait
-// LLVM: @hexkl_matmul_f16f16_f32
+// LLVM: @iree_hexagon_hmx_acc_read_f16
 // LLVM: @hexagon_runtime_vtcm_alloc
 // LLVM: @hexagon_runtime_memref_copy
 // LLVM: @hexagon_runtime_profiler_zone_begin
 // LLVM: @hexagon_runtime_profiler_zone_end
 // LLVM-NOT: __import_ordinal_hexagon_runtime_alloc_1d_dsp
 // LLVM-NOT: __import_ordinal_hexagon_runtime_dma_wait
-// LLVM-NOT: __import_ordinal_hexkl_matmul_f16f16_f32
+// LLVM-NOT: __import_ordinal_iree_hexagon_hmx_acc_read_f16
 // LLVM-NOT: __import_ordinal_hexagon_runtime_vtcm_alloc
 // LLVM-NOT: __import_ordinal_hexagon_runtime_memref_copy
 // LLVM-NOT: __import_ordinal_hexagon_runtime_profiler_zone_begin
@@ -31,7 +31,7 @@
 // ELF: UND hexagon_runtime_dma_wait
 // ELF: UND hexagon_runtime_profiler_zone_begin
 // ELF: UND hexagon_runtime_profiler_zone_end
-// ELF: UND hexkl_matmul_f16f16_f32
+// ELF: UND iree_hexagon_hmx_acc_read_f16
 
 #executable_target_embedded_elf_hexagon = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
 #device_target_hexagon = #hal.device.target<"hexagon", [#executable_target_embedded_elf_hexagon]> : !hal.device
@@ -41,7 +41,7 @@ hal.executable public @test {
     builtin.module attributes {llvm.data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", llvm.target_triple = "hexagon-unknown-unknown-elf"} {
       llvm.func @hexagon_runtime_alloc_1d_dsp(i32, i64, i1) -> !llvm.ptr attributes {hal.import.static}
       llvm.func @hexagon_runtime_dma_wait(i32) attributes {hal.import.static}
-      llvm.func @hexkl_matmul_f16f16_f32(i64, i64, i64, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> i32 attributes {hal.import.static}
+      llvm.func @iree_hexagon_hmx_acc_read_f16(!llvm.ptr) attributes {hal.import.static}
       llvm.func @hexagon_runtime_vtcm_alloc(!llvm.ptr, i32, i64) -> !llvm.ptr attributes {hal.import.static}
       llvm.func @hexagon_runtime_memref_copy(i32, !llvm.ptr, !llvm.ptr) attributes {hal.import.static}
       llvm.func @hexagon_runtime_profiler_zone_begin(i32, !llvm.ptr) -> !llvm.ptr attributes {hal.import.static}
@@ -59,8 +59,8 @@ hal.executable public @test {
         llvm.call @hexagon_runtime_dma_wait(%c0_i32) : (i32) -> ()
         %record = llvm.call @hexagon_runtime_profiler_zone_begin(%c0_i32, %null) : (i32, !llvm.ptr) -> (!llvm.ptr)
         llvm.call @hexagon_runtime_profiler_zone_end(%record) : (!llvm.ptr) -> ()
-        %result = llvm.call @hexkl_matmul_f16f16_f32(%c4_i64, %c4_i64, %c4_i64, %buf, %null, %null) : (i64, i64, i64, !llvm.ptr, !llvm.ptr, !llvm.ptr) -> i32
-        llvm.return %result : i32
+        llvm.call @iree_hexagon_hmx_acc_read_f16(%buf) : (!llvm.ptr) -> ()
+        llvm.return %c0_i32 : i32
       }
     }
   }

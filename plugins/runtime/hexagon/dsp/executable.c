@@ -104,7 +104,7 @@ int hexagon_dsp_executable_set_up(hexagon_dsp_executable_t *executable,
     FARF(ERROR,
          "HEXAGON-RUNTIME-ERROR: failed to dlopen kernel '%s': %s. "
          "Ensure libhexagon_dsp_skel.so exports the required "
-         "DMA/HexKL/HexagonMem symbols.",
+         "DMA/HMX/HexagonMem symbols.",
          executable->name ? executable->name : "(null)",
          loadError ? loadError : "(no loader error message)");
     return AEE_EUNABLETOLOAD;

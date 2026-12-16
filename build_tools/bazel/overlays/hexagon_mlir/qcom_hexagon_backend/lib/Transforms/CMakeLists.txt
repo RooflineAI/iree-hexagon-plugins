@@ -25,7 +25,6 @@ iree_cc_library(
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/ConvertToHexagonmem.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/ConvertZeroSizeMemrefPass.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/CopyCanonicalizationPass.cpp"
-    "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/DecomposeHexKLMatmulPass.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/DecomposeTensorConcatPass.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/DoubleBufferGenericS1.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/DoubleBufferGenericS2.cpp"
@@ -38,7 +37,6 @@ iree_cc_library(
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/HoistScalarOps.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/LinalgUtils.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/MatmulToConvPass.cpp"
-    "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/MatmulToHexKLPass.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/MemoryOffsetsPass.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/OptionsParsing.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/lib/Transforms/PackUnpackUtils.cpp"
@@ -94,11 +92,9 @@ iree_cc_library(
     MLIRVectorDialect
     MLIRVectorTransforms
     hexagon_mlir::include::hexagon::ConversionHeadersLib
-    hexagon_mlir::include::hexagon::HexKLHeadersLib
     hexagon_mlir::include::hexagon::HexagonMemHeadersLib
     hexagon_mlir::include::hexagon::TransformsHeadersLib
     hexagon_mlir::lib::Common::HexagonCommon
-    hexagon_mlir::lib::Dialect::HexKL::IR::HexKL
     hexagon_mlir::lib::Dialect::HexagonMem::IR::HexagonMem
   ALWAYSLINK
   PUBLIC

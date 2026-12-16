@@ -32,52 +32,6 @@ iree_cc_library(
   PUBLIC
 )
 
-file(GLOB _GLOB_DIALECT/HEXKL/IR/X_H LIST_DIRECTORIES false RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS Dialect/HexKL/IR/*.h)
-add_custom_command(OUTPUT HexKLHeaders.stamp
-    COMMAND ${CMAKE_COMMAND} -E touch HexKLHeaders.stamp
-  DEPENDS
-    "${_GLOB_DIALECT/HEXKL/IR/X_H}"
-)
-
-add_custom_target(HexKLHeaders
-    DEPENDS HexKLHeaders.stamp
-)
-
-iree_cc_library(
-  NAME
-    HexKLHeadersLib
-  HDRS
-    ":HexKLHeaders"
-  DEPS
-    ::HexKLTableGen
-  INCLUDES
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/.>"
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/.>"
-  PUBLIC
-)
-
-file(GLOB _GLOB_DIALECT/HEXKL/TRANSFORMS/X_H LIST_DIRECTORIES false RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS Dialect/HexKL/Transforms/*.h)
-add_custom_command(OUTPUT HexKLTransformsHeaders.stamp
-    COMMAND ${CMAKE_COMMAND} -E touch HexKLTransformsHeaders.stamp
-  DEPENDS
-    "${_GLOB_DIALECT/HEXKL/TRANSFORMS/X_H}"
-)
-
-add_custom_target(HexKLTransformsHeaders
-    DEPENDS HexKLTransformsHeaders.stamp
-)
-
-iree_cc_library(
-  NAME
-    HexKLTransformsHeadersLib
-  HDRS
-    ":HexKLTransformsHeaders"
-  INCLUDES
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/.>"
-    "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/.>"
-  PUBLIC
-)
-
 file(GLOB _GLOB_DIALECT/CROUTON/IR/X_H LIST_DIRECTORIES false RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS Dialect/Crouton/IR/*.h)
 add_custom_command(OUTPUT CroutonHeaders.stamp
     COMMAND ${CMAKE_COMMAND} -E touch CroutonHeaders.stamp
@@ -150,7 +104,6 @@ iree_cc_library(
   DEPS
     ::AffineToLLVMConversionPassIncGen
     ::DMAToLLVMConversionPassIncGen
-    ::HexKLToLLVMConversionPassIncGen
     ::HexagonMemToLLVMConversionPassIncGen
     ::LinalgToLLVMConversionPassIncGen
   INCLUDES
@@ -181,18 +134,6 @@ iree_cc_library(
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/.>"
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/.>"
   PUBLIC
-)
-
-iree_tablegen_library(
-  NAME
-    HexKLTableGen
-  TD_FILE
-    "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/include/hexagon/Dialect/HexKL/IR/HexKLOps.td"
-  OUTS
-    -gen-dialect-defs -dialect=hexkl Dialect/HexKL/IR/HexKLDialect.cpp.inc
-    -gen-dialect-decls -dialect=hexkl Dialect/HexKL/IR/HexKLDialect.h.inc
-    -gen-op-defs Dialect/HexKL/IR/HexKLOps.cpp.inc
-    -gen-op-decls Dialect/HexKL/IR/HexKLOps.h.inc
 )
 
 iree_tablegen_library(
@@ -294,15 +235,6 @@ iree_tablegen_library(
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/include/hexagon/Conversion/HexagonMemToLLVM/Passes.td"
   OUTS
     -gen-pass-decls --name=HexagonMemToLLVM Conversion/HexagonMemToLLVM/Passes.h.inc
-)
-
-iree_tablegen_library(
-  NAME
-    HexKLToLLVMConversionPassIncGen
-  TD_FILE
-    "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/include/hexagon/Conversion/HexKLToLLVM/Passes.td"
-  OUTS
-    -gen-pass-decls --name=HexKLToLLVM Conversion/HexKLToLLVM/Passes.h.inc
 )
 
 ### BAZEL_TO_CMAKE_PRESERVES_ALL_CONTENT_BELOW_THIS_LINE ###

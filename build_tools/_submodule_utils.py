@@ -9,11 +9,9 @@
 IREE vendors its own copies of llvm-project, stablehlo, and torch-mlir. This
 repo supersedes all three with its own top-level third-party/ copies:
 
-  - llvm-raw and torch-mlir-raw are created in MODULE.bazel from
-    third-party/{llvm-project,torch-mlir} and fed to IREE's module extension
-    via inject_repo().
-  - stablehlo is repointed at third-party/stablehlo by
-    patches/iree/iree_extensions_embedded_paths.patch.
+  - llvm-raw, torch-mlir-raw and stablehlo are created in MODULE.bazel from
+    third-party/{llvm-project,torch-mlir,stablehlo} and fed to IREE's module
+    extension via inject_repo().
 
 IREE's *other* submodules (googletest, flatcc, benchmark, spirv_cross,
 vulkan_headers, webgpu-headers, tracy, musl, hip-build-deps,

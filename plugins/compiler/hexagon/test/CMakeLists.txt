@@ -26,6 +26,7 @@ iree_lit_test_suite(
     "codegen/conversion/lower_profiler_markers.mlir"
     "codegen/conversion/single_driver_custom_lowerings.mlir"
     "codegen/ir/dispatch_resources.mlir"
+    "codegen/ir/hmx_capped_unpack_fusion.mlir"
     "codegen/ir/hmx_fusion_interface.mlir"
     "codegen/ir/hmx_ops.mlir"
     "codegen/ir/hmx_ops_invalid.mlir"

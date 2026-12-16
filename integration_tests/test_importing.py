@@ -35,9 +35,9 @@ def _inputs(dtype: torch.dtype) -> torch.Tensor:
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_f32_silu_matches_torch(dtype: torch.dtype) -> None:
     x = _inputs(dtype)
-    torch.testing.assert_close(
-        f32_silu(x), torch.nn.functional.silu(x), rtol=0.0, atol=0.0
-    )
+    # torch's kernel computes x / (1 + exp(-x)) in float32, a different
+    # operation order; allow one rounding step of the narrow type.
+    torch.testing.assert_close(f32_silu(x), torch.nn.functional.silu(x))
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])

@@ -45,10 +45,10 @@ class RunCase:
 _SEQUENTIAL_FLAGS = ("--hexagon_max_concurrent_dispatches=1",)
 # Pools device buffers for reuse, e.g. for an LLM whose decode allocates the
 # same sizes every step. The pool keeps a released buffer while all pooled
-# buffers, in use or not, total at most 3584 MiB, and frees it otherwise, which
+# buffers, in use or not, total at most 4 GiB, and frees it otherwise, which
 # bounds the RPC memory (host RAM) it holds. Not tuned. Weights are never
 # pooled. "*" picks the only heap of the Hexagon device.
-_CACHING_ALLOCATOR_FLAGS = ("--device_allocator=caching:*=*;3584mib;*",)
+_CACHING_ALLOCATOR_FLAGS = ("--device_allocator=caching:*=*;4gib;*",)
 
 RUN_CASES: tuple[RunCase, ...] = (
     # The runtime default: as many concurrent dispatches as HVX contexts.

@@ -22,6 +22,9 @@ Deliberately *not* a plain `git submodule update --init --recursive`:
     nothing in this repo's build references.
 
 Everything is therefore initialized explicitly rather than recursively.
+
+Submodules are fetched shallow (--depth 1), which is all a build needs. Pass
+--full-history to fetch their complete history instead.
 """
 
 import argparse
@@ -114,14 +117,23 @@ def main() -> int:
         " needs the patches applied, so only use this if you apply them"
         " separately.",
     )
+    parser.add_argument(
+        "--full-history",
+        action="store_true",
+        help="Fetch the submodules' complete history instead of only their"
+        " pinned commits (--depth 1).",
+    )
     args = parser.parse_args()
+    update = ["git", "submodule", "update", "--init"]
+    if not args.full_history:
+        update += ["--depth", "1"]
 
     print("==> Initializing top-level submodules", flush=True)
-    run(["git", "submodule", "update", "--init"], cwd=REPO_ROOT)
+    run(update, cwd=REPO_ROOT)
 
     print("==> Initializing IREE's own submodules", flush=True)
     for path in iree_submodule_paths(IREE_DIR):
-        run(["git", "submodule", "update", "--init", path], cwd=IREE_DIR)
+        run([*update, path], cwd=IREE_DIR)
 
     set_up_iree_dependency_links()
 

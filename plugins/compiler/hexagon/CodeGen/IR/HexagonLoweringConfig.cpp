@@ -42,9 +42,17 @@ StringRef getTilingLevelName(TilingLevel level) {
 LogicalResult
 LoweringConfigAttr::verify(function_ref<InFlightDiagnostic()> emitError,
                            DictionaryAttr config) {
+  auto inner = config.getAs<DenseI64ArrayAttr>(kPackAtHmx);
+  auto shared = config.getAs<DenseI64ArrayAttr>(kPackInStagingBuffer);
+  if (inner && shared && llvm::any_of(shared.asArrayRef(), [&](int64_t index) {
+        return llvm::is_contained(inner.asArrayRef(), index);
+      }))
+    return emitError() << "an input cannot be both staged and packed as one "
+                          "grid and packed at the HMX loop";
   std::optional<size_t> rank;
   for (NamedAttribute item : config) {
-    if (item.getName() == kPackAtHmx) {
+    if (item.getName() == kPackAtHmx ||
+        item.getName() == kPackInStagingBuffer) {
       auto inputs = dyn_cast<DenseI64ArrayAttr>(item.getValue());
       ArrayRef<int64_t> indices =
           inputs ? inputs.asArrayRef() : ArrayRef<int64_t>();
@@ -52,7 +60,8 @@ LoweringConfigAttr::verify(function_ref<InFlightDiagnostic()> emitError,
           llvm::adjacent_find(indices, std::greater_equal<>()) !=
               indices.end() ||
           indices.front() < 0 || indices.back() > 1)
-        return emitError() << "pack_at_hmx expects a sorted list of distinct "
+        return emitError() << item.getName().getValue()
+                           << " expects a sorted list of distinct "
                               "input indices 0 or 1";
       continue;
     }
@@ -102,7 +111,7 @@ Attribute LoweringConfigAttr::parse(AsmParser &parser, Type) {
                      << key;
             items.emplace_back(
                 StringAttr::get(parser.getContext(), key),
-                key == kPackAtHmx
+                (key == kPackAtHmx || key == kPackInStagingBuffer)
                     ? Attribute(
                           DenseI64ArrayAttr::get(parser.getContext(), sizes))
                     : getTilingLevelAttr(parser.getContext(), sizes));
@@ -117,7 +126,8 @@ void LoweringConfigAttr::print(AsmPrinter &printer) const {
   printer << "<";
   llvm::interleaveComma(getConfig(), printer, [&](NamedAttribute item) {
     printer << item.getName().getValue() << " = [";
-    if (item.getName() == kPackAtHmx) {
+    if (item.getName() == kPackAtHmx ||
+        item.getName() == kPackInStagingBuffer) {
       llvm::interleaveComma(
           cast<DenseI64ArrayAttr>(item.getValue()).asArrayRef(), printer);
       printer << "]";
@@ -130,6 +140,10 @@ void LoweringConfigAttr::print(AsmPrinter &printer) const {
     printer << "]";
   });
   printer << ">";
+}
+
+DenseI64ArrayAttr LoweringConfigAttr::getPackInStagingBuffer() const {
+  return getConfig().getAs<DenseI64ArrayAttr>(kPackInStagingBuffer);
 }
 
 DenseI64ArrayAttr LoweringConfigAttr::getPackAtHmx() const {
@@ -172,7 +186,8 @@ bool LoweringConfigAttr::hasWorkgroupTilingLevel() const {
 }
 
 std::optional<unsigned> LoweringConfigAttr::getNumTilingLevels() const {
-  return getConfig().size() - (getPackAtHmx() ? 1 : 0);
+  return getConfig().size() - (getPackAtHmx() ? 1 : 0) -
+         (getPackInStagingBuffer() ? 1 : 0);
 }
 
 SmallVector<int64_t>

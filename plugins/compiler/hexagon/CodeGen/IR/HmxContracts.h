@@ -68,6 +68,19 @@ constexpr int64_t getHmxElementCapacity(int64_t tiles) {
 /// [16, 32, 2]. This does not validate memory layout or alignment.
 bool hasStaticHmxTileSuffix(ShapedType type);
 
+/// Returns the compact matrix over the zero-offset prefix of a padded HMX grid.
+Value createHmxCompactView(OpBuilder &builder, Location loc, Value grid,
+                           MemRefType logicalType);
+
+/// Whether the kernel supports the matrix extents and requested fast/capacity
+/// policy.
+bool supportsHmxInPlaceShape(int64_t rows, int64_t cols, bool transposed,
+                             bool includeGeneralGrids);
+
+/// Whether this owned contiguous f16 grid exactly covers the compact matrix
+/// and fits the runtime grid permutation scratch limit.
+bool isHmxInPlaceGrid(MemRefType type, int64_t rows, int64_t cols);
+
 /// Returns whether `type` is a rank-5 HMX tile grid rather than a rank-3 single
 /// physical tile. Only meaningful once the rank is known to be one of the two.
 bool isHmxTileGrid(ShapedType type);

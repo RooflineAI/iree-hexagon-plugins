@@ -132,6 +132,7 @@ struct TargetInfo {
 struct PlanningOptions {
   /// VTCM bytes the root VTCM tile search may use.
   int64_t vtcmTileBudgetBytes;
+  bool enableHmxInPlace = true;
   /// Whether VTCM tile loops are double-buffered. `vtcmTileBudgetBytes` is
   /// then already halved.
   bool doubleBuffering = false;
@@ -160,6 +161,13 @@ struct PlanningContext {
 /// root's lowering config and applied before the other stages by the VTCM
 /// tiling pass.
 struct VTCMPlan {
+  /// Matmul input indices (0 = lhs, 1 = rhs) whose outer pack reuses its
+  /// private VTCM staging buffer. Stage into the compact prefix of the padded
+  /// grid and pack there, eliminating one allocation per listed input.
+  llvm::SmallVector<int64_t, 2> packInStagingBuffer;
+  /// Matmul input indices whose packs are fused into the HMX output-tile
+  /// loop. Other packs stay outside for reuse across output tiles. An inner
+  /// pack cannot share the outer staging buffer for that input.
   llvm::SmallVector<int64_t, 2> packAtHmx;
   llvm::SmallVector<TileDecision> tileSizes;
 };

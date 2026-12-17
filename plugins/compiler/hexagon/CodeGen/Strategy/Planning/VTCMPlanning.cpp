@@ -9,11 +9,13 @@
 #include "DecisionTrace.h"
 #include "Strategies/Strategy.h"
 #include "Strategies/StrategySupport.h"
+#include "hexagon/CodeGen/IR/HmxContracts.h"
 
 #include "hexagon/CodeGen/DMAShape.h"
 #include "hexagon/Common/Common.h"
 #include "hexagon/Conversion/LinalgToLLVM/Common.h"
 #include "hexagon/Conversion/LinalgToLLVM/VTCMTilingOptions.h"
+#include "hexagon/dsp/rt/vtcm_allocation.h"
 #include "iree/compiler/Dialect/TensorExt/IR/TensorExtOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -21,6 +23,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <tuple>
 
@@ -335,6 +338,70 @@ getConsumerElementBytes(linalg::LinalgOp op, ArrayRef<ConsumerStore> stores) {
   return ::mlir::hexagon::getElementSizeInBytes(destType);
 }
 
+enum class InputPackCost { Disjoint, Specialized, General };
+
+// A whole, statically shaped dispatch input can be copied into an owned grid.
+// A second use can survive VTCM tiling as another observer of the compact copy.
+static InputPackCost classifyInputPack(Value input, AffineMap map,
+                                       unsigned rowLoop, bool enabled) {
+  if (!enabled || !input.hasOneUse() ||
+      !input.getDefiningOp<IREE::TensorExt::DispatchTensorLoadOp>())
+    return InputPackCost::Disjoint;
+  auto type = cast<RankedTensorType>(input.getType());
+  if (!type.hasStaticShape() ||
+      !(type.getRank() == 2 ||
+        (type.getRank() == 3 && type.getDimSize(0) == 1)))
+    return InputPackCost::Disjoint;
+  auto shape = type.getShape().take_back(2);
+  bool transpose = map.getResult(map.getNumResults() - 2) !=
+                   getAffineDimExpr(rowLoop, input.getContext());
+  int64_t rows = shape[transpose], cols = shape[!transpose];
+  if (IREE::Hexagon::supportsHmxInPlaceShape(rows, cols, transpose, false))
+    return InputPackCost::Specialized;
+  if (IREE::Hexagon::supportsHmxInPlaceShape(rows, cols, transpose, true))
+    return InputPackCost::General;
+  return InputPackCost::Disjoint;
+}
+
+struct InputStoragePlan {
+  int64_t bytes;
+  unsigned generalPacks;
+  std::array<bool, 2> share;
+};
+
+// Specialized panels can always reuse eligible staging. A general permutation
+// costs extra kernel work: use the fewest such permutations that fit the
+// budget, or the hard limit if this tile must exceed the soft budget.
+static std::optional<InputStoragePlan>
+selectInputStorage(int64_t disjointBytes, int64_t budget, int64_t limit,
+                   const std::array<InputPackCost, 2> &costs,
+                   const std::array<int64_t, 2> &savings) {
+  InputStoragePlan plan{disjointBytes, 0, {}};
+  std::array<int64_t, 2> generalSavings{};
+  for (unsigned i = 0; i < costs.size(); ++i) {
+    if (costs[i] == InputPackCost::Specialized && savings[i]) {
+      plan.bytes -= savings[i];
+      plan.share[i] = true;
+    } else if (costs[i] == InputPackCost::General) {
+      generalSavings[i] = savings[i];
+    }
+  }
+  const int64_t minimum = plan.bytes - generalSavings[0] - generalSavings[1];
+  if (minimum > limit)
+    return std::nullopt;
+  const int64_t target = minimum <= budget ? std::min(budget, limit) : limit;
+  // Taking the larger saving first minimizes the number of general kernels.
+  unsigned first = generalSavings[1] > generalSavings[0] ? 1 : 0;
+  for (unsigned i : {first, 1u - first}) {
+    if (plan.bytes <= target)
+      break;
+    plan.share[i] = true;
+    plan.bytes -= generalSavings[i];
+    ++plan.generalPacks;
+  }
+  return plan;
+}
+
 // VTCM tiling creates a compact destination for a direct store. If the
 // consumer is a foldable truncation, unpack writes that destination directly.
 static bool forwardsNarrowStore(linalg::LinalgOp op,
@@ -351,6 +418,7 @@ static bool forwardsNarrowStore(linalg::LinalgOp op,
 }
 
 struct HmxTileStaging {
+  std::array<int64_t, 2> invariantInputBytes{};
   HmxVTCMEstimate estimate;
   int64_t numTiles = 1;
   int64_t trafficBytes = 0;
@@ -509,22 +577,31 @@ HmxTileStaging HmxStagingModel::costTile(ArrayRef<int64_t> tiles,
     if (consumerElementBytes && op.isDpsInit(&operand)) {
       // The input and output indexing maps of this consumer are
       // permutations, so both tile views have the same element count.
-      cost.estimate.consumerOutput = {elements * *consumerElementBytes, slots};
+      int64_t consumerBytes =
+          llvm::alignTo(elements * *consumerElementBytes,
+                        HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES);
+      cost.estimate.consumerOutput = {consumerBytes, slots};
       slots = forwardsReadout ? 0 : 1;
     }
-    cost.estimate.staged.push_back({bytes, slots});
+    int64_t slotBytes =
+        llvm::alignTo(bytes, HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES);
+    cost.estimate.staged.push_back({slotBytes, slots});
+    if (idx < cost.invariantInputBytes.size() && loop < 0)
+      cost.invariantInputBytes[idx] = slotBytes;
     cost.trafficBytes += loop < 0 ? bytes : bytes * cost.numTiles;
   }
 
   return cost;
 }
 
-using HmxTileRank = std::tuple<bool, bool, bool, int64_t, int64_t, int64_t>;
+using HmxTileRank =
+    std::tuple<bool, bool, bool, int64_t, int64_t, int64_t, unsigned>;
 struct HmxTileChoice {
   SmallVector<int64_t> tiles;
   HmxTileRank rank;
   HmxVTCMEstimate estimate;
   SmallVector<std::pair<unsigned, MemRefType>> nonDMA;
+  std::array<bool, 2> shared;
   bool innerA;
   bool innerB;
 };
@@ -536,6 +613,7 @@ struct HmxTileSearch {
   std::optional<unsigned> batch;
   int64_t stripBytes;
   int64_t budgetBytes, maxBytes;
+  std::array<InputPackCost, 2> packCosts;
   std::optional<HmxTileChoice> best;
 
   void considerPackPlacements(ArrayRef<int64_t> tiles, HmxTileStaging staging) {
@@ -557,8 +635,11 @@ struct HmxTileSearch {
         int64_t bGrid = innerB ? 1 : batchTile * nTiles;
         estimate.packedA = aGrid * stripBytes;
         estimate.packedB = bGrid * stripBytes;
-        int64_t bytes = estimate.totalBytes();
-        if (bytes > maxBytes)
+        auto storage = selectInputStorage(
+            estimate.totalBytes(), budgetBytes, maxBytes, packCosts,
+            {innerA ? 0 : staging.invariantInputBytes[0],
+             innerB ? 0 : staging.invariantInputBytes[1]});
+        if (!storage)
           continue;
         // An inner pack runs per output tile. An outer pack reuses its grid
         // across the other output dimension, and across VTCM tiles if
@@ -566,15 +647,21 @@ struct HmxTileSearch {
         int64_t aPacks = innerA ? innerPacks : aGrid * aGridUses;
         int64_t bPacks = innerB ? innerPacks : bGrid * bGridUses;
         HmxTileRank rank{!staging.nonDMA.empty(),
-                         bytes > budgetBytes,
+                         storage->bytes > budgetBytes,
                          staging.multipleDescriptors,
                          staging.trafficBytes + (aPacks + bPacks) * stripBytes,
                          staging.numTiles,
-                         -tiles[n]};
+                         -tiles[n],
+                         storage->generalPacks};
         // Keep the first placement on a tie (outer packs are visited first).
-        if (!best || rank < best->rank)
-          best = HmxTileChoice{llvm::to_vector(tiles), rank,   estimate,
-                               staging.nonDMA,         innerA, innerB};
+        if (!best || rank < best->rank) {
+          best = HmxTileChoice{
+              llvm::to_vector(tiles), rank,   estimate, staging.nonDMA,
+              storage->share,         innerA, innerB};
+          for (unsigned i = 0; i < storage->share.size(); ++i)
+            if (storage->share[i])
+              best->estimate.staged[i].buffers = 0;
+        }
       }
     }
   }
@@ -604,8 +691,7 @@ static void warnNonDMA(linalg::LinalgOp op, const HmxTileChoice &choice,
 /// single-descriptor transfers, then less staging and packing traffic.
 std::optional<SmallVector<int64_t>>
 selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
-                   ArrayRef<int64_t> ranges,
-                   SmallVectorImpl<int64_t> &packAtHmx) {
+                   ArrayRef<int64_t> ranges, VTCMPlan &plan) {
   FailureOr<linalg::ContractionDimensions> dimensions =
       linalg::inferContractionDims(op);
   if (failed(dimensions) || dimensions->m.size() != 1 ||
@@ -636,8 +722,14 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
     if (ShapedType::isStatic(staging.staticRanges[*batch]))
       batchTiles = getDivisors(ranges[*batch]);
   }
-  HmxTileSearch search{target,     ranges, m,        n,           batch,
-                       stripBytes, budget, maxBytes, std::nullopt};
+  std::array<InputPackCost, 2> packCosts{
+      classifyInputPack(op->getOperand(0), staging.maps[0], m,
+                        context.options.enableHmxInPlace),
+      classifyInputPack(op->getOperand(1), staging.maps[1],
+                        dimensions->k.front(),
+                        context.options.enableHmxInPlace)};
+  HmxTileSearch search{target,     ranges, m,        n,         batch,
+                       stripBytes, budget, maxBytes, packCosts, std::nullopt};
   auto mCandidates = getHmxTileCandidates(ranges[m], target.hmxM);
   auto nCandidates = getHmxTileCandidates(ranges[n], target.hmxN);
   SmallVector<int64_t> tiles(ranges);
@@ -657,11 +749,15 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
     return std::nullopt;
 
   HmxTileChoice &choice = *search.best;
-  packAtHmx.clear();
+  plan.packInStagingBuffer.clear();
+  for (auto [i, shared] : llvm::enumerate(choice.shared))
+    if (shared)
+      plan.packInStagingBuffer.push_back(i);
+  plan.packAtHmx.clear();
   if (choice.innerA)
-    packAtHmx.push_back(0);
+    plan.packAtHmx.push_back(0);
   if (choice.innerB)
-    packAtHmx.push_back(1);
+    plan.packAtHmx.push_back(1);
   context.trace.recordHmxVTCMEstimate(
       op->getParentOfType<FunctionOpInterface>().getName(), choice.tiles,
       choice.estimate, budget);
@@ -708,8 +804,7 @@ LogicalResult planVTCMTiling(const PlanningContext &context,
   std::optional<SmallVector<int64_t>> tileSizes;
   VTCMPlan vtcm;
   if (contract.hmx != LoopTilingScope::Unused)
-    tileSizes =
-        selectHmxTileSizes(context, linalgOp, loopUpperBounds, vtcm.packAtHmx);
+    tileSizes = selectHmxTileSizes(context, linalgOp, loopUpperBounds, vtcm);
   if (!tileSizes)
     tileSizes = determineStagedTileSizes(context, linalgOp, loopUpperBounds);
   if (!tileSizes) {

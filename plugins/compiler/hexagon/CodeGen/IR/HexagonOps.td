@@ -221,23 +221,29 @@ def IREEHexagon_HmxPackOp :
                    [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Buffer form of hmx.tensor_pack";
   let description = [{
-    Same semantics as `hmx.tensor_pack`, on buffers: writes the packed grid
-    into `dest`, which it does not read. Lowered to a call of the HMX pack
-    kernel, whose argument contract (`checkHmxPackKernelCall`) the verifier
-    checks whenever the call is static.
+    With `outs`, reads a logical source matrix and writes a separate packed
+    grid, deriving the logical extents from the source shape. Without `outs`,
+    the sole operand is an aligned VTCM grid containing the compact matrix in
+    its prefix. The kernel rearranges it in place and zero-pads boundary tiles.
+    This form requires the exact padded grid and explicit logical rows and
+    columns before padding. For dim 0 the compact matrix has shape
+    [rows, cols]; for dim 1 its physical shape is [cols, rows]. A grid
+    dimension only gives the tile count, so it cannot identify a ragged edge.
   }];
 
   let arguments = (ins
     AnyMemRef:$source,
-    AnyMemRef:$dest,
-    I64Attr:$dim
+    Optional<AnyMemRef>:$dest,
+    I64Attr:$dim,
+    OptionalAttr<I64Attr>:$rows,
+    OptionalAttr<I64Attr>:$cols
   );
 
   let results = (outs);
 
   let assemblyFormat = [{
-    `ins` `(` $source `:` type($source) `)` `outs` `(` $dest `:` type($dest) `)`
-    prop-dict attr-dict
+    `ins` `(` $source `:` type($source) `)`
+    (`outs` `(` $dest^ `:` type($dest) `)`)? prop-dict attr-dict
   }];
 
   let hasVerifier = 1;
@@ -248,23 +254,30 @@ def IREEHexagon_HmxUnpackOp :
                    [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Buffer form of hmx.tensor_unpack";
   let description = [{
-    Same semantics as `hmx.tensor_unpack`, on buffers. Reads `dest` only in
-    `accumulate` mode. Lowered to a call of an HMX unpack kernel, whose
-    argument contract (`checkHmxUnpackKernelCall`) the verifier checks
-    whenever the call is static.
+    With `outs`, reads the packed source grid and writes the logical matrix
+    in `dest`, whose shape supplies the extents. Accumulate also reads `dest`.
+
+    Without `outs`, overwrite unpacks the source grid into its own compact,
+    row-major f16 prefix. `rows` and `cols` give the logical output shape
+    before tile padding. For example, 31x33 and 32x64 both occupy a 1x2 tile
+    grid, but their compact row strides are 33 and 64 elements, respectively.
+    The grid must be privately writable and its packed contents dead after
+    the operation.
   }];
 
   let arguments = (ins
     AnyMemRef:$source,
-    AnyMemRef:$dest,
-    IREEHexagon_HmxReadoutModeProp:$mode
+    Optional<AnyMemRef>:$dest,
+    IREEHexagon_HmxReadoutModeProp:$mode,
+    OptionalAttr<I64Attr>:$rows,
+    OptionalAttr<I64Attr>:$cols
   );
 
   let results = (outs);
 
   let assemblyFormat = [{
-    `ins` `(` $source `:` type($source) `)` `outs` `(` $dest `:` type($dest) `)`
-    prop-dict attr-dict
+    `ins` `(` $source `:` type($source) `)`
+    (`outs` `(` $dest^ `:` type($dest) `)`)? prop-dict attr-dict
   }];
 
   let hasVerifier = 1;
@@ -352,6 +365,11 @@ def IREEHexagon_TensorHmxPackOp :
     destination is not read, so a slice of an empty VTCM value as destination
     canonicalizes to an empty VTCM value of the slice's type.
 
+    With `stage_in_place`, `dest` provides the entire private padded VTCM
+    grid. Bufferization copies `source` into the compact prefix of that
+    grid and packs there. The source tensor stays readable. This form is
+    staged outside the HMX loop and consumers slice its packed result.
+
     The iteration domain is the outer grid, in tiles: [B?, grid dim 0,
     grid dim 1], all parallel. A tile of it reads the matching rows and
     columns of the source, clipped to the source. Tile sizes must divide the two
@@ -362,7 +380,7 @@ def IREEHexagon_TensorHmxPackOp :
   let arguments = (ins
     AnyRankedTensor:$source,
     AnyRankedTensor:$dest,
-    I64Attr:$dim
+    I64Attr:$dim, UnitAttr:$stage_in_place
   );
 
   let results = (outs AnyRankedTensor:$result);

@@ -34,6 +34,32 @@ static void alignTileAllocation(RewriterBase &rewriter, Value value) {
   }
 }
 
+// A staged pack uses the destination chosen by one-shot bufferization. Its
+// compact view covers only logical elements; the kernel writes the full grid.
+static LogicalResult buildStagedPack(RewriterBase &rewriter,
+                                     OperationState &state,
+                                     TensorHmxPackOp pack, Value source,
+                                     Value dest) {
+  auto grid = dest.getDefiningOp<memref::AllocOp>();
+  if (!grid || !grid.getType().getLayout().isIdentity())
+    return pack.emitOpError("stage_in_place requires a full, privately "
+                            "allocated contiguous VTCM destination");
+  if (failed(verifyHmxBufferInVTCM(pack, dest, "destination")))
+    return failure();
+  auto shape = pack.getSource().getType().getShape();
+  auto logicalType = MemRefType::get(shape, grid.getType().getElementType(),
+                                     MemRefLayoutAttrInterface{},
+                                     grid.getType().getMemorySpace());
+  Location loc = pack.getLoc();
+  Value compact = createHmxCompactView(rewriter, loc, dest, logicalType);
+  memref::CopyOp::create(rewriter, loc, source, compact);
+  auto matrix = shape.take_back(2);
+  HmxPackOp::build(rewriter, state, dest, Value{}, pack.getDimAttr(),
+                   rewriter.getI64IntegerAttr(matrix[pack.getDim()]),
+                   rewriter.getI64IntegerAttr(matrix[1 - pack.getDim()]));
+  return success();
+}
+
 // Generic bufferization for tensor-level HMX ops. These ops are pure tensor
 // destination-passing-style operations; bufferization materializes the matching
 // side-effecting buffer op and replaces the tensor result with the init buffer.
@@ -93,7 +119,17 @@ struct HmxDpsOpInterface
     Value initBuffer = bufferOperands.back();
 
     OperationState newState(op->getLoc(), BufferOpTy::getOperationName());
-    if constexpr (std::is_same_v<TensorOpTy, TensorHmxUnpackOp>) {
+    if constexpr (std::is_same_v<TensorOpTy, TensorHmxPackOp>) {
+      auto pack = cast<TensorHmxPackOp>(op);
+      if (pack.getStageInPlace()) {
+        if (failed(buildStagedPack(rewriter, newState, pack,
+                                   bufferOperands.front(), initBuffer)))
+          return failure();
+      } else {
+        HmxPackOp::build(rewriter, newState, bufferOperands.front(), initBuffer,
+                         pack.getDimAttr(), IntegerAttr{}, IntegerAttr{});
+      }
+    } else if constexpr (std::is_same_v<TensorOpTy, TensorHmxUnpackOp>) {
       auto unpack = cast<TensorHmxUnpackOp>(op);
       if (auto permutation = unpack.getPermutation()) {
         auto map = inversePermutation(
@@ -102,7 +138,8 @@ struct HmxDpsOpInterface
             rewriter, op->getLoc(), initBuffer, AffineMapAttr::get(map));
       }
       HmxUnpackOp::build(rewriter, newState, bufferOperands.front(),
-                         bufferOperands.back(), unpack.getMode());
+                         bufferOperands.back(), unpack.getMode(), IntegerAttr{},
+                         IntegerAttr{});
     } else {
       newState.propertiesAttr = op->getPropertiesAsAttribute();
       newState.addOperands(bufferOperands);

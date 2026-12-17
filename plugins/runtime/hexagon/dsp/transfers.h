@@ -105,7 +105,8 @@ int hexagon_dsp_transfers_start_copy(hexagon_dsp_transfers_t *transfers,
  * @retval AEE_SUCCESS for success
  *
  * Any start address works: a fill that does not start at a multiple of
- * pattern_length is stored byte by byte, without DMA.
+ * pattern_length stores the bytes up to the next multiple first, then fills
+ * the rest as an aligned fill with the pattern rotated.
  * buffers held are put into fds for later release
  */
 int hexagon_dsp_transfers_start_fill(hexagon_dsp_transfers_t *transfers,

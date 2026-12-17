@@ -182,29 +182,6 @@ static void hexa_transfers_store_pattern(uint8_t *bytes, uint64_t length,
 }
 
 /**
- * @brief Store length bytes of a pattern of 1, 2 or 4 bytes repeated, one byte
- *        at a time, starting at any address.
- *
- * Slow, but works for fills with any alignment, which
- * hexa_transfers_store_pattern does not handle.
- *  Buffers allocated by the compiler are aligned, so
- * this is a rare path.
- */
-static void hexa_transfers_store_pattern_unaligned(uint8_t *bytes,
-                                                   uint64_t length,
-                                                   const uint8_t *pattern,
-                                                   uint8_t pattern_length) {
-  uint8_t p = 0;
-  for (uint64_t i = 0; i < length; ++i) {
-    bytes[i] = pattern[p];
-    ++p;
-    if (p >= pattern_length) {
-      p = 0;
-    }
-  }
-}
-
-/**
  * @brief Bytes of the seed of a DMA fill of length bytes: a whole number of
  *        patterns, of at least length / (HEXA_TRANSFERS_FILL_MAX_ROWS + 1)
  *        bytes, else about sqrt(1024 * length).
@@ -237,13 +214,29 @@ int hexagon_dsp_transfers_start_fill(hexagon_dsp_transfers_t *transfers,
                                      uint8_t *bytes, int fd, uint64_t length,
                                      const uint8_t *pattern,
                                      uint8_t pattern_length) {
-  // a fill that does not start at a multiple of the pattern length (a subspan
-  // at an odd offset) is stored byte by byte, without DMA
-  if (((uintptr_t)bytes & (pattern_length - 1u)) != 0) {
-    hexa_transfers_store_pattern_unaligned(bytes, length, pattern,
-                                           pattern_length);
-    hexagon_dsp_residency_release(transfers->residency, fd);
-    return AEE_SUCCESS;
+  // A fill that does not start at a multiple of the pattern length (a subspan
+  // at an odd offset) stores the bytes up to the next multiple, then fills the
+  // rest like an aligned fill with the pattern rotated to start there. Buffers
+  // allocated by the compiler are aligned, so this is rare.
+  uint8_t rotated[4];
+  const uint64_t misalign = (uintptr_t)bytes & (pattern_length - 1u);
+  if (misalign != 0) {
+    // peel until aligned
+    const uint64_t head = pattern_length - misalign;
+    for (uint64_t i = 0; i < head && i < length; ++i) {
+      bytes[i] = pattern[i];
+    }
+    if (length <= head) {
+      hexagon_dsp_residency_release(transfers->residency, fd);
+      return AEE_SUCCESS;
+    }
+    // build rotated pattern
+    for (uint32_t k = 0; k < pattern_length; ++k) {
+      rotated[k] = pattern[(k + head) & (pattern_length - 1u)];
+    }
+    bytes += head;
+    length -= head;
+    pattern = rotated;
   }
   if (length < HEXA_TRANSFERS_FILL_DMA_MIN_BYTES) {
     hexa_transfers_store_pattern(bytes, length, pattern, pattern_length);

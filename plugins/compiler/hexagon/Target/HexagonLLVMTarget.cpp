@@ -25,20 +25,23 @@ static constexpr char kCpuAttrName[] = "cpu";
 
 // Turns LLVM's qfloat optimizer off, unless --disable-qfp-opt is given.
 //
-// The optimizer keeps chains of HVX float ops in the qf16 and qf32 register
-// formats. Where register allocation spills such a value,
-// HexagonPostRAHandleQFP.cpp has to convert it, and it gets some cases wrong:
-// the result is silently wrong, often an infinity or a NaN. Without the
-// optimizer every op takes and gives IEEE values, which a spill keeps.
+// The optimizer lets HVX float ops pass each other values in the qf16 and qf32
+// register formats, also around a loop. Where register allocation spills such a
+// loop-carried value, HexagonPostRAHandleQFP.cpp stores it unconverted and
+// reloads it as IEEE: the result is silently wrong, often an infinity or a NaN.
 //
-// FIXME: drop this once that pass restores a vsub operand in its own format,
-// leaves a conversion that overwrites its source alone, and converts spilled
-// values that reach the spill through a loop's phi.
+// That pass got two more cases wrong, with the optimizer on or off. They are
+// fixed in patches/llvm-project, so this option is not enough without the
+// patch.
+//
+// FIXME: drop this once the pass converts values that reach their spill through
+// a phi.
 static void disableQFloatOptimizer() {
+  constexpr char name[] = "disable-qfp-opt";
   auto &options = llvm::cl::getRegisteredOptions();
-  auto it = options.find("disable-qfp-opt");
+  auto it = options.find(name);
   if (it != options.end() && it->second->getNumOccurrences() == 0) {
-    static_cast<llvm::cl::opt<bool> *>(it->second)->setValue(true);
+    it->second->addOccurrence(/*pos=*/0, name, "true");
   }
 }
 

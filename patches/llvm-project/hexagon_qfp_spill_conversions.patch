@@ -1,0 +1,130 @@
+diff --git a/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp b/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
+index d4c26e285e31..22bf7256c0d1 100644
+--- a/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
++++ b/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
+@@ -634,7 +634,8 @@ bool HexagonPostRAHandleQFP::HandleRefills() {
+       // If Op2 is not killed, it is used after this instruction.
+       // convert it back to original qf form.
+       if (!SrcOp2.isKill())
+-        insertIEEEToQF(&*(++MI->getIterator()), SrcOp2.getReg(), SrcOp2);
++        insertIEEEToQF(&*(++MI->getIterator()), SrcOp2.getReg(), SrcOp2,
++                       /*is32bit=*/srcOpcode == Hexagon::V6_vsub_qf32);
+       return true;
+     };
+ 
+@@ -776,6 +777,9 @@ bool HexagonPostRAHandleQFP::HandleNonSatInstr() {
+     auto MIOpcode = MI->getOpcode();
+     auto Op = MI->getOperand(1);
+     Register DefReg = Op.getReg();
++    // The source holds the result once the conversion overwrites it.
++    bool RestoreSrc =
++        !Op.isKill() && !HRI->regsOverlap(MI->getOperand(0).getReg(), DefReg);
+     LLVM_DEBUG(dbgs() << "Analyzing convert instruction: "; MI->dump());
+     // Handle hf = qf16.
+     // Handle f8 = qf16
+@@ -785,7 +789,7 @@ bool HexagonPostRAHandleQFP::HandleNonSatInstr() {
+       insertIEEEToQF(MI, DefReg, Op);
+       // TODO Check if there are any reaching def which is qf generating type.
+       // That op should be converted to sf/hf
+-      if (!Op.isKill())
++      if (RestoreSrc)
+         insertInstr(MI, Hexagon::V6_vconv_hf_qf16, DefReg, DefReg,
+                     getRegState(Op) | RegState::Kill);
+ 
+@@ -826,7 +830,7 @@ bool HexagonPostRAHandleQFP::HandleNonSatInstr() {
+       // Handle sf = qf32.
+     } else if (MIOpcode == Hexagon::V6_vconv_sf_qf32) {
+       insertIEEEToQF(MI, DefReg, Op, true /* sf type */);
+-      if (!Op.isKill())
++      if (RestoreSrc)
+         insertInstr(MI, Hexagon::V6_vconv_sf_qf32, DefReg, DefReg,
+                     getRegState(Op) | RegState::Kill);
+ 
+diff --git a/llvm/test/CodeGen/Hexagon/qfp-refill-sub-width.mir b/llvm/test/CodeGen/Hexagon/qfp-refill-sub-width.mir
+new file mode 100644
+index 000000000000..1047c45b109b
+--- /dev/null
++++ b/llvm/test/CodeGen/Hexagon/qfp-refill-sub-width.mir
+@@ -0,0 +1,40 @@
++# RUN: llc -mtriple=hexagon -mcpu=hexagonv79 -mattr=+hvxv79,+hvx-length128b \
++# RUN:   -run-pass=handle-qfp-spills-refills %s -o - | FileCheck %s
++
++# The qf32 operand of the subtraction is used again after it, so it has to be
++# restored as qf32, not as qf16.
++
++# CHECK:     V6_vsub_sf
++# CHECK-NOT: V6_vadd_hf
++# CHECK:     $v2 = V6_vadd_sf killed renamable $v2, killed $v30
++# CHECK:     V6_vadd_qf32_mix
++
++--- |
++  define void @sub_restores_wrong_width(ptr %x, ptr %y, ptr %out) { ret void }
++...
++---
++name: sub_restores_wrong_width
++tracksRegLiveness: true
++frameInfo:
++  stackSize: 128
++  maxAlignment: 128
++stack:
++  - { id: 0, type: spill-slot, offset: 0, size: 128, alignment: 128 }
++body: |
++  bb.0:
++    liveins: $r0, $r1, $r2, $r31
++
++    renamable $v0 = V6_vL32b_ai renamable $r0, 0 :: (load (s1024))
++    renamable $v1 = V6_vL32b_ai killed renamable $r1, 0 :: (load (s1024))
++    renamable $v3 = V6_vsub_sf renamable $v0, renamable $v1
++    PS_vstorerv_ai %stack.0, 0, killed renamable $v3 :: (store (s1024) into %stack.0)
++    renamable $v2 = V6_vmpy_qf32_sf renamable $v0, killed renamable $v1
++    renamable $v3 = PS_vloadrv_ai %stack.0, 0 :: (load (s1024) from %stack.0)
++    renamable $v3 = V6_vsub_qf32 killed renamable $v3, renamable $v2
++    renamable $v2 = V6_vadd_qf32_mix killed renamable $v2, killed renamable $v0
++    renamable $v3 = V6_vconv_sf_qf32 killed renamable $v3
++    renamable $v2 = V6_vconv_sf_qf32 killed renamable $v2
++    V6_vS32b_ai renamable $r2, 0, killed renamable $v3 :: (store (s1024))
++    V6_vS32b_ai killed renamable $r2, 128, killed renamable $v2 :: (store (s1024))
++    PS_jmpret killed $r31, implicit-def $pc
++...
+diff --git a/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert.mir b/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert.mir
+new file mode 100644
+index 000000000000..a0055fec65bb
+--- /dev/null
++++ b/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert.mir
+@@ -0,0 +1,36 @@
++# RUN: llc -mtriple=hexagon -mcpu=hexagonv79 -mattr=+hvxv79,+hvx-length128b \
++# RUN:   -run-pass=handle-qfp-spills-refills %s -o - | FileCheck %s
++
++# A conversion that overwrites its source leaves nothing to restore: converting
++# $v2 again would read its IEEE value as qf32.
++
++# CHECK:      renamable $v2 = V6_vconv_sf_qf32 $v2
++# CHECK-NOT:  $v2 = V6_vconv_sf_qf32
++# CHECK:      PS_jmpret
++
++--- |
++  define void @self_overwriting_convert(ptr %x, ptr %y, ptr %out) { ret void }
++...
++---
++name: self_overwriting_convert
++tracksRegLiveness: true
++frameInfo:
++  stackSize: 128
++  maxAlignment: 128
++stack:
++  - { id: 0, type: spill-slot, offset: 0, size: 128, alignment: 128 }
++body: |
++  bb.0:
++    liveins: $r0, $r1, $r2, $r31
++
++    renamable $v0 = V6_vL32b_ai killed renamable $r0, 0 :: (load (s1024))
++    renamable $v1 = V6_vL32b_ai killed renamable $r1, 0 :: (load (s1024))
++    renamable $v2 = V6_vmpy_qf32_sf killed renamable $v0, killed renamable $v1
++    PS_vstorerv_ai %stack.0, 0, $v2 :: (store (s1024) into %stack.0)
++    renamable $v2 = V6_vconv_sf_qf32 $v2
++    renamable $v3 = PS_vloadrv_ai %stack.0, 0 :: (load (s1024) from %stack.0)
++    renamable $v3 = V6_vconv_sf_qf32 killed renamable $v3
++    V6_vS32b_ai renamable $r2, 0, killed renamable $v2 :: (store (s1024))
++    V6_vS32b_ai killed renamable $r2, 128, killed renamable $v3 :: (store (s1024))
++    PS_jmpret killed $r31, implicit-def $pc
++...

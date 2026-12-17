@@ -1,5 +1,5 @@
 // LLVM's qfloat optimizer is off by default: it feeds one op's qfloat result to
-// the next, and LLVM miscompiles some of those values when it spills them.
+// the next, and LLVM miscompiles such a value if a loop carries it to a spill.
 
 // RUN: rm -rf %t && mkdir -p %t/off %t/on
 // RUN: iree-opt --iree-hal-serialize-all-executables='dump-binaries-path=%t/off' \

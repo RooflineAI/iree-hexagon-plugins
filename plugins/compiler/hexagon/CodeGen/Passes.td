@@ -142,7 +142,7 @@ def HexagonExpandVectorMathPass :
     half an HVX register into ops HVX has. Runs before
     `iree-codegen-math-transform`, which would take `math.exp`, and after it,
     for the ops its approximations are built from. Does nothing on a target
-    without 128-byte HVX. `math.exp` and high precision need HVX v79.
+    without 128-byte HVX v68 or later. `math.exp` and high precision need v79.
   }];
   let dependentDialects = [
     "arith::ArithDialect",

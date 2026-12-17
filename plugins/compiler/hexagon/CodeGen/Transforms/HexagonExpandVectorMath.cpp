@@ -369,8 +369,9 @@ struct DivisionConfig {
 
 /// x / y as x times the reciprocal of y, from the integer seed
 /// 0x7EF311C7 - bits(y) and Newton steps r = r (2 - y r). The last step is
-/// r + r (1 - y r): its correction is small and loses nothing to rounding, so
-/// the reciprocal of a power of two is exact.
+/// r + r (1 - y r), whose small correction loses nothing to rounding: after
+/// three steps the reciprocal of a power of two is exact. Two steps leave it
+/// 2^-17 off, which rounding to f16 hides.
 static Value buildDivision(OpBuilder &b, Location loc, Value x, Value y,
                            const DivisionConfig &config) {
   auto type = cast<VectorType>(x.getType());

@@ -133,6 +133,28 @@ def HexagonExpandHmxMatmulPass :
   }];
 }
 
+def HexagonExpandVectorMathPass :
+    InterfacePass<"iree-hexagon-expand-vector-math", "mlir::FunctionOpInterface"> {
+  let summary = "Expands vector math ops that LLVM would run lane by lane on HVX";
+  let description = [{
+    Rewrites `math.floor`, `math.ceil`, `math.trunc`, `math.roundeven`,
+    `math.fma`, `math.exp` and `arith.divf` on f16, bf16 and f32 vectors into
+    ops HVX has. Runs before `iree-codegen-math-transform`, which would take
+    `math.exp`, and after it, for the ops its approximations are built from.
+  }];
+  let dependentDialects = [
+    "arith::ArithDialect",
+    "LLVM::LLVMDialect",
+    "ub::UBDialect",
+    "vector::VectorDialect",
+  ];
+  let options = [
+    Option<"highPrecision", "high-precision", "bool", "false",
+           "Spend more instructions on f32 accuracy: one more polynomial term "
+           "in exp, and a residual correction in division.">
+  ];
+}
+
 def HexagonLinkExecutablesPass :
     Pass<"iree-hexagon-link-executables", "mlir::ModuleOp"> {
   let summary = "Links Hexagon HAL executables within the top-level program module";

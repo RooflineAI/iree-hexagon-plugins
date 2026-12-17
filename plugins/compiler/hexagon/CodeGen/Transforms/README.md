@@ -42,6 +42,28 @@ because `malloc` is served from the VTCM pool too. If the pool rounding in
 `plugins/runtime/hexagon/dsp/rt/vtcm_pool.cpp` or hexagon-mlir's
 `VTCMAllocation` changes, the pass has to follow.
 
+## Vector math
+
+LLVM has no HVX lowering for a vector `floor`, `ceil`, `trunc`, `roundeven`,
+`fma` or `fdiv`, and runs them lane by lane. That is slow, and with more scalar
+lanes than registers it also needs a large stack frame.
+`HexagonExpandVectorMath.cpp` expands them into ops HVX has. It runs on both
+sides of `iree-codegen-math-transform`: before it to take `exp`, after it for
+the ops its other polynomial approximations are built from.
+
+| op | f32 expansion | max error (ulp) | with high precision |
+|---|---|---|---|
+| `floor`, `ceil`, `trunc`, `roundeven` | integer ops on the bits | exact | same |
+| `fdiv` | reciprocal by Newton steps | 2.9 | 1.3 |
+| `exp` | degree 5 polynomial in qfloat | 2.3 | 1.2 |
+| `fma` | multiply and add | two roundings | same |
+
+The errors were measured on a v79 device over random inputs, for results in the
+normal range. `--iree-hexagon-high-precision-vector-math` spends more
+instructions on `fdiv` and `exp`. f16 ops go through f32 and stay within 0.52
+ulp, so the option does not change them. Results of `exp` below the normal
+range are flushed to zero.
+
 ## Unused ukernel handling
 
 `HexagonTileAndFuseProducerConsumer.cpp` still treats

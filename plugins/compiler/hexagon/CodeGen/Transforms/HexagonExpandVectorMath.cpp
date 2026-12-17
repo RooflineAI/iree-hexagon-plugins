@@ -1,0 +1,560 @@
+// Copyright 2026 RooflineAI GmbH
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+// Expands vector math ops that the Hexagon backend would run lane by lane.
+//
+// LLVM has no HVX lowering for a vector floor, ceil, trunc, roundeven, fma or
+// fdiv: it unrolls them into one library call or scalar sequence per lane. The
+// polynomials iree-codegen-math-transform emits are built from floor and fma,
+// so every lane of every exp, tanh and erf became scalar code too.
+//
+// The pass runs twice: before iree-codegen-math-transform, where it takes exp
+// with a polynomial in HVX's qfloat format, and after it, where it expands what
+// the remaining approximations are built from. Scalar ops are left alone.
+//
+//   op                     f32                      f16
+//   floor, ceil, trunc,    integer ops on the bits, integer ops on the bits,
+//   roundeven              exact                    exact
+//   fma                    multiply and add         (math-transform widens it)
+//   fdiv                   reciprocal by Newton     through f32, two steps
+//                          steps
+//   exp                    degree 5 polynomial,     through f32, degree 4
+//                          6 with high precision
+//
+// exp and the high-precision division use HVX intrinsics, which need v79 and
+// 128-byte vectors. On other targets exp stays with
+// iree-codegen-math-transform.
+
+#include "hexagon/CodeGen/Passes.h"
+#include "hexagon/CodeGen/TargetConfig.h"
+#include "iree/compiler/Codegen/Utils/Utils.h"
+#include "iree/compiler/Dialect/HAL/IR/HALTypes.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/UB/IR/UBOps.h"
+#include "mlir/Dialect/Utils/IndexingUtils.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/FunctionInterfaces.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/bit.h"
+
+#include <limits>
+
+namespace mlir::iree_compiler::hexagon::codegen {
+
+#define GEN_PASS_DEF_HEXAGONEXPANDVECTORMATHPASS
+#include "hexagon/CodeGen/Passes.h.inc"
+
+namespace {
+
+using IPred = arith::CmpIPredicate;
+using FPred = arith::CmpFPredicate;
+
+constexpr int64_t kWordsPerVector = 32;
+
+/// The fixed-size vector type `type` if its elements are f16, bf16 or f32.
+static VectorType getFloatVector(Type type) {
+  auto vectorType = dyn_cast<VectorType>(type);
+  if (!vectorType || vectorType.isScalable()) {
+    return {};
+  }
+  Type element = vectorType.getElementType();
+  return element.isF16() || element.isBF16() || element.isF32() ? vectorType
+                                                                : VectorType();
+}
+
+/// Whether the target has the HVX instructions the intrinsics below select.
+static bool hasHvxIntrinsics(Operation *op) {
+  auto target = IREE::HAL::ExecutableTargetAttr::lookup(op);
+  DictionaryAttr config = target ? target.getConfiguration() : DictionaryAttr();
+  if (!config || getConfigNativeVectorSize(config) != kWordsPerVector * 4) {
+    return false;
+  }
+  SmallVector<StringRef> features;
+  getConfigCpuFeatures(config).value_or("").split(features, ',');
+  return llvm::any_of(features, [](StringRef feature) {
+    unsigned version;
+    feature = feature.trim();
+    return feature.consume_front("+hvxv") &&
+           !feature.getAsInteger(10, version) && version >= 79;
+  });
+}
+
+/// Builds elementwise ops on vectors of one float type and on their bits.
+struct Lanes {
+  OpBuilder &b;
+  Location loc;
+  VectorType floats, ints;
+  unsigned width;
+  int64_t mantissaBits, bias;
+
+  Lanes(OpBuilder &b, Location loc, VectorType floats)
+      : b(b), loc(loc), floats(floats) {
+    auto element = cast<FloatType>(floats.getElementType());
+    width = element.getWidth();
+    ints = floats.clone(b.getIntegerType(width));
+    mantissaBits = element.getFPMantissaWidth() - 1;
+    bias = 1 - llvm::APFloat::semanticsMinExponent(element.getFloatSemantics());
+  }
+
+  Value i(int64_t value) const {
+    llvm::APInt bits(width, static_cast<uint64_t>(value), /*isSigned=*/false,
+                     /*implicitTrunc=*/true);
+    return arith::ConstantOp::create(b, loc,
+                                     DenseElementsAttr::get(ints, bits));
+  }
+  Value f(double value) const {
+    return arith::ConstantOp::create(
+        b, loc,
+        DenseElementsAttr::get(floats,
+                               b.getFloatAttr(floats.getElementType(), value)));
+  }
+  Value bits(Value x) const {
+    return arith::BitcastOp::create(b, loc, ints, x);
+  }
+  Value toFloat(Value x) const {
+    return arith::BitcastOp::create(b, loc, floats, x);
+  }
+  Value andi(Value x, Value y) const {
+    return arith::AndIOp::create(b, loc, x, y);
+  }
+  Value ori(Value x, Value y) const {
+    return arith::OrIOp::create(b, loc, x, y);
+  }
+  Value xori(Value x, Value y) const {
+    return arith::XOrIOp::create(b, loc, x, y);
+  }
+  Value addi(Value x, Value y) const {
+    return arith::AddIOp::create(b, loc, x, y);
+  }
+  Value subi(Value x, Value y) const {
+    return arith::SubIOp::create(b, loc, x, y);
+  }
+  Value shr(Value x, Value y) const {
+    return arith::ShRUIOp::create(b, loc, x, y);
+  }
+  Value mulf(Value x, Value y) const {
+    return arith::MulFOp::create(b, loc, x, y);
+  }
+  Value subf(Value x, Value y) const {
+    return arith::SubFOp::create(b, loc, x, y);
+  }
+  Value cmp(IPred predicate, Value x, Value y) const {
+    return arith::CmpIOp::create(b, loc, predicate, x, y);
+  }
+  Value cmp(FPred predicate, Value x, Value y) const {
+    return arith::CmpFOp::create(b, loc, predicate, x, y);
+  }
+  Value select(Value condition, Value x, Value y) const {
+    return arith::SelectOp::create(b, loc, condition, x, y);
+  }
+
+  int64_t signMask() const { return int64_t(1) << (width - 1); }
+  int64_t fractionMask() const { return (int64_t(1) << mantissaBits) - 1; }
+  int64_t oneBits() const { return bias << mantissaBits; }
+  int64_t infBits() const { return (2 * bias + 1) << mantissaBits; }
+};
+
+//===----------------------------------------------------------------------===//
+// Rounding to an integral value
+//===----------------------------------------------------------------------===//
+
+/// floor, ceil, trunc and roundeven of x on its bits u, with p mantissa bits
+/// and unbiased exponent e:
+///
+///   e >= p          x is integral, an infinity or a NaN: x
+///   0 <= e < p      m = (2^p - 1) >> e are the fraction bits. u & ~m rounds
+///                   toward zero. Adding m first rounds away from zero, and
+///                   adding half an integral unit, less one if the integral
+///                   part is even, rounds to nearest even. The addition carries
+///                   into the exponent where it must, since consecutive floats
+///                   have consecutive bits.
+///   e < 0, |x| < 1  a zero or a one of x's sign
+///
+/// Exact for every input, whatever HVX's float arithmetic does. The integral
+/// part's low bit at e = 0 is the implicit one; the bit above the mantissa,
+/// the exponent's lowest, is set there for every IEEE-like bias.
+template <typename OpTy> struct ExpandRounding final : OpRewritePattern<OpTy> {
+  using OpRewritePattern<OpTy>::OpRewritePattern;
+  LogicalResult matchAndRewrite(OpTy op,
+                                PatternRewriter &rewriter) const override {
+    VectorType type = getFloatVector(op.getType());
+    if (!type) {
+      return rewriter.notifyMatchFailure(op, "not a float vector");
+    }
+    constexpr bool isFloor = std::is_same_v<OpTy, math::FloorOp>;
+    constexpr bool isCeil = std::is_same_v<OpTy, math::CeilOp>;
+    constexpr bool isEven = std::is_same_v<OpTy, math::RoundEvenOp>;
+
+    Lanes l(rewriter, op.getLoc(), type);
+    Value zero = l.i(0);
+    Value bits = l.bits(op.getOperand());
+    Value magnitude = l.andi(bits, l.i(l.signMask() - 1));
+    Value sign = l.andi(bits, l.i(l.signMask()));
+    Value exponent = l.subi(l.shr(magnitude, l.i(l.mantissaBits)), l.i(l.bias));
+    // A shift by the element width or more is poison.
+    Value shift = arith::MinSIOp::create(
+        rewriter, op.getLoc(),
+        arith::MaxSIOp::create(rewriter, op.getLoc(), exponent, zero),
+        l.i(l.mantissaBits));
+    Value fraction = l.shr(l.i(l.fractionMask()), shift);
+
+    Value one = l.ori(sign, l.i(l.oneBits()));
+    Value big = bits, small = sign;
+    if (isFloor || isCeil) {
+      // floor moves negative values away from zero, ceil positive ones.
+      Value away = l.cmp(isFloor ? IPred::slt : IPred::sge, bits, zero);
+      big = l.select(away, l.addi(bits, fraction), bits);
+      Value nonzero = l.cmp(IPred::ne, magnitude, zero);
+      small =
+          l.select(arith::AndIOp::create(rewriter, op.getLoc(), away, nonzero),
+                   one, sign);
+    } else if (isEven) {
+      // half - 1 + odd; with no fraction bits both terms are zero or cleared.
+      Value belowHalf = l.shr(fraction, l.i(1));
+      Value unit = l.addi(fraction, l.i(1));
+      Value odd =
+          l.select(l.cmp(IPred::ne, l.andi(bits, unit), zero), l.i(1), zero);
+      Value rounded = l.addi(bits, l.addi(belowHalf, odd));
+      big = l.select(l.cmp(IPred::eq, fraction, zero), bits, rounded);
+      // Above one half rounds to one; one half itself is a tie to zero.
+      Value aboveHalf =
+          l.cmp(IPred::sgt, magnitude,
+                l.i(l.oneBits() - (int64_t(1) << l.mantissaBits)));
+      small = l.select(aboveHalf, one, sign);
+    }
+    Value integral = l.andi(big, l.xori(fraction, l.i(-1)));
+    rewriter.replaceOp(op, l.toFloat(l.select(l.cmp(IPred::slt, exponent, zero),
+                                              small, integral)));
+    return success();
+  }
+};
+
+/// fma to a multiply and an add, which rounds twice. The fma ops that reach
+/// this pass come from polynomial approximations, whose own error is larger.
+struct ExpandFma final : OpRewritePattern<math::FmaOp> {
+  using Base::Base;
+  LogicalResult matchAndRewrite(math::FmaOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!getFloatVector(op.getType())) {
+      return rewriter.notifyMatchFailure(op, "not a float vector");
+    }
+    Value product = arith::MulFOp::create(rewriter, op.getLoc(), op.getA(),
+                                          op.getB(), op.getFastmathAttr());
+    rewriter.replaceOpWithNewOp<arith::AddFOp>(op, product, op.getC(),
+                                               op.getFastmathAttr());
+    return success();
+  }
+};
+
+//===----------------------------------------------------------------------===//
+// HVX intrinsics
+//===----------------------------------------------------------------------===//
+
+/// Splits the rows of an f32 vector into HVX registers, as the words its
+/// intrinsics take.
+struct HvxPieces {
+  OpBuilder &b;
+  Location loc;
+  VectorType type, words;
+  SmallVector<std::pair<SmallVector<int64_t>, int64_t>> pieces;
+
+  static bool supports(VectorType type) {
+    return type && type.getElementType().isF32() && type.getRank() > 0 &&
+           type.getShape().back() % kWordsPerVector == 0;
+  }
+  HvxPieces(OpBuilder &b, Location loc, VectorType type)
+      : b(b), loc(loc), type(type),
+        words(VectorType::get({kWordsPerVector}, b.getI32Type())) {
+    ArrayRef<int64_t> rows = type.getShape().drop_back();
+    for (int64_t r = 0, e = ShapedType::getNumElements(rows); r < e; ++r) {
+      for (int64_t lane = 0; lane < type.getShape().back();
+           lane += kWordsPerVector) {
+        pieces.push_back({delinearize(r, computeStrides(rows)), lane});
+      }
+    }
+  }
+  Value get(Value value, size_t piece) const {
+    auto &[row, lane] = pieces[piece];
+    if (!row.empty()) {
+      value = vector::ExtractOp::create(b, loc, value, row);
+    }
+    if (type.getShape().back() != kWordsPerVector) {
+      value = vector::ExtractStridedSliceOp::create(
+          b, loc, value, ArrayRef<int64_t>{lane},
+          ArrayRef<int64_t>{kWordsPerVector}, ArrayRef<int64_t>{1});
+    }
+    return vector::BitCastOp::create(b, loc, words, value);
+  }
+  Value join(ArrayRef<Value> values) const {
+    auto floats = VectorType::get({kWordsPerVector}, b.getF32Type());
+    if (type == floats) {
+      return vector::BitCastOp::create(b, loc, floats, values.front());
+    }
+    Value result = ub::PoisonOp::create(b, loc, type);
+    for (auto [value, piece] : llvm::zip_equal(values, pieces)) {
+      SmallVector<int64_t> offsets(piece.first);
+      offsets.push_back(piece.second);
+      result = vector::InsertStridedSliceOp::create(
+          b, loc, vector::BitCastOp::create(b, loc, floats, value), result,
+          offsets, ArrayRef<int64_t>{1});
+    }
+    return result;
+  }
+  /// The HVX intrinsic `llvm.hexagon.V6.<name>.128B`.
+  Value call(StringRef name, ValueRange operands) const {
+    return LLVM::CallIntrinsicOp::create(
+               b, loc, words,
+               b.getStringAttr("llvm.hexagon.V6." + name + ".128B"), operands)
+        .getResult(0);
+  }
+};
+
+//===----------------------------------------------------------------------===//
+// Division
+//===----------------------------------------------------------------------===//
+
+struct DivisionConfig {
+  /// Newton steps on the seed, which is off by at most 5%: two give 2^-17,
+  /// enough for f16, and three f32's full precision.
+  int newtonSteps;
+  /// The divisor may be 2^125 or more, where the seed is not a normal float.
+  bool mayBeHuge;
+  /// Correct the quotient by its residual, taken in qfloat's wider mantissa.
+  bool correct;
+};
+
+/// x / y as x times the reciprocal of y, from the integer seed
+/// 0x7EF311C7 - bits(y) and Newton steps r = r (2 - y r).
+static Value buildDivision(OpBuilder &b, Location loc, Value x, Value y,
+                           const DivisionConfig &config) {
+  auto type = cast<VectorType>(x.getType());
+  Lanes l(b, loc, type);
+  if (config.mayBeHuge) {
+    // Dividing both by 16 keeps the quotient.
+    Value huge =
+        l.cmp(IPred::uge, l.andi(l.bits(y), l.i(0x7FFFFFFF)), l.i(0x7E000000));
+    Value scale = l.select(huge, l.f(0.0625), l.f(1.0));
+    x = l.mulf(x, scale);
+    y = l.mulf(y, scale);
+  }
+  Value bits = l.bits(y);
+  Value r = l.toFloat(l.subi(l.i(0x7EF311C7), bits));
+  for (int step = 0; step < config.newtonSteps; ++step) {
+    r = l.mulf(r, l.subf(l.f(2.0), l.mulf(y, r)));
+  }
+  // The seeds of a zero and an infinity are meaningless. Their reciprocals are
+  // an infinity and a zero of the same sign.
+  Value magnitude = l.andi(bits, l.i(0x7FFFFFFF));
+  Value sign = l.andi(bits, l.i(0x80000000));
+  Value isInf = l.cmp(IPred::eq, magnitude, l.i(0x7F800000));
+  Value isZero = l.cmp(IPred::eq, magnitude, l.i(0));
+  r = l.select(isInf, l.toFloat(sign), r);
+  r = l.select(isZero, l.toFloat(l.ori(sign, l.i(0x7F800000))), r);
+  Value q = l.mulf(x, r);
+  if (!config.correct) {
+    return q;
+  }
+  // q + r (x - q y). The product keeps qf32's extra mantissa bits, so the
+  // residual is not rounded to f32 before the subtraction cancels.
+  HvxPieces pieces(b, loc, type);
+  SmallVector<Value> corrected;
+  for (size_t piece = 0; piece < pieces.pieces.size(); ++piece) {
+    Value qWords = pieces.get(q, piece);
+    Value product = pieces.call("vmpy.qf32.sf", {qWords, pieces.get(y, piece)});
+    // q y - x, then q - r (q y - x).
+    Value residual = pieces.call(
+        "vconv.sf.qf32",
+        {pieces.call("vsub.qf32.mix", {product, pieces.get(x, piece)})});
+    Value correction =
+        pieces.call("vmpy.qf32.sf", {residual, pieces.get(r, piece)});
+    correction = pieces.call("vconv.sf.qf32", {correction});
+    corrected.push_back(pieces.call(
+        "vconv.sf.qf32", {pieces.call("vsub.sf", {qWords, correction})}));
+  }
+  // Keep q where the residual is not finite or may have been flushed.
+  Value safe = pieces.join(corrected);
+  Value qMagnitude = l.andi(l.bits(q), l.i(0x7FFFFFFF));
+  Value xMagnitude = l.andi(l.bits(x), l.i(0x7FFFFFFF));
+  auto inRange = [&](Value m) {
+    return l.cmp(IPred::ult, l.subi(m, l.i(0x0C800000)), l.i(0x72000000));
+  };
+  Value usable = arith::AndIOp::create(
+      b, loc, inRange(xMagnitude),
+      arith::AndIOp::create(b, loc, inRange(qMagnitude), inRange(magnitude)));
+  return l.select(usable, safe, q);
+}
+
+struct ExpandDivision final : OpRewritePattern<arith::DivFOp> {
+  ExpandDivision(MLIRContext *context, bool correct)
+      : OpRewritePattern(context), correct(correct) {}
+  LogicalResult matchAndRewrite(arith::DivFOp op,
+                                PatternRewriter &rewriter) const override {
+    VectorType type = getFloatVector(op.getType());
+    if (!type) {
+      return rewriter.notifyMatchFailure(op, "not a float vector");
+    }
+    Location loc = op.getLoc();
+    if (type.getElementType().isF32()) {
+      rewriter.replaceOp(
+          op, buildDivision(rewriter, loc, op.getLhs(), op.getRhs(),
+                            {3, true, correct && HvxPieces::supports(type)}));
+      return success();
+    }
+    // Every f16 is a normal f32 far from the seed's limits. bf16 has f32's
+    // range.
+    bool isBF16 = type.getElementType().isBF16();
+    VectorType wide = type.clone(rewriter.getF32Type());
+    Value x = arith::ExtFOp::create(rewriter, loc, wide, op.getLhs());
+    Value y = arith::ExtFOp::create(rewriter, loc, wide, op.getRhs());
+    Value q = buildDivision(rewriter, loc, x, y, {2, isBF16, false});
+    rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, type, q);
+    return success();
+  }
+  bool correct;
+};
+
+//===----------------------------------------------------------------------===//
+// Exponential
+//===----------------------------------------------------------------------===//
+
+struct ExpConfig {
+  /// p(r) ~ e^r for |r| <= ln(2) / 2: coefficients of r, r^2, ... after
+  /// p(0) = 1, minimax for the relative error and rounded to f32.
+  ArrayRef<float> coefficients;
+  /// Round every step of the polynomial to f32. v79 loses bits multiplying
+  /// unnormalized qf32 sums, which only f32 results show.
+  bool roundSteps;
+};
+
+// Truncation error in units of 2^-23: 24 (0.003 of f16's), 0.8 and 0.03.
+// The degree 5 coefficients are those of XNNPACK's f32 exp (rr2_p5).
+constexpr float kExpDegree4[] = {0x1.fffba6p-1f, 0x1.0003f8p-1f, 0x1.57cf2ap-3f,
+                                 0x1.5412e8p-5f};
+constexpr float kExpDegree5[] = {0x1.fffff6p-1f, 0x1.fffdc6p-2f, 0x1.555a6ap-3f,
+                                 0x1.573a4cp-5f, 0x1.0fa81ap-7f};
+constexpr float kExpDegree6[] = {0x1.000000p+0f, 0x1.fffffcp-2f,
+                                 0x1.555492p-3f, 0x1.5558aep-5f,
+                                 0x1.123988p-7f, 0x1.6a4f3ap-10f};
+
+/// e^x = 2^n p(r): n = round(x log2(e)), read from the low bits of
+/// x log2(e) + 1.5 * 2^23, and r = x - n ln(2), with ln(2) in two parts so the
+/// high one's product is exact. n is added to the exponent of p(r). Results
+/// below 2^-126 are zero, above the largest float an infinity, and a NaN stays.
+static Value buildExp(OpBuilder &b, Location loc, Value x,
+                      const ExpConfig &config) {
+  auto type = cast<VectorType>(x.getType());
+  HvxPieces pieces(b, loc, type);
+  Lanes l(b, loc, VectorType::get({kWordsPerVector}, b.getF32Type()));
+  auto scalar = [&](float value) -> Value {
+    return arith::ConstantOp::create(
+        b, loc, b.getI32IntegerAttr(llvm::bit_cast<int32_t>(value)));
+  };
+  auto words = [&](float value) {
+    return l.i(llvm::bit_cast<uint32_t>(value));
+  };
+  auto toIEEE = [&](Value qf32) {
+    return pieces.call("vconv.sf.qf32", {qf32});
+  };
+
+  ArrayRef<float> c = config.coefficients;
+  Value magic = words(0x1.8p23f);
+  SmallVector<Value> results;
+  for (size_t piece = 0; piece < pieces.pieces.size(); ++piece) {
+    Value xWords = pieces.get(x, piece);
+    Value t = toIEEE(pieces.call(
+        "vadd.qf32.mix",
+        {pieces.call("vmpy.rt.sf", {xWords, scalar(0x1.715476p+0f)}), magic}));
+    // -n from t's bits, since t - 1.5 * 2^23 in qfloat may keep t's
+    // unrounded value.
+    Value minusN = pieces.call("vconv.sf.w", {l.subi(magic, t)});
+    Value high = pieces.call("vmpy.rt.sf", {minusN, scalar(0x1.62e4p-1f)});
+    Value low = pieces.call("vmpy.rt.sf", {minusN, scalar(0x1.7f7d1cp-20f)});
+    Value sum = pieces.call(
+        "vadd.qf32", {pieces.call("vadd.qf32.mix", {high, xWords}), low});
+    Value r = toIEEE(sum);
+    Value p = pieces.call("vadd.qf32.mix",
+                          {pieces.call("vmpy.rt.sf", {r, scalar(c.back())}),
+                           words(c[c.size() - 2])});
+    for (int64_t k = static_cast<int64_t>(c.size()) - 3; k >= -1; --k) {
+      Value product = config.roundSteps
+                          ? pieces.call("vmpy.qf32.sf", {toIEEE(p), r})
+                          : pieces.call("vmpy.qf32", {p, sum});
+      p = pieces.call("vadd.qf32.mix", {product, words(k < 0 ? 1.0f : c[k])});
+    }
+    results.push_back(
+        l.addi(toIEEE(p), arith::ShLIOp::create(b, loc, t, l.i(23))));
+  }
+
+  Lanes all(b, loc, type);
+  Value result = pieces.join(results);
+  result = all.select(all.cmp(FPred::OGT, x, all.f(0x1.62e42ep+6f)),
+                      all.f(std::numeric_limits<float>::infinity()), result);
+  result = all.select(all.cmp(FPred::OLT, x, all.f(-0x1.5d589ep+6f)),
+                      all.f(0.0), result);
+  // Below v81 HVX compares floats only ordered, so test a NaN on its bits.
+  Value magnitude = all.andi(all.bits(x), all.i(0x7FFFFFFF));
+  return all.select(all.cmp(IPred::ugt, magnitude, all.i(0x7F800000)), x,
+                    result);
+}
+
+struct ExpandExp final : OpRewritePattern<math::ExpOp> {
+  ExpandExp(MLIRContext *context, bool highPrecision)
+      : OpRewritePattern(context), highPrecision(highPrecision) {}
+  LogicalResult matchAndRewrite(math::ExpOp op,
+                                PatternRewriter &rewriter) const override {
+    VectorType type = getFloatVector(op.getType());
+    if (!type) {
+      return rewriter.notifyMatchFailure(op, "not a float vector");
+    }
+    VectorType wide = type.clone(rewriter.getF32Type());
+    if (!HvxPieces::supports(wide)) {
+      return rewriter.notifyMatchFailure(op, "not whole HVX vectors of f32");
+    }
+    Location loc = op.getLoc();
+    if (type == wide) {
+      ExpConfig config{highPrecision ? ArrayRef<float>(kExpDegree6)
+                                     : ArrayRef<float>(kExpDegree5),
+                       /*roundSteps=*/true};
+      rewriter.replaceOp(op, buildExp(rewriter, loc, op.getOperand(), config));
+      return success();
+    }
+    Value x = arith::ExtFOp::create(rewriter, loc, wide, op.getOperand());
+    Value result =
+        buildExp(rewriter, loc, x, {kExpDegree4, /*roundSteps=*/false});
+    rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, type, result);
+    return success();
+  }
+  bool highPrecision;
+};
+
+class HexagonExpandVectorMathPass final
+    : public impl::HexagonExpandVectorMathPassBase<
+          HexagonExpandVectorMathPass> {
+public:
+  using Base::Base;
+
+  void runOnOperation() override {
+    MLIRContext *context = &getContext();
+    RewritePatternSet patterns(context);
+    patterns.add<ExpandRounding<math::FloorOp>, ExpandRounding<math::CeilOp>,
+                 ExpandRounding<math::TruncOp>,
+                 ExpandRounding<math::RoundEvenOp>, ExpandFma>(context);
+    bool hasIntrinsics = hasHvxIntrinsics(getOperation());
+    patterns.add<ExpandDivision>(context, highPrecision && hasIntrinsics);
+    if (hasIntrinsics) {
+      patterns.add<ExpandExp>(context, highPrecision);
+    }
+    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {
+      return signalPassFailure();
+    }
+  }
+};
+
+} // namespace
+} // namespace mlir::iree_compiler::hexagon::codegen

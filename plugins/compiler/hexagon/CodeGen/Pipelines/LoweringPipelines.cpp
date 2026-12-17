@@ -83,6 +83,18 @@ static llvm::cl::opt<bool> clHexagonUseFastMinMaxOps(
         "Use `arith.minf/maxf` instead of `arith.minimumf/maximumf` ops"),
     llvm::cl::init(false));
 
+static llvm::cl::opt<bool> clHexagonExpandVectorMath(
+    "iree-hexagon-enable-vector-math-expansion",
+    llvm::cl::desc("Expand vector math ops that LLVM would run lane by lane "
+                   "into ops HVX has"),
+    llvm::cl::init(true));
+
+static llvm::cl::opt<bool> clHexagonHighPrecisionVectorMath(
+    "iree-hexagon-high-precision-vector-math",
+    llvm::cl::desc("Spend more instructions on the f32 accuracy of vector "
+                   "exp and division"),
+    llvm::cl::init(false));
+
 static llvm::cl::opt<bool> clHexagonEnableReassociateFpReductions(
     "iree-hexagon-reassociate-fp-reductions",
     llvm::cl::desc("Enables reassociation for FP reductions"),
@@ -644,12 +656,21 @@ void addHexagonPreLLVMConversionPasses(OpPassManager &modulePassManager) {
   // Handled tensor-type constants.
   modulePassManager.addPass(createIREEBufferizeConstantsPass());
 
+  auto expandVectorMath = [] {
+    return createHexagonExpandVectorMathPass(
+        HexagonExpandVectorMathPassOptions{clHexagonHighPrecisionVectorMath});
+  };
+
   FunctionLikeNest(modulePassManager)
       .addPass(createFoldTensorExtractOpPass)
       // Handle complex operation conversion.
       .addPass(createConvertComplexToStandardPass)
       // Math dialect ops rewrites, approximations, casts.
+      // The expansion takes exp before the approximations would, and what
+      // they are built from after them.
+      .addPredicatedPass(clHexagonExpandVectorMath, expandVectorMath)
       .addPass(createMathTransformPass)
+      .addPredicatedPass(clHexagonExpandVectorMath, expandVectorMath)
       .addPass(createHoistStaticallyBoundAllocationsPass)
       // Use `arith.minf/maxf` instead of `arith.minimumf/maximumf`.
       .addPredicatedPass(clHexagonUseFastMinMaxOps,

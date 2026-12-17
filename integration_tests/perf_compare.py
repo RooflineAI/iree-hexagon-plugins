@@ -12,9 +12,10 @@ that generates tokens with iree-run-llm has more, each compared on its own as
 `<id>:<name>`: `prefill` and `decode_per_token` of its first prompt, and
 `prefill_turn2` and `decode_per_token_turn2` of a second (see
 `_GENERATION_TIMES`).
-The recent runs are the same job of the latest completed main runs, read from
-their GitHub logs with `gh`. The average of a case's run times in them is the
-baseline it is compared against; their min-max spread is shown next to it.
+The recent runs are the same job of the latest completed runs of the nightly
+(nightly.yml) on main, read from their GitHub logs with `gh`. The average of a
+case's run times in them is the baseline it is compared against; their min-max
+spread is shown next to it.
 The thresholds to be used are set as cmd line arguments.
 Exits 1 when a case is slower than the fail threshold, 0 otherwise.
 """
@@ -174,7 +175,7 @@ def _gh_api(endpoint: str, *args: str) -> str:
 def fetch_recent_runs(
     job: str, workflow: str, branch: str, count: int, runs_searched: int
 ) -> list[CIRun]:
-    """fetch `job` in the latest `count` completed push runs of `branch` that have
+    """fetch `job` in the latest `count` completed `workflow` runs of `branch` that have
     run times, newest first and parses their log. Only the latest `runs_searched` runs are looked
     at.
 
@@ -184,7 +185,7 @@ def fetch_recent_runs(
     # fetch latest runs for branch
     runs = json.loads(
         _gh_api(
-            f"workflows/{workflow}/runs?branch={branch}&event=push"
+            f"workflows/{workflow}/runs?branch={branch}"
             f"&status=completed&per_page={runs_searched}"
         )
     )["workflow_runs"]
@@ -392,7 +393,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=os.environ.get("GITHUB_JOB"),
         help="job to compare against (test-bazel or test-cmake) (default: $GITHUB_JOB) ",
     )
-    parser.add_argument("--workflow", default="build.yml")
+    parser.add_argument("--workflow", default="nightly.yml")
     parser.add_argument("--branch", default="main")
     parser.add_argument(
         "--num-recent-runs",

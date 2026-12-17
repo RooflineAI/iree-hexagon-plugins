@@ -46,7 +46,8 @@ hexagon_runtime_dma_start(void *src, hexagon_rt_dma_addr_space_t src_space,
                           hexagon_rt_dma_status_t *status);
 
 /// Wait until the transfer of token is done; it must have been started on
-/// this thread.
+/// this thread. The transfers this thread started before it are done then
+/// too, so waiting for the last token waits for all of them.
 void hexagon_runtime_dma_wait(uint32_t token);
 
 #ifdef __cplusplus

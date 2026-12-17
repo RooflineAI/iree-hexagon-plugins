@@ -138,9 +138,11 @@ def HexagonExpandVectorMathPass :
   let summary = "Expands vector math ops that LLVM would run lane by lane on HVX";
   let description = [{
     Rewrites `math.floor`, `math.ceil`, `math.trunc`, `math.roundeven`,
-    `math.fma`, `math.exp` and `arith.divf` on f16, bf16 and f32 vectors into
-    ops HVX has. Runs before `iree-codegen-math-transform`, which would take
-    `math.exp`, and after it, for the ops its approximations are built from.
+    `math.fma`, `math.exp` and `arith.divf` on f16 and f32 vectors of at least
+    half an HVX register into ops HVX has. Runs before
+    `iree-codegen-math-transform`, which would take `math.exp`, and after it,
+    for the ops its approximations are built from. Does nothing on a target
+    without 128-byte HVX. `math.exp` and high precision need HVX v79.
   }];
   let dependentDialects = [
     "arith::ArithDialect",

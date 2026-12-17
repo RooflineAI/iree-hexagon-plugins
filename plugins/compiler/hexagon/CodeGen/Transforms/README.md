@@ -54,15 +54,23 @@ the ops its other polynomial approximations are built from.
 | op | f32 expansion | max error (ulp) | with high precision |
 |---|---|---|---|
 | `floor`, `ceil`, `trunc`, `roundeven` | integer ops on the bits | exact | same |
-| `fdiv` | reciprocal by Newton steps | 2.9 | 1.3 |
+| `fdiv` | reciprocal by Newton steps | 1.9 | 1.3 |
 | `exp` | degree 5 polynomial in qfloat | 2.3 | 1.2 |
 | `fma` | multiply and add | two roundings | same |
 
 The errors were measured on a v79 device over random inputs, for results in the
 normal range. `--iree-hexagon-high-precision-vector-math` spends more
-instructions on `fdiv` and `exp`. f16 ops go through f32 and stay within 0.52
-ulp, so the option does not change them. Results of `exp` below the normal
-range are flushed to zero.
+instructions on `exp` and, for operands and results between about 2^-102 and
+2^126, on `fdiv`. It needs v79.
+
+- f16 `fdiv`, `exp` and `fma` go through f32. `fdiv` and `exp` stay within 0.52
+  ulp, so the option does not change them.
+- `fdiv` is exact for a divisor that is a power of two, but not for every exact
+  quotient: `floor(a / b)` can be one too low when `b` divides `a`. f16 `fdiv`
+  may lose the sign of a zero.
+- `exp` flushes results below the normal range to zero.
+- Vectors of less than half an HVX register stay on the scalar core, where the
+  expansions would only add ops.
 
 ## Unused ukernel handling
 

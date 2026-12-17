@@ -1,46 +1,115 @@
 // RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(iree-hexagon-expand-vector-math))" %s | FileCheck %s
 // RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(iree-hexagon-expand-vector-math{high-precision=true}))" %s | FileCheck %s --check-prefix=HIGH
 
-// Rounding becomes integer ops on the bits, for every float type.
+#v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
 
-// CHECK-LABEL: func.func @rounding(
-// CHECK-NOT:     math.
-// CHECK:         arith.bitcast %{{.*}} : vector<32xf32> to vector<32xi32>
-// CHECK:         arith.bitcast %{{.*}} : vector<64xf16> to vector<64xi16>
-// CHECK:         arith.bitcast %{{.*}} : vector<64xbf16> to vector<64xi16>
-// CHECK-NOT:     math.
-// CHECK:         return
-func.func @rounding(%a: vector<32xf32>, %b: vector<64xf16>, %c: vector<64xbf16>, %d: vector<3x32xf32>)
-    -> (vector<32xf32>, vector<64xf16>, vector<64xbf16>, vector<3x32xf32>) {
+// Rounding becomes integer ops on the bits. floor rounds negative values away
+// from zero, ceil the others.
+
+// CHECK-LABEL: func.func @floor_f32(
+//   CHECK-NOT:   math.
+//       CHECK:   %[[ZERO:.+]] = arith.constant dense<0> : vector<32xi32>
+//       CHECK:   %[[BITS:.+]] = arith.bitcast %{{.*}} : vector<32xf32> to vector<32xi32>
+//       CHECK:   arith.cmpi slt, %[[BITS]], %[[ZERO]] : vector<32xi32>
+//   CHECK-NOT:   math.
+//       CHECK:   arith.bitcast %{{.*}} : vector<32xi32> to vector<32xf32>
+func.func @floor_f32(%a: vector<32xf32>) -> vector<32xf32>
+    attributes {hal.executable.target = #v79} {
   %0 = math.floor %a : vector<32xf32>
-  %1 = math.ceil %b : vector<64xf16>
-  %2 = math.trunc %c : vector<64xbf16>
-  %3 = math.roundeven %d : vector<3x32xf32>
-  return %0, %1, %2, %3 : vector<32xf32>, vector<64xf16>, vector<64xbf16>, vector<3x32xf32>
+  return %0 : vector<32xf32>
 }
 
-// -----
+// CHECK-LABEL: func.func @ceil_f16(
+//   CHECK-NOT:   math.
+//       CHECK:   %[[ZERO:.+]] = arith.constant dense<0> : vector<64xi16>
+//       CHECK:   %[[BITS:.+]] = arith.bitcast %{{.*}} : vector<64xf16> to vector<64xi16>
+//       CHECK:   arith.cmpi sge, %[[BITS]], %[[ZERO]] : vector<64xi16>
+//   CHECK-NOT:   math.
+//       CHECK:   arith.bitcast %{{.*}} : vector<64xi16> to vector<64xf16>
+func.func @ceil_f16(%a: vector<64xf16>) -> vector<64xf16>
+    attributes {hal.executable.target = #v79} {
+  %0 = math.ceil %a : vector<64xf16>
+  return %0 : vector<64xf16>
+}
 
-// CHECK-LABEL: func.func @fma(
-//  CHECK-SAME:     %[[A:.+]]: vector<32xf32>, %[[B:.+]]: vector<32xf32>, %[[C:.+]]: vector<32xf32>)
-//       CHECK:   %[[MUL:.+]] = arith.mulf %[[A]], %[[B]] : vector<32xf32>
-//       CHECK:   %[[ADD:.+]] = arith.addf %[[MUL]], %[[C]] : vector<32xf32>
-//       CHECK:   return %[[ADD]]
-func.func @fma(%a: vector<32xf32>, %b: vector<32xf32>, %c: vector<32xf32>) -> vector<32xf32> {
-  %0 = math.fma %a, %b, %c : vector<32xf32>
+// Neither comparison with the sign is there for trunc.
+
+// CHECK-LABEL: func.func @trunc_f32(
+//   CHECK-NOT:   math.
+//   CHECK-NOT:   arith.cmpi sge
+//       CHECK:   arith.cmpi slt, %{{.*}} : vector<32xi32>
+//   CHECK-NOT:   arith.cmpi
+//       CHECK:   return
+func.func @trunc_f32(%a: vector<32xf32>) -> vector<32xf32>
+    attributes {hal.executable.target = #v79} {
+  %0 = math.trunc %a : vector<32xf32>
   return %0 : vector<32xf32>
+}
+
+// Below one, only a magnitude above 0.5 (0x3F000000) rounds to one: 0.5 is a
+// tie to zero. Above, half a unit less one, plus one for an odd integral part.
+
+// CHECK-LABEL: func.func @roundeven_f32(
+//   CHECK-NOT:   math.
+//   CHECK-DAG:   %[[HALF:.+]] = arith.constant dense<1056964608> : vector<3x32xi32>
+//   CHECK-DAG:   %[[ONE:.+]] = arith.constant dense<1> : vector<3x32xi32>
+//       CHECK:   %[[BELOW:.+]] = arith.shrui %[[FRACTION:.+]], %[[ONE]]
+//       CHECK:   %[[UNIT:.+]] = arith.addi %[[FRACTION]], %[[ONE]]
+//       CHECK:   %[[UNITBIT:.+]] = arith.andi %[[BITS:.+]], %[[UNIT]]
+//       CHECK:   %[[ODD:.+]] = arith.cmpi ne, %[[UNITBIT]]
+//       CHECK:   %[[INC:.+]] = arith.select %[[ODD]], %[[ONE]]
+//       CHECK:   %[[ADD:.+]] = arith.addi %[[BELOW]], %[[INC]]
+//       CHECK:   arith.addi %[[BITS]], %[[ADD]]
+//       CHECK:   arith.cmpi sgt, %{{.*}}, %[[HALF]]
+func.func @roundeven_f32(%a: vector<3x32xf32>) -> vector<3x32xf32>
+    attributes {hal.executable.target = #v79} {
+  %0 = math.roundeven %a : vector<3x32xf32>
+  return %0 : vector<3x32xf32>
 }
 
 // -----
 
 #v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
 
-// f32 division takes three Newton steps and one product with the numerator.
-// High precision adds the residual correction, in qf32.
+// CHECK-LABEL: func.func @fma_f32(
+//  CHECK-SAME:     %[[A:.+]]: vector<32xf32>, %[[B:.+]]: vector<32xf32>, %[[C:.+]]: vector<32xf32>)
+//       CHECK:   %[[MUL:.+]] = arith.mulf %[[A]], %[[B]] fastmath<contract> : vector<32xf32>
+//       CHECK:   %[[ADD:.+]] = arith.addf %[[MUL]], %[[C]] fastmath<contract> : vector<32xf32>
+//       CHECK:   return %[[ADD]]
+func.func @fma_f32(%a: vector<32xf32>, %b: vector<32xf32>, %c: vector<32xf32>) -> vector<32xf32>
+    attributes {hal.executable.target = #v79} {
+  %0 = math.fma %a, %b, %c fastmath<contract> : vector<32xf32>
+  return %0 : vector<32xf32>
+}
+
+// The product of two f16 is exact in f32.
+
+// CHECK-LABEL: func.func @fma_f16(
+// CHECK-COUNT-3: arith.extf {{.*}} : vector<64xf16> to vector<64xf32>
+//       CHECK:   arith.mulf {{.*}} : vector<64xf32>
+//       CHECK:   arith.addf {{.*}} : vector<64xf32>
+//       CHECK:   arith.truncf {{.*}} : vector<64xf32> to vector<64xf16>
+func.func @fma_f16(%a: vector<64xf16>, %b: vector<64xf16>, %c: vector<64xf16>) -> vector<64xf16>
+    attributes {hal.executable.target = #v79} {
+  %0 = math.fma %a, %b, %c : vector<64xf16>
+  return %0 : vector<64xf16>
+}
+
+// -----
+
+#v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
+
+// f32 division scales divisors whose reciprocal leaves the normal range, takes
+// three Newton steps, the last one as r + r (1 - y r), and multiplies. High
+// precision adds the residual correction, in qf32.
 
 // CHECK-LABEL: func.func @div_f32(
 //   CHECK-NOT:   arith.divf
+//   CHECK-DAG:   arith.constant dense<0x4B800000> : vector<32xf32>
+//   CHECK-DAG:   arith.constant dense<6.250000e-02> : vector<32xf32>
 // CHECK-COUNT-3: arith.subf
+//  CHECK-NEXT:   arith.mulf
+//  CHECK-NEXT:   arith.addf
 //   CHECK-NOT:   arith.subf
 //   CHECK-NOT:   llvm.call_intrinsic
 //       CHECK:   return
@@ -53,13 +122,11 @@ func.func @div_f32(%a: vector<32xf32>, %b: vector<32xf32>) -> vector<32xf32>
   return %0 : vector<32xf32>
 }
 
-// -----
-
-#v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
-
-// f16 division goes through f32, where two steps are enough.
+// f16 division goes through f32, where two steps are enough and no divisor
+// needs scaling.
 
 // CHECK-LABEL: func.func @div_f16(
+//   CHECK-NOT:   arith.constant dense<6.250000e-02>
 // CHECK-COUNT-2: arith.extf {{.*}} : vector<64xf16> to vector<64xf32>
 // CHECK-COUNT-2: arith.subf
 //   CHECK-NOT:   arith.subf
@@ -67,6 +134,20 @@ func.func @div_f32(%a: vector<32xf32>, %b: vector<32xf32>) -> vector<32xf32>
 func.func @div_f16(%a: vector<64xf16>, %b: vector<64xf16>) -> vector<64xf16>
     attributes {hal.executable.target = #v79} {
   %0 = arith.divf %a, %b : vector<64xf16>
+  return %0 : vector<64xf16>
+}
+
+// A divisor with an exact reciprocal stays exact.
+
+// CHECK-LABEL: func.func @div_by_power_of_two(
+//  CHECK-SAME:     %[[A:.+]]: vector<64xf16>)
+//       CHECK:   %[[C:.+]] = arith.constant dense<1.250000e-01> : vector<64xf16>
+//  CHECK-NEXT:   %[[R:.+]] = arith.mulf %[[A]], %[[C]] : vector<64xf16>
+//  CHECK-NEXT:   return %[[R]]
+func.func @div_by_power_of_two(%a: vector<64xf16>) -> vector<64xf16>
+    attributes {hal.executable.target = #v79} {
+  %c = arith.constant dense<8.0> : vector<64xf16>
+  %0 = arith.divf %a, %c : vector<64xf16>
   return %0 : vector<64xf16>
 }
 
@@ -79,18 +160,35 @@ func.func @div_f16(%a: vector<64xf16>, %b: vector<64xf16>) -> vector<64xf16>
 
 // CHECK-LABEL: func.func @exp_f32(
 //   CHECK-NOT:   math.exp
-//   CHECK-DAG:   arith.constant 1007145997 : i32
+//       CHECK:   arith.constant 1007144910 : i32
 //       CHECK:   llvm.call_intrinsic "llvm.hexagon.V6.vmpy.rt.sf.128B"
 //       CHECK:   return
+//  HIGH-LABEL: func.func @exp_f32(
+//        HIGH:   arith.constant 984950685 : i32
+//        HIGH:   return
 func.func @exp_f32(%a: vector<32xf32>) -> vector<32xf32>
     attributes {hal.executable.target = #v79} {
   %0 = math.exp %a : vector<32xf32>
   return %0 : vector<32xf32>
 }
 
-// -----
+// The intrinsics take one HVX register each.
 
-#v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
+// CHECK-LABEL: func.func @exp_pieces(
+//  CHECK-SAME:     %[[A:.+]]: vector<2x64xf32>)
+//       CHECK:   %[[ROW0:.+]] = vector.extract %[[A]][0] : vector<64xf32> from vector<2x64xf32>
+//       CHECK:   vector.extract_strided_slice %[[ROW0]] offsets = [0], sizes = [32], strides = [1]
+//       CHECK:   vector.extract_strided_slice %{{.*}} offsets = [32], sizes = [32], strides = [1]
+//       CHECK:   vector.extract %[[A]][1] : vector<64xf32> from vector<2x64xf32>
+//       CHECK:   vector.insert_strided_slice %{{.*}} offsets = [0, 0], strides = [1]
+//       CHECK:   vector.insert_strided_slice %{{.*}} offsets = [0, 32], strides = [1]
+//       CHECK:   vector.insert_strided_slice %{{.*}} offsets = [1, 0], strides = [1]
+//       CHECK:   vector.insert_strided_slice %{{.*}} offsets = [1, 32], strides = [1]
+func.func @exp_pieces(%a: vector<2x64xf32>) -> vector<2x64xf32>
+    attributes {hal.executable.target = #v79} {
+  %0 = math.exp %a : vector<2x64xf32>
+  return %0 : vector<2x64xf32>
+}
 
 // CHECK-LABEL: func.func @exp_f16(
 //       CHECK:   arith.extf {{.*}} : vector<64xf16> to vector<64xf32>
@@ -104,44 +202,85 @@ func.func @exp_f16(%a: vector<64xf16>) -> vector<64xf16>
 
 // -----
 
-// The intrinsics exp needs are not there before v79 or with 64-byte vectors.
+// The intrinsics of exp and of the high precision division need v79.
 
 #v75 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv75,+hvx-length128b", native_vector_size = 128 : i64}>
-#short = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length64b", native_vector_size = 64 : i64}>
 
-// CHECK-LABEL: func.func @exp_v75(
-//       CHECK:   math.exp {{.*}} : vector<32xf32>
-func.func @exp_v75(%a: vector<32xf32>) -> vector<32xf32>
+//  HIGH-LABEL: func.func @v75(
+//    HIGH-NOT:   llvm.call_intrinsic
+//    HIGH-NOT:   arith.divf
+//        HIGH:   math.exp {{.*}} : vector<32xf32>
+//    HIGH-NOT:   llvm.call_intrinsic
+//        HIGH:   return
+func.func @v75(%a: vector<32xf32>, %b: vector<32xf32>) -> vector<32xf32>
     attributes {hal.executable.target = #v75} {
-  %0 = math.exp %a : vector<32xf32>
-  return %0 : vector<32xf32>
-}
-
-// CHECK-LABEL: func.func @exp_short_vectors(
-//       CHECK:   math.exp {{.*}} : vector<32xf32>
-func.func @exp_short_vectors(%a: vector<32xf32>) -> vector<32xf32>
-    attributes {hal.executable.target = #short} {
-  %0 = math.exp %a : vector<32xf32>
-  return %0 : vector<32xf32>
+  %0 = arith.divf %a, %b : vector<32xf32>
+  %1 = math.exp %0 : vector<32xf32>
+  return %1 : vector<32xf32>
 }
 
 // -----
 
-// Scalars have native instructions or one library call, and an exp on part of
-// an HVX vector is left to iree-codegen-math-transform.
+// LLVM has HVX float arithmetic for 128-byte vectors only.
+
+#short = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length64b", native_vector_size = 64 : i64}>
+#scalar = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "", native_vector_size = 128 : i64}>
+
+// CHECK-LABEL: func.func @short_vectors(
+//  CHECK-NEXT:   math.floor
+//  CHECK-NEXT:   math.fma
+//  CHECK-NEXT:   arith.divf
+//  CHECK-NEXT:   return
+func.func @short_vectors(%a: vector<32xf32>, %b: vector<32xf32>) -> vector<32xf32>
+    attributes {hal.executable.target = #short} {
+  %0 = math.floor %a : vector<32xf32>
+  %1 = math.fma %0, %b, %b : vector<32xf32>
+  %2 = arith.divf %1, %b : vector<32xf32>
+  return %2 : vector<32xf32>
+}
+
+// CHECK-LABEL: func.func @no_hvx(
+//  CHECK-NEXT:   math.floor
+//  CHECK-NEXT:   math.fma
+//  CHECK-NEXT:   arith.divf
+//  CHECK-NEXT:   return
+func.func @no_hvx(%a: vector<32xf32>, %b: vector<32xf32>) -> vector<32xf32>
+    attributes {hal.executable.target = #scalar} {
+  %0 = math.floor %a : vector<32xf32>
+  %1 = math.fma %0, %b, %b : vector<32xf32>
+  %2 = arith.divf %1, %b : vector<32xf32>
+  return %2 : vector<32xf32>
+}
+
+// -----
 
 #v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
+
+// LLVM puts half an HVX register or more in a vector, and runs less, as any
+// scalar, on the scalar core.
+
+// CHECK-LABEL: func.func @half_register(
+//   CHECK-NOT:   arith.divf
+func.func @half_register(%a: vector<16xf32>, %b: vector<16xf32>) -> vector<16xf32>
+    attributes {hal.executable.target = #v79} {
+  %0 = arith.divf %a, %b : vector<16xf32>
+  return %0 : vector<16xf32>
+}
 
 // CHECK-LABEL: func.func @unchanged(
 //       CHECK:   math.floor {{.*}} : f32
 //       CHECK:   math.fma {{.*}} : f32
 //       CHECK:   arith.divf {{.*}} : f32
+//       CHECK:   math.fma {{.*}} : vector<8xf32>
+//       CHECK:   arith.divf {{.*}} : vector<8xf32>
 //       CHECK:   math.exp {{.*}} : vector<8xf32>
-func.func @unchanged(%a: f32, %b: f32, %c: f32, %d: vector<8xf32>) -> (f32, f32, f32, vector<8xf32>)
+func.func @unchanged(%a: f32, %b: f32, %c: f32, %d: vector<8xf32>) -> (f32, vector<8xf32>)
     attributes {hal.executable.target = #v79} {
   %0 = math.floor %a : f32
-  %1 = math.fma %a, %b, %c : f32
-  %2 = arith.divf %a, %b : f32
-  %3 = math.exp %d : vector<8xf32>
-  return %0, %1, %2, %3 : f32, f32, f32, vector<8xf32>
+  %1 = math.fma %0, %b, %c : f32
+  %2 = arith.divf %1, %b : f32
+  %3 = math.fma %d, %d, %d : vector<8xf32>
+  %4 = arith.divf %3, %d : vector<8xf32>
+  %5 = math.exp %4 : vector<8xf32>
+  return %2, %5 : f32, vector<8xf32>
 }

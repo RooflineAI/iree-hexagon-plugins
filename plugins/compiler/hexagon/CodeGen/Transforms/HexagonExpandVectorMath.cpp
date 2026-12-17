@@ -13,20 +13,23 @@
 //
 // The pass runs twice: before iree-codegen-math-transform, where it takes exp
 // with a polynomial in HVX's qfloat format, and after it, where it expands what
-// the remaining approximations are built from. Scalar ops are left alone.
+// the remaining approximations are built from. Scalars and vectors of less than
+// half an HVX register are left alone: LLVM runs those on the scalar core,
+// where the expansions would only add ops. So is every op on a target without
+// 128-byte HVX, the only length LLVM has HVX float arithmetic for.
 //
 //   op                     f32                      f16
 //   floor, ceil, trunc,    integer ops on the bits, integer ops on the bits,
 //   roundeven              exact                    exact
-//   fma                    multiply and add         (math-transform widens it)
+//   fma                    multiply and add         through f32, where the
+//                                                   product is exact
 //   fdiv                   reciprocal by Newton     through f32, two steps
 //                          steps
 //   exp                    degree 5 polynomial,     through f32, degree 4
 //                          6 with high precision
 //
-// exp and the high-precision division use HVX intrinsics, which need v79 and
-// 128-byte vectors. On other targets exp stays with
-// iree-codegen-math-transform.
+// exp and the high-precision division use HVX intrinsics that need v79. Before
+// it, exp stays with iree-codegen-math-transform.
 
 #include "hexagon/CodeGen/Passes.h"
 #include "hexagon/CodeGen/TargetConfig.h"
@@ -57,32 +60,46 @@ using FPred = arith::CmpFPredicate;
 
 constexpr int64_t kWordsPerVector = 32;
 
-/// The fixed-size vector type `type` if its elements are f16, bf16 or f32.
-static VectorType getFloatVector(Type type) {
+/// The type of a fixed-size f16 or f32 vector that LLVM puts in HVX registers:
+/// it widens rows of half a register or more, and scalarizes shorter ones.
+static VectorType getHvxFloatVector(Type type) {
   auto vectorType = dyn_cast<VectorType>(type);
-  if (!vectorType || vectorType.isScalable()) {
+  if (!vectorType || vectorType.isScalable() || vectorType.getRank() == 0) {
     return {};
   }
   Type element = vectorType.getElementType();
-  return element.isF16() || element.isBF16() || element.isF32() ? vectorType
-                                                                : VectorType();
+  if (!element.isF16() && !element.isF32()) {
+    return {};
+  }
+  int64_t rowBits =
+      vectorType.getShape().back() * element.getIntOrFloatBitWidth();
+  return rowBits >= kWordsPerVector * 32 / 2 ? vectorType : VectorType();
 }
 
-/// Whether the target has the HVX instructions the intrinsics below select.
-static bool hasHvxIntrinsics(Operation *op) {
+/// The target's HVX version, or 0 if it has no HVX with 128-byte vectors.
+static unsigned getHvxVersion(Operation *op) {
   auto target = IREE::HAL::ExecutableTargetAttr::lookup(op);
   DictionaryAttr config = target ? target.getConfiguration() : DictionaryAttr();
   if (!config || getConfigNativeVectorSize(config) != kWordsPerVector * 4) {
-    return false;
+    return 0;
   }
   SmallVector<StringRef> features;
   getConfigCpuFeatures(config).value_or("").split(features, ',');
-  return llvm::any_of(features, [](StringRef feature) {
-    unsigned version;
+  unsigned version = 0;
+  for (StringRef feature : features) {
+    unsigned featureVersion;
     feature = feature.trim();
-    return feature.consume_front("+hvxv") &&
-           !feature.getAsInteger(10, version) && version >= 79;
-  });
+    if (feature.consume_front("+hvxv") &&
+        !feature.getAsInteger(10, featureVersion)) {
+      version = std::max(version, featureVersion);
+    }
+  }
+  return version;
+}
+
+static Value extendToF32(OpBuilder &b, Location loc, Value x) {
+  auto type = cast<VectorType>(x.getType()).clone(b.getF32Type());
+  return arith::ExtFOp::create(b, loc, type, x, arith::FastMathFlagsAttr());
 }
 
 /// Builds elementwise ops on vectors of one float type and on their bits.
@@ -141,6 +158,9 @@ struct Lanes {
   Value mulf(Value x, Value y) const {
     return arith::MulFOp::create(b, loc, x, y);
   }
+  Value addf(Value x, Value y) const {
+    return arith::AddFOp::create(b, loc, x, y);
+  }
   Value subf(Value x, Value y) const {
     return arith::SubFOp::create(b, loc, x, y);
   }
@@ -183,9 +203,10 @@ template <typename OpTy> struct ExpandRounding final : OpRewritePattern<OpTy> {
   using OpRewritePattern<OpTy>::OpRewritePattern;
   LogicalResult matchAndRewrite(OpTy op,
                                 PatternRewriter &rewriter) const override {
-    VectorType type = getFloatVector(op.getType());
+    VectorType type = getHvxFloatVector(op.getType());
     if (!type) {
-      return rewriter.notifyMatchFailure(op, "not a float vector");
+      return rewriter.notifyMatchFailure(op,
+                                         "not a float vector in HVX registers");
     }
     constexpr bool isFloor = std::is_same_v<OpTy, math::FloorOp>;
     constexpr bool isCeil = std::is_same_v<OpTy, math::CeilOp>;
@@ -235,19 +256,35 @@ template <typename OpTy> struct ExpandRounding final : OpRewritePattern<OpTy> {
   }
 };
 
-/// fma to a multiply and an add, which rounds twice. The fma ops that reach
-/// this pass come from polynomial approximations, whose own error is larger.
+/// fma to a multiply and an add, f16 in f32, where the product is exact. An f32
+/// fma is rounded twice; those that reach this pass come mostly from polynomial
+/// approximations, whose own error is larger. Upstream's expansion of fma also
+/// takes scalars, which have a native instruction.
 struct ExpandFma final : OpRewritePattern<math::FmaOp> {
   using Base::Base;
   LogicalResult matchAndRewrite(math::FmaOp op,
                                 PatternRewriter &rewriter) const override {
-    if (!getFloatVector(op.getType())) {
-      return rewriter.notifyMatchFailure(op, "not a float vector");
+    VectorType type = getHvxFloatVector(op.getType());
+    if (!type) {
+      return rewriter.notifyMatchFailure(op,
+                                         "not a float vector in HVX registers");
     }
-    Value product = arith::MulFOp::create(rewriter, op.getLoc(), op.getA(),
-                                          op.getB(), op.getFastmathAttr());
-    rewriter.replaceOpWithNewOp<arith::AddFOp>(op, product, op.getC(),
-                                               op.getFastmathAttr());
+    Location loc = op.getLoc();
+    Value a = op.getA(), b = op.getB(), c = op.getC();
+    VectorType wide = type.clone(rewriter.getF32Type());
+    if (type != wide) {
+      a = extendToF32(rewriter, loc, a);
+      b = extendToF32(rewriter, loc, b);
+      c = extendToF32(rewriter, loc, c);
+    }
+    Value product =
+        arith::MulFOp::create(rewriter, loc, a, b, op.getFastmathAttr());
+    Value sum =
+        arith::AddFOp::create(rewriter, loc, product, c, op.getFastmathAttr());
+    if (type != wide) {
+      sum = arith::TruncFOp::create(rewriter, loc, type, sum);
+    }
+    rewriter.replaceOp(op, sum);
     return success();
   }
 };
@@ -323,31 +360,39 @@ struct DivisionConfig {
   /// Newton steps on the seed, which is off by at most 5%: two give 2^-17,
   /// enough for f16, and three f32's full precision.
   int newtonSteps;
-  /// The divisor may be 2^125 or more, where the seed is not a normal float.
-  bool mayBeHuge;
+  /// The divisor may be any f32: scale it where the seed or a Newton step would
+  /// leave the normal range. An f16 never does.
+  bool anyDivisor;
   /// Correct the quotient by its residual, taken in qfloat's wider mantissa.
   bool correct;
 };
 
 /// x / y as x times the reciprocal of y, from the integer seed
-/// 0x7EF311C7 - bits(y) and Newton steps r = r (2 - y r).
+/// 0x7EF311C7 - bits(y) and Newton steps r = r (2 - y r). The last step is
+/// r + r (1 - y r): its correction is small and loses nothing to rounding, so
+/// the reciprocal of a power of two is exact.
 static Value buildDivision(OpBuilder &b, Location loc, Value x, Value y,
                            const DivisionConfig &config) {
   auto type = cast<VectorType>(x.getType());
   Lanes l(b, loc, type);
-  if (config.mayBeHuge) {
-    // Dividing both by 16 keeps the quotient.
-    Value huge =
-        l.cmp(IPred::uge, l.andi(l.bits(y), l.i(0x7FFFFFFF)), l.i(0x7E000000));
-    Value scale = l.select(huge, l.f(0.0625), l.f(1.0));
+  if (config.anyDivisor) {
+    // Scaling both keeps the quotient: by 1/16 from 2^125 on, where the seed is
+    // not a normal float, and by 2^24 for a subnormal, whose reciprocal may
+    // overflow.
+    Value yMagnitude = l.andi(l.bits(y), l.i(0x7FFFFFFF));
+    Value scale = l.select(l.cmp(IPred::ult, yMagnitude, l.i(0x00800000)),
+                           l.f(0x1p24), l.f(1.0));
+    scale = l.select(l.cmp(IPred::uge, yMagnitude, l.i(0x7E000000)),
+                     l.f(0.0625), scale);
     x = l.mulf(x, scale);
     y = l.mulf(y, scale);
   }
   Value bits = l.bits(y);
   Value r = l.toFloat(l.subi(l.i(0x7EF311C7), bits));
-  for (int step = 0; step < config.newtonSteps; ++step) {
+  for (int step = 1; step < config.newtonSteps; ++step) {
     r = l.mulf(r, l.subf(l.f(2.0), l.mulf(y, r)));
   }
+  r = l.addf(r, l.mulf(r, l.subf(l.f(1.0), l.mulf(y, r))));
   // The seeds of a zero and an infinity are meaningless. Their reciprocals are
   // an infinity and a zero of the same sign.
   Value magnitude = l.andi(bits, l.i(0x7FFFFFFF));
@@ -395,24 +440,34 @@ struct ExpandDivision final : OpRewritePattern<arith::DivFOp> {
       : OpRewritePattern(context), correct(correct) {}
   LogicalResult matchAndRewrite(arith::DivFOp op,
                                 PatternRewriter &rewriter) const override {
-    VectorType type = getFloatVector(op.getType());
+    VectorType type = getHvxFloatVector(op.getType());
     if (!type) {
-      return rewriter.notifyMatchFailure(op, "not a float vector");
+      return rewriter.notifyMatchFailure(op,
+                                         "not a float vector in HVX registers");
     }
     Location loc = op.getLoc();
+    // Dividing by a constant with an exact reciprocal, a power of two, is one
+    // exact multiply.
+    DenseElementsAttr divisor;
+    if (matchPattern(op.getRhs(), m_Constant(&divisor)) && divisor.isSplat()) {
+      llvm::APFloat inverse(0.0f);
+      if (divisor.getSplatValue<llvm::APFloat>().getExactInverse(&inverse)) {
+        Value factor = arith::ConstantOp::create(
+            rewriter, loc, DenseElementsAttr::get(type, inverse));
+        rewriter.replaceOpWithNewOp<arith::MulFOp>(op, op.getLhs(), factor,
+                                                   op.getFastmathAttr());
+        return success();
+      }
+    }
     if (type.getElementType().isF32()) {
       rewriter.replaceOp(
           op, buildDivision(rewriter, loc, op.getLhs(), op.getRhs(),
                             {3, true, correct && HvxPieces::supports(type)}));
       return success();
     }
-    // Every f16 is a normal f32 far from the seed's limits. bf16 has f32's
-    // range.
-    bool isBF16 = type.getElementType().isBF16();
-    VectorType wide = type.clone(rewriter.getF32Type());
-    Value x = arith::ExtFOp::create(rewriter, loc, wide, op.getLhs());
-    Value y = arith::ExtFOp::create(rewriter, loc, wide, op.getRhs());
-    Value q = buildDivision(rewriter, loc, x, y, {2, isBF16, false});
+    Value x = extendToF32(rewriter, loc, op.getLhs());
+    Value y = extendToF32(rewriter, loc, op.getRhs());
+    Value q = buildDivision(rewriter, loc, x, y, {2, false, false});
     rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, type, q);
     return success();
   }
@@ -436,8 +491,8 @@ struct ExpConfig {
 // The degree 5 coefficients are those of XNNPACK's f32 exp (rr2_p5).
 constexpr float kExpDegree4[] = {0x1.fffba6p-1f, 0x1.0003f8p-1f, 0x1.57cf2ap-3f,
                                  0x1.5412e8p-5f};
-constexpr float kExpDegree5[] = {0x1.fffff6p-1f, 0x1.fffdc6p-2f, 0x1.555a6ap-3f,
-                                 0x1.573a4cp-5f, 0x1.0fa81ap-7f};
+constexpr float kExpDegree5[] = {0x1.fffff6p-1f, 0x1.fffdc6p-2f, 0x1.555a80p-3f,
+                                 0x1.573a1ap-5f, 0x1.0f9f9cp-7f};
 constexpr float kExpDegree6[] = {0x1.000000p+0f, 0x1.fffffcp-2f,
                                  0x1.555492p-3f, 0x1.5558aep-5f,
                                  0x1.123988p-7f, 0x1.6a4f3ap-10f};
@@ -508,9 +563,10 @@ struct ExpandExp final : OpRewritePattern<math::ExpOp> {
       : OpRewritePattern(context), highPrecision(highPrecision) {}
   LogicalResult matchAndRewrite(math::ExpOp op,
                                 PatternRewriter &rewriter) const override {
-    VectorType type = getFloatVector(op.getType());
+    VectorType type = getHvxFloatVector(op.getType());
     if (!type) {
-      return rewriter.notifyMatchFailure(op, "not a float vector");
+      return rewriter.notifyMatchFailure(op,
+                                         "not a float vector in HVX registers");
     }
     VectorType wide = type.clone(rewriter.getF32Type());
     if (!HvxPieces::supports(wide)) {
@@ -524,7 +580,7 @@ struct ExpandExp final : OpRewritePattern<math::ExpOp> {
       rewriter.replaceOp(op, buildExp(rewriter, loc, op.getOperand(), config));
       return success();
     }
-    Value x = arith::ExtFOp::create(rewriter, loc, wide, op.getOperand());
+    Value x = extendToF32(rewriter, loc, op.getOperand());
     Value result =
         buildExp(rewriter, loc, x, {kExpDegree4, /*roundSteps=*/false});
     rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, type, result);
@@ -542,10 +598,14 @@ public:
   void runOnOperation() override {
     MLIRContext *context = &getContext();
     RewritePatternSet patterns(context);
+    unsigned hvxVersion = getHvxVersion(getOperation());
+    if (hvxVersion < 68) {
+      return; // HVX has no float arithmetic.
+    }
     patterns.add<ExpandRounding<math::FloorOp>, ExpandRounding<math::CeilOp>,
                  ExpandRounding<math::TruncOp>,
                  ExpandRounding<math::RoundEvenOp>, ExpandFma>(context);
-    bool hasIntrinsics = hasHvxIntrinsics(getOperation());
+    bool hasIntrinsics = hvxVersion >= 79;
     patterns.add<ExpandDivision>(context, highPrecision && hasIntrinsics);
     if (hasIntrinsics) {
       patterns.add<ExpandExp>(context, highPrecision);

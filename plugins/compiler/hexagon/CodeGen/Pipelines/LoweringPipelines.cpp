@@ -92,7 +92,7 @@ static llvm::cl::opt<bool> clHexagonExpandVectorMath(
 static llvm::cl::opt<bool> clHexagonHighPrecisionVectorMath(
     "iree-hexagon-high-precision-vector-math",
     llvm::cl::desc("Spend more instructions on the f32 accuracy of vector "
-                   "exp and division"),
+                   "exp and division (needs HVX v79)"),
     llvm::cl::init(false));
 
 static llvm::cl::opt<bool> clHexagonEnableReassociateFpReductions(

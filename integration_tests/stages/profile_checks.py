@@ -29,6 +29,7 @@ _NON_KERNEL_ZONE_NAMES = frozenset(
         "Barrier",
         "Copy",
         "Fill",
+        "Transfer wait",
         "Mem Management",
         "Marker",
         "Unknown",

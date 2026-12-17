@@ -100,6 +100,8 @@ static uint32_t iree_hal_hexagon_zone_color_xbgr(uint32_t zone_type) {
     return 0xdde2ddu;
   case FILL:
     return 0xdde2ddu;
+  case TRANSFER_WAIT:
+    return 0x93a9c8u;
   case MEMORY_MANAGEMENT:
     return 0xdde2ddu;
   case MARKER:

@@ -438,9 +438,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_fill_buffer(
   // bytes. Note that the buffer may be a reference to a binding table slot in
   // which case it will be provided during submission to a queue.
 
-  // check that pattern is non-empty and fits the static buffer
-  //  - comments in IREE HAL state that there is an upper limit of 4
-  if (pattern_length == 0 || pattern_length > 4) {
+  // the pattern lengths IREE allows
+  if (pattern_length != 1 && pattern_length != 2 && pattern_length != 4) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "unsupported pattern length %" PRIu64,
                             pattern_length);
@@ -483,7 +482,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_fill_buffer(
 
   // append fill command to command buffer
   iree_hal_hexagon_command_buffer_append(command_buffer, cmd_fill_entry);
-  command_buffer->profiler_record_capacity++;
+  // One for the fill, one for waiting for its transfers
+  command_buffer->profiler_record_capacity += 2;
 
   return iree_ok_status();
 }
@@ -559,7 +559,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_copy_buffer(
 
   // append copy command to command buffer
   iree_hal_hexagon_command_buffer_append(command_buffer, cmd_copy_entry);
-  command_buffer->profiler_record_capacity++;
+  // One for the copy, one for waiting for its transfers
+  command_buffer->profiler_record_capacity += 2;
 
   return iree_ok_status();
 }

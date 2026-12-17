@@ -38,6 +38,7 @@ iree_cc_library(
     hexagon_rt_library
   HDRS
     "async_runtime.h"
+    "dma.h"
     "memref_copy.h"
     "profiler.h"
     "vtcm_partition.h"

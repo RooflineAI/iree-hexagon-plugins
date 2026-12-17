@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Copyright 2026 RooflineAI GmbH
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Runs the hermetic toolchain's llvm-cov for `bazel coverage` (see .bazelrc).
+# Bazel's coverage collector runs from the execroot, where :coverage_support
+# stages the tool under the toolchain repo, whose name includes the LLVM
+# version.
+tools=(external/llvm++_repo_rules+llvm-toolchain-minimal-*/bin/llvm-cov)
+exec "${tools[0]}" "$@"

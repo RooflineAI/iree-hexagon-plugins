@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Copyright 2026 RooflineAI GmbH
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Runs the hermetic toolchain's llvm-profdata for `bazel coverage` (see .bazelrc).
+# Bazel's coverage collector runs from the execroot, where :coverage_support
+# stages the tool under the toolchain repo, whose name includes the LLVM
+# version.
+tools=(external/llvm++_repo_rules+llvm-toolchain-minimal-*/bin/llvm-profdata)
+# The toolchain's llvm-profdata, a symlink to its multicall `llvm` binary,
+# drops the first argument after the subcommand: `merge -o out in.profraw`
+# reads `out` as an input and writes no output. Bazel's coverage collector runs
+# `merge -output <file> <profraw files>`, so put `--sparse` first for the tool
+# to drop. Should a fixed tool read it, the report doesn't change: `--sparse`
+# leaves functions that never ran out of the merged profile, and llvm-cov
+# reports a function that isn't in the profile as not run, as it would with
+# zero counts.
+if [[ "${1:-}" == merge ]]; then
+  set -- merge --sparse "${@:2}"
+fi
+exec "${tools[0]}" "$@"

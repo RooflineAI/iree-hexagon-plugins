@@ -18,7 +18,7 @@ config.name = "IREE"
 config.suffixes = [".mlir", ".txt"]
 config.test_format = lit.formats.ShTest()
 # Forward all IREE environment variables
-passthrough_env_vars = ["VK_ICD_FILENAMES"]
+passthrough_env_vars = ["VK_ICD_FILENAMES", "LLVM_PROFILE_FILE"]
 config.environment.update(
     {
         k: v

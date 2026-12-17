@@ -1,0 +1,83 @@
+diff --git a/build_tools/bazel/lit_test.bzl b/build_tools/bazel/lit_test.bzl
+index 35a5019574..84bd0884bb 100644
+--- a/build_tools/bazel/lit_test.bzl
++++ b/build_tools/bazel/lit_test.bzl
+@@ -41,6 +41,11 @@ def _tools_on_path_impl(ctx):
+         DefaultInfo(runfiles = ctx.runfiles(
+             symlinks = runfiles_symlinks,
+         ).merge(runfiles)),
++        # Passes on the tools' instrumented files for `bazel coverage`.
++        coverage_common.instrumented_files_info(
++            ctx,
++            dependency_attributes = ["srcs"],
++        ),
+     ]
+ 
+ _tools_on_path = rule(
+diff --git a/build_tools/bazel/native_binary.bzl b/build_tools/bazel/native_binary.bzl
+index e30787c573..fd237486f0 100644
+--- a/build_tools/bazel/native_binary.bzl
++++ b/build_tools/bazel/native_binary.bzl
+@@ -57,7 +57,17 @@ def _native_test_impl(ctx):
+         key: ctx.expand_location(value, ctx.attr.data)
+         for key, value in ctx.attr.env.items()
+     }
+-    return [default_info, testing.TestEnvironment(expanded_env)]
++    # Lets `bazel coverage` collect coverage from the instrumented binaries the
++    # test runs, e.g. the tools a lit test invokes.
++    instrumented_files_info = coverage_common.instrumented_files_info(
++        ctx,
++        dependency_attributes = ["src", "data"],
++    )
++    return [
++        default_info,
++        testing.TestEnvironment(expanded_env),
++        instrumented_files_info,
++    ]
+ 
+ # We have to manually set "env" on the test rule because the builtin one is only
+ # available in native rules. See
+@@ -93,11 +103,29 @@ _TEST_ATTRS = {
+                       " https://docs.bazel.build/versions/main/be/common-definitions.html#test.env",
+             ),
+         ),
++        # Coverage collection, as in cc_test.
++        (
++            "_lcov_merger",
++            attr.label(
++                cfg = "exec",
++                default = configuration_field(fragment = "coverage", name = "output_generator"),
++                executable = True,
++            ),
++        ),
++        (
++            "_collect_cc_coverage",
++            attr.label(
++                cfg = "exec",
++                default = "@rules_cc//cc/coverage:collect_cc_coverage",
++                executable = True,
++            ),
++        ),
+     ]
+ }
+ 
+ native_test = rule(
+     implementation = _native_test_impl,
+     attrs = _TEST_ATTRS,
++    fragments = ["coverage"],
+     test = True,
+ )
+diff --git a/compiler/src/iree/compiler/API/BUILD.bazel b/compiler/src/iree/compiler/API/BUILD.bazel
+index d63bd3832f..01db6004a2 100644
+--- a/compiler/src/iree/compiler/API/BUILD.bazel
++++ b/compiler/src/iree/compiler/API/BUILD.bazel
+@@ -57,6 +57,9 @@ iree_compiler_cc_library(
+ iree_compiler_cc_library(
+     name = "SharedImpl",
+     srcs = ["//lib:IREECompiler"],
++    # Also as data: `bazel coverage` doesn't look through srcs for the
++    # library's instrumented sources.
++    data = ["//lib:IREECompiler"],
+     tags = ["skip-bazel_to_cmake"],
+ )
+ 

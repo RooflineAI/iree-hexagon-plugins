@@ -87,9 +87,28 @@ verifyStaticKernelCall(Operation *op, const CallT &call,
   return success();
 }
 
+LogicalResult verifyInPlaceGrid(Operation *op, Value grid, int64_t rows,
+                                int64_t cols) {
+  if (!isHmxInPlaceGrid(cast<MemRefType>(grid.getType()), rows, cols))
+    return op->emitOpError("requires a contiguous f16 HMX grid matching the "
+                           "logical extents within the in-place kernel limit");
+  return verifyHmxBufferInVTCM(op, grid, "tile");
+}
+
 } // namespace
 
 LogicalResult HmxPackOp::verify() {
+  if (!getDest()) {
+    if (getDim() > 1)
+      return emitOpError("dim must be 0 or 1");
+    if (!getRows() || !getCols())
+      return emitOpError("in-place packing requires logical rows and cols");
+    return verifyInPlaceGrid(getOperation(), getSource(), *getRows(),
+                             *getCols());
+  }
+  if (getRows() || getCols())
+    return emitOpError("packing into a separate destination derives rows and "
+                       "cols from the source");
   auto sourceType = cast<MemRefType>(getSource().getType());
   auto destType = cast<MemRefType>(getDest().getType());
   if (failed(verifyHmxPackContract(getOperation(), sourceType, destType,
@@ -104,8 +123,19 @@ LogicalResult HmxPackOp::verify() {
 }
 
 LogicalResult TensorHmxPackOp::verify() {
-  return verifyHmxPackContract(getOperation(), getSource().getType(),
-                               getDest().getType(), getDim());
+  auto src = getSource().getType();
+  auto dest = getDest().getType();
+  if (failed(verifyHmxPackContract(getOperation(), src, dest, getDim())))
+    return failure();
+  if (getStageInPlace()) {
+    auto grid = MemRefType::get(dest.getShape(), dest.getElementType());
+    auto matrix = src.getShape().take_back(2);
+    if (!src.hasStaticShape() ||
+        !isHmxInPlaceGrid(grid, matrix[getDim()], matrix[1 - getDim()]))
+      return emitOpError("stage_in_place requires a static logical matrix and "
+                         "its exact padded in-place grid");
+  }
+  return success();
 }
 
 LogicalResult HmxMatmulOp::verify() {
@@ -131,6 +161,17 @@ LogicalResult TensorHmxMatmulOp::verify() {
 }
 
 LogicalResult HmxUnpackOp::verify() {
+  if (!getDest()) {
+    if (getMode() != HmxReadoutMode::Overwrite)
+      return emitOpError("in-place unpacking requires overwrite mode");
+    if (!getRows() || !getCols())
+      return emitOpError("in-place unpacking requires logical rows and cols");
+    return verifyInPlaceGrid(getOperation(), getSource(), *getRows(),
+                             *getCols());
+  }
+  if (getRows() || getCols())
+    return emitOpError("unpacking into a separate destination derives rows and "
+                       "cols from the destination");
   auto sourceType = cast<MemRefType>(getSource().getType());
   auto destType = cast<MemRefType>(getDest().getType());
   if (failed(verifyHmxUnpackContract(getOperation(), sourceType, destType)) ||
@@ -229,7 +270,9 @@ void HmxPackOp::getEffects(
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
         &effects) {
   addReadEffect(&getSourceMutable(), effects);
-  addWriteEffect(&getDestMutable(), effects);
+  // The write targets the last operand in both forms: dest when present,
+  // otherwise the same grid that supplies the compact input.
+  addWriteEffect(&getOperation()->getOpOperands().back(), effects);
 }
 
 void HmxMatmulOp::getEffects(
@@ -244,11 +287,10 @@ void HmxUnpackOp::getEffects(
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
         &effects) {
   addReadEffect(&getSourceMutable(), effects);
-  // Only accumulate mode reads the destination.
-  if (getMode() == HmxReadoutMode::Accumulate) {
-    addReadEffect(&getDestMutable(), effects);
-  }
-  addWriteEffect(&getDestMutable(), effects);
+  OpOperand *output = &getOperation()->getOpOperands().back();
+  if (getDest() && getMode() == HmxReadoutMode::Accumulate)
+    addReadEffect(output, effects);
+  addWriteEffect(output, effects);
 }
 
 namespace {
@@ -309,6 +351,10 @@ bool isVTCMTensor(Value value) {
         return false;
       }
       value = init->get();
+      continue;
+    }
+    if (auto pack = value.getDefiningOp<TensorHmxPackOp>()) {
+      value = pack.getDest();
       continue;
     }
     return value.getDefiningOp<VTCMEmptyOp>() ||

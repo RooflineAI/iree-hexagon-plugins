@@ -78,6 +78,10 @@ def HexagonConvertMatmulToHmxPass :
       and before HMX tile-grid tiling, so operands are slices of values staged
       into VTCM. Static, ragged, and bounded dynamic dimensions are padded to
       complete HMX tiles by the pack kernels. Results may be f16 or f32.
+      Consumes pack_in_staging_buffer on the original matmul. Each listed input must
+      have a private staging copy. Its source feeds a tensor_pack marked
+      stage_in_place outside the HMX loop. Bufferization copies into the
+      compact prefix of its padded VTCM destination and packs there in place.
       Decides each read-out's mode: with a +0.0 fill init and K whole, an f32
       result is overwritten and a result only rounded to f16 is narrowed (its
       truncf absorbed), the fill erased; otherwise it accumulates.

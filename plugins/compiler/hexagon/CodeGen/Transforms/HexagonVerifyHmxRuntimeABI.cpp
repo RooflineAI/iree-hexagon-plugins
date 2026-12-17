@@ -175,6 +175,9 @@ LogicalResult verifyUnpackKernelContract(IREE::Hexagon::HmxUnpackOp op) {
 // which also requires the grid to cover the source's proven extents.
 LogicalResult verifyPackRuntimePreconditions(IREE::Hexagon::HmxPackOp op,
                                              DataFlowSolver &solver) {
+  if (!op.getDest())
+    return verifyRuntimeBufferPlacementAndAlignment(
+        op, op.getSource(), "tile", IREE::Hexagon::kHmxAlignment, solver);
   if (failed(verifyRuntimeBufferPlacementAndAlignment(
           op, op.getSource(), "source", /*requiredAlignment=*/2, solver)) ||
       failed(verifyRuntimeBufferPlacementAndAlignment(
@@ -196,6 +199,9 @@ LogicalResult verifyPackRuntimePreconditions(IREE::Hexagon::HmxPackOp op,
 // destination's proven extents.
 LogicalResult verifyUnpackRuntimePreconditions(IREE::Hexagon::HmxUnpackOp op,
                                                DataFlowSolver &solver) {
+  if (!op.getDest())
+    return verifyRuntimeBufferPlacementAndAlignment(
+        op, op.getSource(), "tile", IREE::Hexagon::kHmxAlignment, solver);
   auto sourceType = cast<MemRefType>(op.getSource().getType());
   auto destType = cast<MemRefType>(op.getDest().getType());
   int64_t elementBytes =

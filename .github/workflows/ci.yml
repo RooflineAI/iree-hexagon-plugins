@@ -101,113 +101,11 @@ jobs:
           unzip -q build-artifacts/hexagon_compiler_x86_64_linux.zip \
             -d build-artifacts/hexagon_compiler_x86_64_linux
           ls -lR build-artifacts
-      - &install_pinned_platform_tools
-        name: Install pinned platform-tools
-        env:
-          PLATFORM_TOOLS_VERSION: "37.0.1"
-          PLATFORM_TOOLS_SHA256: d230f13842f60f782a8645f9c813f8f845bf36089ea7289f28c48f17979313f1
-        run: |
-          # Deliberately NOT `sdkmanager --install platform-tools`, which always
-          # fetches the newest release. adb refuses to work across a
-          # client/server version gap: on mismatch the client kills the server
-          # and starts its own. Harmless when both live on one machine, fatal
-          # here, where the server runs on the phone rig at the far end of the
-          # tunnel and cannot be restarted from this job. It would also take the
-          # phone away from every other job until systemd restarted it.
-          # Keep in lockstep with platform_tools_version in provision-servers,
-          # ansible/inventory/group_vars/phone_public.yml.
-          zip="platform-tools_r${PLATFORM_TOOLS_VERSION}-linux.zip"
-          curl -fsSLO "https://dl.google.com/android/repository/${zip}"
-          echo "${PLATFORM_TOOLS_SHA256}  ${zip}" | sha256sum -c -
-          unzip -q "${zip}" -d "${RUNNER_TEMP}"
-          # Appended last so it precedes the SDK's own copy on PATH.
-          echo "${RUNNER_TEMP}/platform-tools" >> "$GITHUB_PATH"
-      - &verify_android
-        name: Verify Android
-        run: |
-          adb version
-          echo "$ANDROID_NDK_HOME"
-          ls "$ANDROID_NDK_HOME"
-      - &join_phone_overlay
-        name: Join the phone overlay
+      - name: Set up the phone
         if: env.PHONE_ACCESS == 'true'
-        env:
-          TS_AUTHKEY: ${{ secrets.HEADSCALE_AUTHKEY }}
-        run: |
-          if [ -z "$TS_AUTHKEY" ]; then
-            echo "::error::HEADSCALE_AUTHKEY is unset, so this job cannot reach the phone. See the comment below this check for how to mint it."
-            exit 1
-          fi
-          curl -fsSL https://tailscale.com/install.sh | sh
-
-          # The key is ephemeral, so this node deletes itself on disconnect and
-          # the control plane does not accumulate one dead node per CI run.
-          #
-          # HEADSCALE_AUTHKEY EXPIRES 2027-08-25.
-          #
-          # Nothing warns before that date. The join below simply starts
-          # failing, and it looks like a network fault rather than an expiry.
-          # To renew, on vpn.cloud.rfldev.de, and then UPDATE THE DATE ABOVE:
-          #   headscale preauthkeys create --user 4 --tags tag:gha-runner \
-          #     --ephemeral --reusable --expiration 8760h
-          #   gh secret set HEADSCALE_AUTHKEY --repo RooflineAI/iree-hexagon-plugins
-          # --accept-dns=false: we address the rig by its literal overlay IP, so
-          # there is nothing to gain from MagicDNS, and hosted runners already
-          # carry enough search domains that setting it fails noisily with
-          # "Too many search domains per link". Leaving the runner's resolver
-          # alone avoids an alarming log line that means nothing.
-          if ! sudo tailscale up \
-            --login-server=https://vpn.cloud.rfldev.de \
-            --authkey="$TS_AUTHKEY" \
-            --accept-dns=false \
-            --hostname="gha-${GITHUB_RUN_ID}"; then
-            echo "::error::Could not join the overlay. The most likely cause is an expired HEADSCALE_AUTHKEY, which was due to lapse on 2027-08-25. Re-mint it and update the date in .github/workflows/ci.yml; the exact commands are in the comment above this step."
-            exit 1
-          fi
-          tailscale status
-      - &point_adb_at_phone_rig
-        name: Point adb at the phone rig
-        if: env.PHONE_ACCESS == 'true'
-        run: |
-          # The rig runs the adb server; this job must never start its own.
-          # ANDROID_SERIAL is redundant with a single phone attached and becomes
-          # load-bearing the moment a second one is.
-          echo "ADB_SERVER_SOCKET=tcp:100.64.0.2:5037" >> "$GITHUB_ENV"
-          echo "ANDROID_SERIAL=2c82b852" >> "$GITHUB_ENV"
-          # The rig is ~220 ms away over the tailnet (OPS-1076). A single adb
-          # push flow under CUBIC collapses on any loss there (1.7 to 10.7 MB/s
-          # observed); BBR holds 26 MB/s, and the larger buffers cover the
-          # bandwidth-delay product.
-          sudo sysctl -w net.ipv4.tcp_congestion_control=bbr net.core.default_qdisc=fq
-          sudo sysctl -w net.ipv4.tcp_wmem="4096 131072 16777216" net.ipv4.tcp_rmem="4096 131072 16777216"
-      - &check_phone_reachable
-        name: Check the phone is reachable
-        if: env.PHONE_ACCESS == 'true'
-        run: |
-          adb devices -l
-          # Reading the two failure modes: `unauthorized` means the phone has
-          # dropped its trust of the rig's key and someone has to tap Always
-          # allow on the device itself; `device not found` means something on
-          # the rig is holding the phone's USB interface, usually a stray adb
-          # server left behind by a bare `adb` command run there.
-          adb shell getprop ro.product.model
-      - &clean_old_files_on_phone
-        name: Clean old files on phone
-        if: env.PHONE_ACCESS == 'true'
-        run: |
-          integration_tests/device/tools/clean_phone.sh
-      - &install_uv
-        name: Install UV
-        if: env.PHONE_ACCESS == 'true'
-        uses: astral-sh/setup-uv@v3
+        uses: ./.github/actions/phone-setup
         with:
-          python-version: "3.11"
-          enable-cache: false
-      - &setup_test_env
-        name: Setup environment for integration tests
-        if: env.PHONE_ACCESS == 'true'
-        run: |
-          build_tools/create_test_venv.sh
+          headscale-authkey: ${{ secrets.HEADSCALE_AUTHKEY }}
       - &disk_usage_before_tests
         name: Disk usage before integration tests
         run: df -h / /tmp
@@ -262,14 +160,29 @@ jobs:
         # cases under 0.1 s varied by at most 5 ms (the times are rounded to
         # the millisecond). The baseline is the average of each case over
         # the last --num-recent-runs nightly runs, which also give the spread.
+        # The bisect reruns slow cases with the same thresholds: keep them in
+        # sync with the defaults of build_tools/ci/nightly_bisect.py run.
         run: |
           .venv/bin/python -m integration_tests.perf_compare \
           --current pytest-output.log \
+          --json-out perf-fails.json \
           --num-recent-runs 5 \
           --max-runs-searched 10 \
           --warn-percent 5 \
           --fail-percent 10 \
           --min-delta-s 0.005
+      - &upload_test_output
+        name: Upload test output
+        # For the bisect, which reruns what failed here.
+        if: ${{ !cancelled() && hashFiles('pytest-output.log') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.job }}-output
+          path: |
+            pytest-output.log
+            perf-fails.json
+          if-no-files-found: ignore
+          retention-days: 1
   build-bazel:
     needs:
       - pre-commit
@@ -281,22 +194,7 @@ jobs:
       - name: Update submodules
         run: |
           build_tools/update_submodules.py
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: "platform-tools"
-      - name: Install NDK 28
-        run: |
-          sdkmanager --install "ndk;28.2.13676358"
-          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
-      - name: Setup bazel
-        uses: bazel-contrib/setup-bazel@0.15.0
-        with:
-          bazelisk-cache: true
-          # One cache for PRs and the nightly: GitHub lets PRs read the caches
-          # that the nightly writes on main.
-          disk-cache: build
-          repository-cache: true
+      - uses: ./.github/actions/bazel-setup
       - name: Build, package, test
         run: |
           build_tools/bazel/build_and_package.sh
@@ -339,19 +237,17 @@ jobs:
           name: test-tools-bazel
           path: test-tools
       - *prep_build_artifacts
-      - *install_pinned_platform_tools
-      - *verify_android
-      - *join_phone_overlay
-      - *point_adb_at_phone_rig
-      - *check_phone_reachable
-      - *clean_old_files_on_phone
-      - *install_uv
-      - *setup_test_env
+      - name: Set up the phone
+        if: env.PHONE_ACCESS == 'true'
+        uses: ./.github/actions/phone-setup
+        with:
+          headscale-authkey: ${{ secrets.HEADSCALE_AUTHKEY }}
       - *disk_usage_before_tests
       - *integration_tests
       - *disk_usage_after_tests
       - *leave_overlay
       - *performance_check
+      - *upload_test_output
   gatekeeper:
     needs:
       - pre-commit

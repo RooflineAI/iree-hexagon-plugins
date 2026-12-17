@@ -1,0 +1,23 @@
+name: Set up the Bazel build
+description: >-
+  Android SDK, NDK and Bazel with its caches, as the Bazel build needs them. Used by build-bazel in ci.yml and the bisect in nightly.yml.
+runs:
+  using: composite
+  steps:
+    - name: Set up Android SDK
+      uses: android-actions/setup-android@v4
+      with:
+        packages: "platform-tools"
+    - name: Install NDK 28
+      shell: bash
+      run: |
+        sdkmanager --install "ndk;28.2.13676358"
+        echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
+    - name: Setup bazel
+      uses: bazel-contrib/setup-bazel@0.15.0
+      with:
+        bazelisk-cache: true
+        # One cache for PRs and the nightly: GitHub lets PRs read the caches
+        # that the nightly writes on main.
+        disk-cache: build
+        repository-cache: true

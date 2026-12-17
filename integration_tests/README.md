@@ -385,7 +385,9 @@ job of the latest completed nightly runs (`.github/workflows/nightly.yml`), in a
 step of its own after the tests:
 `perf_compare.py` parses the `-rA` output of the session, the `run:` line under `timings:` of each passed test (or the `prefill:` and `decode_per_token:` lines under `generation timings:` of a token-generation test), and reads the earlier nightly runs' output from their GitHub logs with `gh`.
 When no time can be found for any passed test, the check fails.
-A case slower than the fail threshold in the nightly holds back the release.
+A case slower than the fail threshold in the nightly holds back the release,
+and the nightly's bisect (`build_tools/ci/nightly_bisect.py`) finds the commit
+that slowed it down, like a failed test.
 
 The time is one invocation of the function, as `iree-benchmark-module` measures
 it on the device (`--benchmark_min_time=1x`), without starting the process or

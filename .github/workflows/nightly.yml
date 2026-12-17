@@ -1,5 +1,7 @@
 # The full suite on main HEAD, once a night if main changed. It feeds the
 # release and the performance baseline (perf_compare.py reads these runs).
+# When a test fails, bisect finds the first commit that broke it, and
+# act-on-bisect restores main to the commit before it.
 name: nightly
 on:
   schedule:
@@ -11,6 +13,14 @@ on:
         description: Run even if this commit was tested by an earlier nightly
         type: boolean
         default: false
+      act:
+        description: Restore main, comment and open reland PRs; otherwise only print what it would do
+        type: boolean
+        default: false
+      good_sha:
+        description: Bisect from this commit instead of the latest release's
+        type: string
+        default: ""
 concurrency:
   group: nightly
   cancel-in-progress: false
@@ -61,6 +71,7 @@ jobs:
   release:
     # Waits for all of CI, including the performance check, so a failing
     # CMake build, test or performance case also holds back the release.
+    # The bisect uses the latest release's commit as the last good one.
     # A manual run on another branch tests it, but releases nothing.
     needs:
       - ci
@@ -87,3 +98,114 @@ jobs:
             --target "${git_hash}" \
             --title "v${version}" \
             --notes "git hash ${git_hash}, github run id ${{ github.run_id }}"
+  # When a test job failed, `git bisect run` finds the first commit at which
+  # what failed fails, building each commit it tests. See
+  # build_tools/ci/nightly_bisect.py.
+  bisect:
+    needs:
+      - ci
+    if: ${{ always() && needs.ci.result == 'failure' }}
+    # Builds like the build jobs and reaches the phone like the test jobs.
+    runs-on:
+      group: qualcomm
+      labels: qc-large
+    # A step builds (Bazel 7-10 min, CMake 18-31 min) and reruns what failed.
+    # About log2(commits) steps. A build that fails or takes over 60 min
+    # stops the bisect.
+    timeout-minutes: 300
+    # The phone lock of the test jobs in ci.yml. Held for the whole bisect,
+    # builds included: it runs at night.
+    concurrency:
+      group: phone-1
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      # Downloads the nightly's build and test output, reads the baseline.
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # git bisect checks out the commits between the last good one and HEAD.
+          fetch-depth: 0
+      - name: Download test output
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test-*-output
+          path: test-output
+      - uses: ./.github/actions/bazel-setup
+      - uses: ./.github/actions/phone-setup
+        with:
+          headscale-authkey: ${{ secrets.HEADSCALE_AUTHKEY }}
+      - name: Bisect
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN_CI }}
+          GH_TOKEN: ${{ github.token }}
+          GOOD_SHA: ${{ inputs.good_sha }}
+        run: |
+          .venv/bin/python build_tools/ci/nightly_bisect.py run \
+            --logs-in test-output \
+            --bad "${GITHUB_SHA}" ${GOOD_SHA:+--good "${GOOD_SHA}"}
+      - name: Leave the overlay
+        if: always()
+        run: sudo tailscale logout || true
+      - name: Upload bisect result
+        uses: actions/upload-artifact@v4
+        with:
+          name: bisect-result
+          path: bisect-result.json
+          retention-days: 7
+      - name: Upload bisect logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bisect-logs
+          path: bisect-logs
+          if-no-files-found: ignore
+          retention-days: 7
+  act-on-bisect:
+    needs:
+      - bisect
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      actions: read
+    env:
+      # Scheduled runs act; manual runs only when asked to.
+      ACT: ${{ github.event_name == 'schedule' || inputs.act }}
+    steps:
+      # The bot's token: it may push to main past the ruleset (it is a bypass
+      # actor there), and PRs it opens run CI, unlike ones opened with
+      # GITHUB_TOKEN.
+      - name: Get the bot's token
+        id: app-token
+        if: env.ACT == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.CI_BOT_APP_ID }}
+          private-key: ${{ secrets.CI_BOT_PRIVATE_KEY }}
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token || github.token }}
+      - name: Download bisect result
+        uses: actions/download-artifact@v4
+        with:
+          name: bisect-result
+      - name: Restore main, comment on the PRs, open relands
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          if [ "${ACT}" = true ]; then
+            user_id=$(gh api "/users/${APP_SLUG}%5Bbot%5D" --jq .id)
+            git config user.name "${APP_SLUG}[bot]"
+            git config user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+            python3 build_tools/ci/nightly_act.py --result bisect-result.json
+          else
+            # The restore commit is still made locally, and needs an author.
+            git config user.name "nightly dry run"
+            git config user.email "nightly-dry-run@invalid"
+            python3 build_tools/ci/nightly_act.py --result bisect-result.json --dry-run
+          fi

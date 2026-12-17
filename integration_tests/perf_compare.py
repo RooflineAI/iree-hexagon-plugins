@@ -407,6 +407,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         required=True,
         help="how many runs to look through for --num-recent-runs to find completed runs",
     )
+    parser.add_argument(
+        "--json-out",
+        type=Path,
+        help="write the ids of the cases slower than the fail threshold to this "
+        "file, as a JSON list",
+    )
     parser.add_argument("--warn-percent", type=float, required=True)
     parser.add_argument("--fail-percent", type=float, required=True)
     parser.add_argument(
@@ -463,7 +469,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     rows = compare(current, recent_runs, thresholds)
     print(_format_table(rows, recent_runs))
     _annotate(rows)
-    return 1 if any(row.verdict is Verdict.FAIL for row in rows) else 0
+    failed = [row.case_id for row in rows if row.verdict is Verdict.FAIL]
+    if args.json_out is not None:
+        args.json_out.write_text(json.dumps(failed) + "\n")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

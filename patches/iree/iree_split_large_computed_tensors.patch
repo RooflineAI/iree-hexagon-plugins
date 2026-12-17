@@ -1,0 +1,1263 @@
+diff --git a/compiler/src/iree/compiler/GlobalOptimization/BUILD.bazel b/compiler/src/iree/compiler/GlobalOptimization/BUILD.bazel
+index 508af2e718..76642b9245 100644
+--- a/compiler/src/iree/compiler/GlobalOptimization/BUILD.bazel
++++ b/compiler/src/iree/compiler/GlobalOptimization/BUILD.bazel
+@@ -105,6 +105,7 @@ iree_compiler_cc_library(
+         "RaiseSpecialOps.cpp",
+         "RemoveZeroExtentTensors.cpp",
+         "SimplifyPackUnpack.cpp",
++        "SplitLargeComputedTensors.cpp",
+         "SplitLargeConstants.cpp",
+         "TransposePropagationPatterns.cpp",
+         "Utils.cpp",
+diff --git a/compiler/src/iree/compiler/GlobalOptimization/CMakeLists.txt b/compiler/src/iree/compiler/GlobalOptimization/CMakeLists.txt
+index 5b5afe64dd..1dd6b3817c 100644
+--- a/compiler/src/iree/compiler/GlobalOptimization/CMakeLists.txt
++++ b/compiler/src/iree/compiler/GlobalOptimization/CMakeLists.txt
+@@ -99,6 +99,7 @@ iree_cc_library(
+     "RaiseSpecialOps.cpp"
+     "RemoveZeroExtentTensors.cpp"
+     "SimplifyPackUnpack.cpp"
++    "SplitLargeComputedTensors.cpp"
+     "SplitLargeConstants.cpp"
+     "TransposePropagationPatterns.cpp"
+     "Utils.cpp"
+diff --git a/compiler/src/iree/compiler/GlobalOptimization/Passes.cpp b/compiler/src/iree/compiler/GlobalOptimization/Passes.cpp
+index 0732ce9096..ee29d726f2 100644
+--- a/compiler/src/iree/compiler/GlobalOptimization/Passes.cpp
++++ b/compiler/src/iree/compiler/GlobalOptimization/Passes.cpp
+@@ -244,6 +244,13 @@ void buildGlobalOptimizationPassPipeline(
+   // constant is read by the op that indexes it, and before constant
+   // expressions are hoisted and evaluated into new globals.
+   mainPassManager.addPass(GlobalOptimization::createSplitLargeConstantsPass());
++  // Likewise for tensors computed at run time. After the constants, whose split
++  // does not look through the slices this creates, and before data tiling,
++  // which puts pack and unpack ops between the ops that are split together.
++  FunctionLikeNest(mainPassManager)
++      .addPass(createSplitLargeComputedTensorsPass)
++      .addPass(IREE::Flow::createCanonicalizePass)
++      .addPass(mlir::createCSEPass);
+ 
+   // Enable data tiling after they are in a canonical form.
+   if (transformOptions.earlyDataTiling) {
+diff --git a/compiler/src/iree/compiler/GlobalOptimization/Passes.td b/compiler/src/iree/compiler/GlobalOptimization/Passes.td
+index 11cae12f5c..c2ae839c5e 100644
+--- a/compiler/src/iree/compiler/GlobalOptimization/Passes.td
++++ b/compiler/src/iree/compiler/GlobalOptimization/Passes.td
+@@ -395,6 +395,44 @@ def SplitLargeConstantsPass :
+   ];
+ }
+ 
++def SplitLargeComputedTensorsPass :
++    InterfacePass<"iree-global-opt-split-large-computed-tensors", "mlir::FunctionOpInterface"> {
++  let summary = "Splits computed tensors larger than the max allocation size into shards.";
++  let description = [{
++    The counterpart of `iree-global-opt-split-large-constants` for tensors
++    computed at run time. Collects the ops connected through values whose
++    storage exceeds the max allocation size, finds a dimension that is parallel
++    in all of them, and tiles them along it, so that only single shards of the
++    oversized values are allocated. Only the results of the ops that end the
++    group, which fit into one allocation, are materialized as a whole.
++
++    This bounds the size of each allocation, not the peak memory: the scheduler
++    may still run the end of one shard concurrently with the start of the next.
++
++    Up to `max-unrolled-shards` shards are written out one after the other.
++    With more shards they remain a loop on the host, which keeps the program
++    size independent of the number of shards.
++
++    Groups without such a dimension, or with a dynamic shape on any of their
++    ops, are left unchanged with a warning, as are oversized results of ops
++    other than linalg ops and softmax. Values that are dynamic themselves are
++    ignored, as their size is not known at compile time.
++  }];
++  let options = [
++    Option<"maxUnrolledShards", "max-unrolled-shards", "int64_t",
++           /*default=*/"16",
++           "Keeps a loop over the shards if there are more than this many.">,
++  ];
++  let dependentDialects = [
++    "mlir::affine::AffineDialect",
++    "mlir::arith::ArithDialect",
++    "mlir::linalg::LinalgDialect",
++    "mlir::scf::SCFDialect",
++    "mlir::tensor::TensorDialect",
++    "IREE::Stream::StreamDialect",
++  ];
++}
++
+ def GlobalLoopInvariantCodeMotionPass : InterfacePass<"iree-global-opt-loop-invariant-code-motion", "mlir::FunctionOpInterface"> {
+   let summary = "Hoist loop invariants out of loops with zero-trip-check.";
+ }
+diff --git a/compiler/src/iree/compiler/GlobalOptimization/SplitLargeComputedTensors.cpp b/compiler/src/iree/compiler/GlobalOptimization/SplitLargeComputedTensors.cpp
+new file mode 100644
+index 0000000000..1c3812f930
+--- /dev/null
++++ b/compiler/src/iree/compiler/GlobalOptimization/SplitLargeComputedTensors.cpp
+@@ -0,0 +1,588 @@
++// Copyright 2026 The IREE Authors
++//
++// Licensed under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++
++#include "iree/compiler/Dialect/Stream/IR/StreamDialect.h"
++#include "iree/compiler/Dialect/Stream/IR/StreamTypes.h"
++#include "iree/compiler/Dialect/Util/IR/UtilTypes.h"
++#include "iree/compiler/GlobalOptimization/Passes.h"
++#include "llvm/ADT/STLExtras.h"
++#include "llvm/ADT/ScopeExit.h"
++#include "llvm/ADT/SetVector.h"
++#include "llvm/Support/Debug.h"
++#include "mlir/Dialect/Affine/IR/AffineOps.h"
++#include "mlir/Dialect/Arith/IR/Arith.h"
++#include "mlir/Dialect/Linalg/IR/Linalg.h"
++#include "mlir/Dialect/Linalg/Utils/Utils.h"
++#include "mlir/Dialect/SCF/IR/SCF.h"
++#include "mlir/Dialect/Tensor/IR/Tensor.h"
++#include "mlir/Interfaces/FunctionInterfaces.h"
++#include "mlir/Interfaces/TilingInterface.h"
++
++#define DEBUG_TYPE "iree-global-opt-split-large-computed-tensors"
++
++namespace mlir::iree_compiler::GlobalOptimization {
++
++#define GEN_PASS_DEF_SPLITLARGECOMPUTEDTENSORSPASS
++#include "iree/compiler/GlobalOptimization/Passes.h.inc"
++
++namespace {
++
++/// Ops connected through oversized computed values, in program order. `values`
++/// are all values that exist only one shard at a time: the oversized ones and
++/// smaller ones used only inside the group. `sinks` are the ops whose results
++/// are used outside and are materialized as a whole.
++struct Group {
++  SmallVector<Operation *> ops;
++  llvm::SetVector<Value> values;
++  llvm::SetVector<Operation *> sinks;
++};
++
++struct SplitPlan {
++  /// The loop of each op that indexes the split dimension.
++  llvm::SmallDenseMap<Operation *, unsigned> loops;
++  int64_t extent = 0;
++  int64_t shardExtent = 0;
++  int64_t getNumShards() const { return extent / shardExtent; }
++};
++
++static bool isSupportedOp(Operation *op) {
++  if (auto linalgOp = dyn_cast<linalg::LinalgOp>(op)) {
++    return linalgOp.hasPureTensorSemantics() && isa<TilingInterface>(op);
++  }
++  if (auto softmaxOp = dyn_cast<linalg::SoftmaxOp>(op)) {
++    return softmaxOp.hasPureTensorSemantics();
++  }
++  return false;
++}
++
++/// Returns whether `op`, which is not a supported op, stores its result in a
++/// new tensor. Reshapes and the like only alias their operand. A decomposed
++/// concatenation counts once, at the first slice inserted into the new tensor.
++static bool isUnsupportedProducer(Operation *op) {
++  if (auto insertOp = dyn_cast<tensor::InsertSliceOp>(op)) {
++    return isa_and_present<tensor::EmptyOp, linalg::FillOp>(
++        insertOp.getDest().getDefiningOp());
++  }
++  return isa<TilingInterface, tensor::ConcatOp, tensor::GenerateOp>(op);
++}
++
++/// The map from the loops of `op` to the dimensions of an operand or result.
++static AffineMap getOperandMap(Operation *op, OpOperand &operand) {
++  if (auto linalgOp = dyn_cast<linalg::LinalgOp>(op)) {
++    return linalgOp.getMatchingIndexingMap(&operand);
++  }
++  auto type = cast<RankedTensorType>(operand.get().getType());
++  return AffineMap::getMultiDimIdentityMap(type.getRank(), op->getContext());
++}
++
++static AffineMap getResultMap(Operation *op, OpResult result) {
++  return getOperandMap(
++      op, *cast<DestinationStyleOpInterface>(op).getTiedOpOperand(result));
++}
++
++static bool isParallelLoop(Operation *op, unsigned loop) {
++  if (auto linalgOp = dyn_cast<linalg::LinalgOp>(op)) {
++    return linalgOp.getIteratorTypesArray()[loop] ==
++           utils::IteratorType::parallel;
++  }
++  return cast<linalg::SoftmaxOp>(op).getDimension() != loop;
++}
++
++/// Returns the one dimension that `loop` indexes on its own, if there is one.
++static std::optional<unsigned> getIndexedDim(AffineMap map, unsigned loop) {
++  std::optional<unsigned> dim;
++  for (auto [index, expr] : llvm::enumerate(map.getResults())) {
++    if (!expr.isFunctionOfDim(loop)) {
++      continue;
++    }
++    if (dim || !isa<AffineDimExpr>(expr)) {
++      return std::nullopt;
++    }
++    dim = index;
++  }
++  return dim;
++}
++
++/// Returns whether an indexing map of `op` divides the index of `loop`, e.g.
++/// `d0 floordiv 4`. Such a loop can only be tiled by some sizes.
++static bool isDividedLoop(Operation *op, unsigned loop) {
++  auto linalgOp = dyn_cast<linalg::LinalgOp>(op);
++  if (!linalgOp) {
++    return false;
++  }
++  bool isDivided = false;
++  for (AffineMap map : linalgOp.getIndexingMapsArray()) {
++    map.walkExprs([&](AffineExpr expr) {
++      isDivided |=
++          llvm::is_contained({AffineExprKind::Mod, AffineExprKind::FloorDiv,
++                              AffineExprKind::CeilDiv},
++                             expr.getKind()) &&
++          expr.isFunctionOfDim(loop);
++    });
++  }
++  return isDivided;
++}
++
++/// Returns the bytes needed to store `value`, or 0 if they are not known: for
++/// dynamic shapes and for element types without a fixed storage size.
++static int64_t getStorageSize(Value value) {
++  auto type = dyn_cast<RankedTensorType>(value.getType());
++  if (!type || !type.hasStaticShape()) {
++    return 0;
++  }
++  Type elementType = type.getElementType();
++  if (auto complexType = dyn_cast<ComplexType>(elementType)) {
++    elementType = complexType.getElementType();
++  }
++  if (!elementType.isIntOrFloat() ||
++      IREE::Util::getTypeBitWidth(type.getElementType()) > 64) {
++    return 0;
++  }
++  return IREE::Util::getRoundedPhysicalStorageSize(type);
++}
++
++/// Follows `loop` of `start` through the values of the group to all its ops.
++/// Returns the loop of each op and the extent they share, or std::nullopt if
++/// the loop is not parallel everywhere or does not index exactly one dimension
++/// of every value. Sets `reason` if only an indexing map prevents the split.
++static std::optional<SplitPlan> propagateSplit(const Group &group,
++                                               Operation *start, unsigned loop,
++                                               std::string &reason) {
++  SplitPlan plan;
++  llvm::SmallDenseMap<Value, unsigned> dims;
++  SmallVector<Operation *> worklist = {start};
++  plan.loops[start] = loop;
++
++  auto assignLoop = [&](Operation *op, AffineMap map, unsigned dim) {
++    auto expr = dyn_cast<AffineDimExpr>(map.getResult(dim));
++    if (!expr) {
++      return false;
++    }
++    auto [it, inserted] = plan.loops.try_emplace(op, expr.getPosition());
++    if (inserted) {
++      worklist.push_back(op);
++    }
++    return it->second == expr.getPosition();
++  };
++  auto assignDim = [&](Value value, AffineMap map, unsigned opLoop) {
++    std::optional<unsigned> dim = getIndexedDim(map, opLoop);
++    if (!dim) {
++      return false;
++    }
++    auto [it, inserted] = dims.try_emplace(value, *dim);
++    if (!inserted) {
++      return it->second == *dim;
++    }
++    plan.extent = cast<RankedTensorType>(value.getType()).getDimSize(*dim);
++    auto result = cast<OpResult>(value);
++    if (!assignLoop(result.getOwner(), getResultMap(result.getOwner(), result),
++                    *dim)) {
++      return false;
++    }
++    return llvm::all_of(value.getUses(), [&](OpOperand &use) {
++      return assignLoop(use.getOwner(), getOperandMap(use.getOwner(), use),
++                        *dim);
++    });
++  };
++
++  while (!worklist.empty()) {
++    Operation *op = worklist.pop_back_val();
++    unsigned opLoop = plan.loops[op];
++    if (!isParallelLoop(op, opLoop)) {
++      return std::nullopt;
++    }
++    if (isDividedLoop(op, opLoop)) {
++      reason = "an indexing map divides the index of its parallel dimension";
++      return std::nullopt;
++    }
++    for (OpResult result : op->getResults()) {
++      AffineMap map = getResultMap(op, result);
++      if (group.values.contains(result) ? !assignDim(result, map, opLoop)
++                                        : !getIndexedDim(map, opLoop)) {
++        return std::nullopt;
++      }
++    }
++    for (OpOperand &operand : op->getOpOperands()) {
++      if (group.values.contains(operand.get()) &&
++          !assignDim(operand.get(), getOperandMap(op, operand), opLoop)) {
++        return std::nullopt;
++      }
++    }
++  }
++  if (plan.loops.size() != group.ops.size()) {
++    return std::nullopt;
++  }
++  return plan;
++}
++
++/// Picks the outermost loop of a sink that splits the whole group: the further
++/// out the split dimension, the more likely a shard is a contiguous byte range.
++/// Sets `reason` if there is none.
++static std::optional<SplitPlan> planSplit(const Group &group, int64_t maxSize,
++                                          std::string &reason) {
++  reason = "no parallel dimension reaches all ops that use it";
++  int64_t largest = 0;
++  for (Value value : group.values) {
++    largest = std::max(largest, getStorageSize(value));
++  }
++  Operation *sink = group.sinks.front();
++  unsigned numLoops = cast<TilingInterface>(sink).getLoopIteratorTypes().size();
++  for (unsigned loop = 0; loop < numLoops; ++loop) {
++    std::optional<SplitPlan> plan = propagateSplit(group, sink, loop, reason);
++    if (!plan || plan->extent <= 1) {
++      continue;
++    }
++    // Equal shards keep all shapes static and let the shards share code.
++    plan->shardExtent = std::min<int64_t>(
++        maxSize / llvm::divideCeil(largest, plan->extent), plan->extent);
++    while (plan->shardExtent > 0 && plan->extent % plan->shardExtent != 0) {
++      --plan->shardExtent;
++    }
++    if (plan->shardExtent != 0) {
++      return plan;
++    }
++    reason = "a single index of its parallel dimension is still too large";
++  }
++  return std::nullopt;
++}
++
++/// Computes the shard at `offset` of the whole group. Returns `dests`, one per
++/// result of the sinks, with the results of the shard inserted.
++static FailureOr<SmallVector<Value>>
++emitShard(RewriterBase &rewriter, const Group &group, const SplitPlan &plan,
++          OpFoldResult offset, ValueRange dests) {
++  llvm::SmallDenseMap<Value, Value> shards;
++  SmallVector<Value> results(dests);
++  unsigned nextResult = 0;
++  for (Operation *op : group.ops) {
++    auto tilingOp = cast<TilingInterface>(op);
++    SmallVector<OpFoldResult> offsets, sizes;
++    for (const Range &range : tilingOp.getIterationDomain(rewriter)) {
++      offsets.push_back(range.offset);
++      sizes.push_back(range.size);
++    }
++    unsigned loop = plan.loops.lookup(op);
++    offsets[loop] = offset;
++    sizes[loop] = rewriter.getIndexAttr(plan.shardExtent);
++    FailureOr<TilingResult> tiled =
++        tilingOp.getTiledImplementation(rewriter, offsets, sizes);
++    if (failed(tiled) || tiled->tiledOps.size() != 1) {
++      return op->emitError("failed to split along loop ") << loop;
++    }
++    Operation *tiledOp = tiled->tiledOps.front();
++    for (OpOperand &operand : tiledOp->getOpOperands()) {
++      auto sliceOp = operand.get().getDefiningOp<tensor::ExtractSliceOp>();
++      if (!sliceOp) {
++        continue;
++      }
++      OpBuilder::InsertionGuard guard(rewriter);
++      rewriter.setInsertionPoint(tiledOp);
++      Value source = sliceOp.getSource();
++      RankedTensorType type = sliceOp.getType();
++      Value replacement = shards.lookup(source);
++      if (!replacement) {
++        // Undefined and filled tensors are created per shard, not sliced.
++        auto fillOp = source.getDefiningOp<linalg::FillOp>();
++        if (!type.hasStaticShape() ||
++            (!fillOp && !source.getDefiningOp<tensor::EmptyOp>())) {
++          continue;
++        }
++        replacement = tensor::EmptyOp::create(
++            rewriter, op->getLoc(), type.getShape(), type.getElementType());
++        if (fillOp) {
++          replacement = linalg::FillOp::create(rewriter, fillOp.getLoc(),
++                                               fillOp.getInputs(), replacement)
++                            .getResult(0);
++        }
++      }
++      if (replacement.getType() != type) {
++        // The op reads only a part of the other dimensions, such as a strided
++        // convolution that does not reach the last row. Along the split
++        // dimension it reads the whole shard.
++        unsigned dim = *getIndexedDim(
++            getOperandMap(op, op->getOpOperand(operand.getOperandNumber())),
++            loop);
++        SmallVector<OpFoldResult> sliceOffsets = sliceOp.getMixedOffsets();
++        sliceOffsets[dim] = rewriter.getIndexAttr(0);
++        replacement = tensor::ExtractSliceOp::create(
++            rewriter, op->getLoc(), type, replacement, sliceOffsets,
++            sliceOp.getMixedSizes(), sliceOp.getMixedStrides());
++      }
++      rewriter.modifyOpInPlace(tiledOp, [&] { operand.set(replacement); });
++      if (sliceOp.use_empty()) {
++        rewriter.eraseOp(sliceOp);
++      }
++    }
++    rewriter.setInsertionPointAfter(tiledOp);
++    for (auto [index, value] : llvm::enumerate(tiled->tiledValues)) {
++      if (!group.sinks.contains(op)) {
++        shards[op->getResult(index)] = value;
++        continue;
++      }
++      SmallVector<OpFoldResult> resultOffsets, resultSizes;
++      if (failed(tilingOp.getResultTilePosition(rewriter, index, offsets, sizes,
++                                                resultOffsets, resultSizes))) {
++        return op->emitError("failed to compute the position of result ")
++               << index;
++      }
++      SmallVector<OpFoldResult> strides(resultOffsets.size(),
++                                        rewriter.getIndexAttr(1));
++      Value &dest = results[nextResult++];
++      dest = tensor::InsertSliceOp::create(rewriter, op->getLoc(), value, dest,
++                                           resultOffsets, resultSizes, strides);
++    }
++  }
++  return results;
++}
++
++struct SplitLargeComputedTensorsPass
++    : impl::SplitLargeComputedTensorsPassBase<SplitLargeComputedTensorsPass> {
++  using Base::Base;
++
++  void runOnOperation() override {
++    FunctionOpInterface funcOp = getOperation();
++    int64_t limit =
++        IREE::Stream::ResourceConfigAttr::lookup(funcOp).getMaxAllocationSize();
++    // Find the oversized values first: splitting changes the function.
++    SmallVector<Operation *> roots, unsupportedProducers;
++    funcOp.walk<WalkOrder::PreOrder>([&](Operation *op) {
++      // Fills are recomputed per shard, they do not need a split on their own.
++      if (!isa<linalg::FillOp>(op) &&
++          llvm::any_of(op->getResults(), [&](Value result) {
++            return getStorageSize(result) > limit;
++          })) {
++        if (isSupportedOp(op)) {
++          roots.push_back(op);
++        } else if (isUnsupportedProducer(op)) {
++          unsupportedProducers.push_back(op);
++        }
++      }
++      // Skip the bodies of ops that become dispatches: tensors in there are
++      // local to the dispatch and never allocated on their own.
++      return isa<TilingInterface, tensor::GenerateOp>(op)
++                 ? WalkResult::skip()
++                 : WalkResult::advance();
++    });
++    llvm::SmallDenseSet<Operation *> warnedOps;
++    auto warn = [&](Operation *op, const Twine &reason) {
++      if (warnedOps.insert(op).second) {
++        op->emitWarning("cannot split a computed tensor that exceeds the max "
++                        "allocation size of ")
++            << limit << " bytes: " << reason;
++      }
++    };
++
++    IRRewriter rewriter(&getContext());
++    llvm::SmallDenseSet<Operation *> visited;
++    for (Operation *root : roots) {
++      if (visited.contains(root)) {
++        continue;
++      }
++      // Next to an oversized value, values just below the limit are split as
++      // well. Otherwise an f32 tensor would be split but stored whole in f16
++      // between two ops. Fall back to the oversized values alone if one of the
++      // other ops cannot be split.
++      Group group;
++      std::optional<SplitPlan> plan;
++      for (int64_t threshold : {limit / 4, limit}) {
++        group = Group();
++        std::string reason;
++        Operation *culprit = root;
++        if (collectGroup(root, threshold, group, culprit, reason)) {
++          plan = planSplit(group, limit, reason);
++          culprit = group.sinks.front();
++        }
++        if (plan) {
++          break;
++        }
++        if (threshold == limit) {
++          warn(culprit, reason);
++        }
++      }
++      visited.insert_range(group.ops);
++      if (plan && failed(splitGroup(rewriter, group, *plan))) {
++        return signalPassFailure();
++      }
++    }
++    // These ops are neither part of a group nor in the body of one, so they
++    // still exist.
++    for (Operation *op : unsupportedProducers) {
++      warn(op, "unsupported producer");
++    }
++  }
++
++  /// Collects the ops connected to `root` through values larger than
++  /// `threshold` bytes. On failure returns the op that prevents the split.
++  bool collectGroup(Operation *root, int64_t threshold, Group &group,
++                    Operation *&culprit, std::string &reason) {
++    auto isLarge = [&](Value value) {
++      return getStorageSize(value) > threshold;
++    };
++    auto fail = [&](Operation *op, StringRef message) {
++      culprit = op;
++      reason = message.str();
++      return false;
++    };
++    llvm::SetVector<Operation *> ops;
++    ops.insert(root);
++    auto release = llvm::scope_exit([&] { group.ops = ops.takeVector(); });
++    for (unsigned i = 0; i < ops.size(); ++i) {
++      Operation *op = ops[i];
++      for (Value operand : op->getOperands()) {
++        // Values not computed here (arguments, globals) are read in slices,
++        // and fills are recomputed per shard.
++        Operation *producer = operand.getDefiningOp();
++        if (isLarge(operand) && producer && isSupportedOp(producer) &&
++            producer->getBlock() == root->getBlock() &&
++            !isa<linalg::FillOp>(producer)) {
++          ops.insert(producer);
++        }
++      }
++      for (Value result : op->getResults()) {
++        if (!isLarge(result)) {
++          // Narrow the result per shard, not after it was stored whole.
++          if (Operation *cast = getNarrowingUser(result)) {
++            ops.insert(cast);
++          }
++          continue;
++        }
++        group.values.insert(result);
++        for (Operation *user : result.getUsers()) {
++          if (!isSupportedOp(user) || user->getBlock() != root->getBlock()) {
++            return fail(user, "unsupported user");
++          }
++          ops.insert(user);
++        }
++      }
++    }
++    for (Operation *op : ops) {
++      if (llvm::any_of(op->getResults(), isLarge)) {
++        if (!llvm::all_of(op->getResults(), isLarge)) {
++          return fail(op, "its op also has smaller results");
++        }
++        continue;
++      }
++      // A smaller value used only inside the group, such as the sum of a
++      // decomposed softmax, also needs to exist only one shard at a time.
++      bool isInterior = llvm::all_of(
++          op->getUsers(), [&](Operation *user) { return ops.contains(user); });
++      if (isInterior) {
++        group.values.insert_range(op->getResults());
++      } else {
++        group.sinks.insert(op);
++      }
++    }
++    if (group.sinks.empty()) {
++      return fail(root, "no op reduces it to a smaller tensor");
++    }
++    // Shards have static shapes, and so have the tensors they are inserted in.
++    for (Operation *op : ops) {
++      auto isStatic = [](Type type) {
++        auto tensorType = dyn_cast<RankedTensorType>(type);
++        return !tensorType || tensorType.hasStaticShape();
++      };
++      if (!llvm::all_of(op->getOperandTypes(), isStatic) ||
++          !llvm::all_of(op->getResultTypes(), isStatic)) {
++        return fail(op, "dynamic shapes are not supported");
++      }
++    }
++    // The results of the sinks are complete only after the last shard, which
++    // is computed in place of the last op. Users may be nested in an op.
++    Operation *last =
++        *llvm::max_element(ops, [](Operation *lhs, Operation *rhs) {
++          return lhs->isBeforeInBlock(rhs);
++        });
++    for (Operation *sink : group.sinks) {
++      for (Operation *user : sink->getUsers()) {
++        Operation *ancestor = last->getBlock()->findAncestorOpInBlock(*user);
++        if (ancestor &&
++            (ops.contains(ancestor) || ancestor->isBeforeInBlock(last))) {
++          return fail(ancestor, "uses a result before all shards are computed");
++        }
++      }
++    }
++    return true;
++  }
++
++  /// Returns the only user of `value` if it is an elementwise op that stores
++  /// it in fewer bytes.
++  static Operation *getNarrowingUser(Value value) {
++    if (!value.hasOneUse()) {
++      return nullptr;
++    }
++    auto user = dyn_cast<linalg::GenericOp>(*value.getUsers().begin());
++    if (!user || user.getNumDpsInputs() != 1 || user->getNumResults() != 1 ||
++        user->getBlock() != value.getDefiningOp()->getBlock() ||
++        !isSupportedOp(user) || !linalg::isElementwise(user) ||
++        getStorageSize(user->getResult(0)) >= getStorageSize(value)) {
++      return nullptr;
++    }
++    return user;
++  }
++
++  LogicalResult splitGroup(IRRewriter &rewriter, Group &group,
++                           const SplitPlan &plan) {
++    llvm::sort(group.ops, [](Operation *lhs, Operation *rhs) {
++      return lhs->isBeforeInBlock(rhs);
++    });
++    LLVM_DEBUG(llvm::dbgs() << "splitting " << group.ops.size() << " ops into "
++                            << plan.getNumShards() << " shards\n");
++    // All inputs are defined before the last op of the group.
++    Operation *last = group.ops.back();
++    Location loc = last->getLoc();
++    SmallVector<Value> sinkResults, dests;
++    for (Operation *op : group.ops) {
++      if (group.sinks.contains(op)) {
++        llvm::append_range(sinkResults, op->getResults());
++      }
++    }
++    rewriter.setInsertionPoint(last);
++    for (Value result : sinkResults) {
++      auto type = cast<RankedTensorType>(result.getType());
++      dests.push_back(tensor::EmptyOp::create(rewriter, loc, type.getShape(),
++                                              type.getElementType()));
++    }
++
++    if (plan.getNumShards() <= maxUnrolledShards) {
++      for (int64_t offset = 0; offset < plan.extent;
++           offset += plan.shardExtent) {
++        FailureOr<SmallVector<Value>> results = emitShard(
++            rewriter, group, plan, rewriter.getIndexAttr(offset), dests);
++        if (failed(results)) {
++          return failure();
++        }
++        dests = std::move(*results);
++      }
++    } else {
++      Value zero = arith::ConstantIndexOp::create(rewriter, loc, 0);
++      Value extent = arith::ConstantIndexOp::create(rewriter, loc, plan.extent);
++      Value step =
++          arith::ConstantIndexOp::create(rewriter, loc, plan.shardExtent);
++      auto forOp = scf::ForOp::create(rewriter, loc, zero, extent, step, dests);
++      OpBuilder::InsertionGuard guard(rewriter);
++      rewriter.setInsertionPointToStart(forOp.getBody());
++      FailureOr<SmallVector<Value>> results =
++          emitShard(rewriter, group, plan, forOp.getInductionVar(),
++                    forOp.getRegionIterArgs());
++      if (failed(results)) {
++        return failure();
++      }
++      scf::YieldOp::create(rewriter, loc, *results);
++      dests = llvm::to_vector_of<Value>(forOp.getResults());
++    }
++
++    for (auto [result, dest] : llvm::zip_equal(sinkResults, dests)) {
++      rewriter.replaceAllUsesWith(result, dest);
++    }
++    for (Operation *op : llvm::reverse(group.ops)) {
++      rewriter.eraseOp(op);
++    }
++    return success();
++  }
++};
++
++} // namespace
++} // namespace mlir::iree_compiler::GlobalOptimization
+diff --git a/compiler/src/iree/compiler/GlobalOptimization/test/BUILD.bazel b/compiler/src/iree/compiler/GlobalOptimization/test/BUILD.bazel
+index bf94fa8222..d2f88c71e6 100644
+--- a/compiler/src/iree/compiler/GlobalOptimization/test/BUILD.bazel
++++ b/compiler/src/iree/compiler/GlobalOptimization/test/BUILD.bazel
+@@ -51,6 +51,8 @@ iree_lit_test_suite(
+             "propagate_linalg_transpose.mlir",
+             "raise_special_ops.mlir",
+             "remove_zero_extent_tensors.mlir",
++            "split_large_computed_tensors.mlir",
++            "split_large_computed_tensors_pipeline.mlir",
+             "split_large_constants.mlir",
+             "split_large_constants_resource.mlir",
+             "strided_contraction_to_contraction.mlir",
+diff --git a/compiler/src/iree/compiler/GlobalOptimization/test/CMakeLists.txt b/compiler/src/iree/compiler/GlobalOptimization/test/CMakeLists.txt
+index 7444e0d8ce..1c1846f2f8 100644
+--- a/compiler/src/iree/compiler/GlobalOptimization/test/CMakeLists.txt
++++ b/compiler/src/iree/compiler/GlobalOptimization/test/CMakeLists.txt
+@@ -48,6 +48,8 @@ iree_lit_test_suite(
+     "propagate_linalg_transpose.mlir"
+     "raise_special_ops.mlir"
+     "remove_zero_extent_tensors.mlir"
++    "split_large_computed_tensors.mlir"
++    "split_large_computed_tensors_pipeline.mlir"
+     "split_large_constants.mlir"
+     "split_large_constants_resource.mlir"
+     "strided_contraction_to_contraction.mlir"
+diff --git a/compiler/src/iree/compiler/GlobalOptimization/test/split_large_computed_tensors.mlir b/compiler/src/iree/compiler/GlobalOptimization/test/split_large_computed_tensors.mlir
+new file mode 100644
+index 0000000000..37e5007ecc
+--- /dev/null
++++ b/compiler/src/iree/compiler/GlobalOptimization/test/split_large_computed_tensors.mlir
+@@ -0,0 +1,513 @@
++// RUN: iree-opt --split-input-file --verify-diagnostics --iree-stream-resource-max-allocation-size=512 --pass-pipeline="builtin.module(util.func(iree-global-opt-split-large-computed-tensors,canonicalize,cse))" %s | FileCheck %s
++// RUN: iree-opt --split-input-file --verify-diagnostics --iree-stream-resource-max-allocation-size=512 --pass-pipeline="builtin.module(util.func(iree-global-opt-split-large-computed-tensors{max-unrolled-shards=1},canonicalize,cse))" %s | FileCheck %s --check-prefix=LOOP
++
++// The f32 scores have 1024 bytes, so the attention is computed in two shards
++// of two heads each, one after the other.
++
++util.func public @attention(%q: tensor<4x8x2xf32>, %k: tensor<4x2x8xf32>, %v: tensor<4x8x2xf32>) -> tensor<4x8x2xf32> {
++  %cst = arith.constant 0.0 : f32
++  %empty = tensor.empty() : tensor<4x8x8xf32>
++  %fill = linalg.fill ins(%cst : f32) outs(%empty : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
++  %scores = linalg.batch_matmul ins(%q, %k : tensor<4x8x2xf32>, tensor<4x2x8xf32>) outs(%fill : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
++  %probs = linalg.softmax dimension(2) ins(%scores : tensor<4x8x8xf32>) outs(%empty : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
++  %out_empty = tensor.empty() : tensor<4x8x2xf32>
++  %out_fill = linalg.fill ins(%cst : f32) outs(%out_empty : tensor<4x8x2xf32>) -> tensor<4x8x2xf32>
++  %out = linalg.batch_matmul ins(%probs, %v : tensor<4x8x8xf32>, tensor<4x8x2xf32>) outs(%out_fill : tensor<4x8x2xf32>) -> tensor<4x8x2xf32>
++  util.return %out : tensor<4x8x2xf32>
++}
++
++// CHECK-LABEL: util.func public @attention
++//  CHECK-SAME:     %[[Q:[a-z0-9]+]]: tensor<4x8x2xf32>, %[[K:[a-z0-9]+]]: tensor<4x2x8xf32>, %[[V:[a-z0-9]+]]: tensor<4x8x2xf32>
++//   CHECK-NOT:   tensor<4x8x8xf32>
++//   CHECK-NOT:   scf.for
++//   CHECK-DAG:   %[[Q0:.+]] = tensor.extract_slice %[[Q]][0, 0, 0] [2, 8, 2] [1, 1, 1]
++//   CHECK-DAG:   %[[K0:.+]] = tensor.extract_slice %[[K]][0, 0, 0] [2, 2, 8] [1, 1, 1]
++//       CHECK:   %[[S0:.+]] = linalg.batch_matmul ins(%[[Q0]], %[[K0]] :
++//       CHECK:   %[[P0:.+]] = linalg.softmax dimension(2) ins(%[[S0]] :
++//       CHECK:   %[[O0:.+]] = linalg.batch_matmul ins(%[[P0]],
++//       CHECK:   %[[R0:.+]] = tensor.insert_slice %[[O0]] into %{{.+}}[0, 0, 0] [2, 8, 2] [1, 1, 1]
++//   CHECK-DAG:   %[[Q1:.+]] = tensor.extract_slice %[[Q]][2, 0, 0] [2, 8, 2] [1, 1, 1]
++//   CHECK-DAG:   %[[K1:.+]] = tensor.extract_slice %[[K]][2, 0, 0] [2, 2, 8] [1, 1, 1]
++//       CHECK:   %[[S1:.+]] = linalg.batch_matmul ins(%[[Q1]], %[[K1]] :
++//       CHECK:   %[[P1:.+]] = linalg.softmax dimension(2) ins(%[[S1]] :
++//       CHECK:   %[[O1:.+]] = linalg.batch_matmul ins(%[[P1]],
++//       CHECK:   %[[R1:.+]] = tensor.insert_slice %[[O1]] into %[[R0]][2, 0, 0] [2, 8, 2] [1, 1, 1]
++//       CHECK:   util.return %[[R1]]
++
++// LOOP-LABEL: util.func public @attention
++//   LOOP-NOT:   tensor<4x8x8xf32>
++//       LOOP:   %[[R:.+]] = scf.for %[[I:.+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args(%[[D:.+]] =
++//       LOOP:     linalg.batch_matmul {{.+}} -> tensor<2x8x8xf32>
++//       LOOP:     linalg.softmax {{.+}} -> tensor<2x8x8xf32>
++//       LOOP:     linalg.batch_matmul {{.+}} -> tensor<2x8x2xf32>
++//       LOOP:     tensor.insert_slice %{{.+}} into %[[D]][%[[I]], 0, 0] [2, 8, 2] [1, 1, 1]
++//       LOOP:   util.return %[[R]]
++
++// -----
++
++// Dimension 0 of the product is reduced by its user, so it is split along
++// dimension 1.
++
++#map = affine_map<(d0, d1) -> (d0, d1)>
++#sum = affine_map<(d0, d1) -> (d1)>
++util.func public @splitInnerDimension(%lhs: tensor<16x2xf32>, %rhs: tensor<2x16xf32>, %init: tensor<16xf32>) -> tensor<16xf32> {
++  %cst = arith.constant 0.0 : f32
++  %empty = tensor.empty() : tensor<16x16xf32>
++  %fill = linalg.fill ins(%cst : f32) outs(%empty : tensor<16x16xf32>) -> tensor<16x16xf32>
++  %product = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x16xf32>) outs(%fill : tensor<16x16xf32>) -> tensor<16x16xf32>
++  %out = linalg.generic {indexing_maps = [#map, #sum], iterator_types = ["reduction", "parallel"]}
++      ins(%product : tensor<16x16xf32>) outs(%init : tensor<16xf32>) {
++  ^bb0(%in: f32, %acc: f32):
++    %add = arith.addf %in, %acc : f32
++    linalg.yield %add : f32
++  } -> tensor<16xf32>
++  util.return %out : tensor<16xf32>
++}
++
++// CHECK-LABEL: util.func public @splitInnerDimension
++//   CHECK-NOT:   tensor<16x16xf32>
++//       CHECK:   linalg.matmul {{.+}} -> tensor<16x8xf32>
++//       CHECK:   linalg.generic
++//       CHECK:   tensor.insert_slice %{{.+}} into %{{.+}}[0] [8] [1]
++//       CHECK:   linalg.matmul {{.+}} -> tensor<16x8xf32>
++//       CHECK:   linalg.generic
++//       CHECK:   tensor.insert_slice %{{.+}} into %{{.+}}[8] [8] [1]
++
++// -----
++
++// A tensor of exactly the max allocation size is not split.
++
++util.func public @fits(%lhs: tensor<16x2xf32>, %rhs: tensor<2x8xf32>, %v: tensor<8x2xf32>, %init: tensor<16x8xf32>, %out: tensor<16x2xf32>) -> tensor<16x2xf32> {
++  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x8xf32>) outs(%init : tensor<16x8xf32>) -> tensor<16x8xf32>
++  %1 = linalg.matmul ins(%0, %v : tensor<16x8xf32>, tensor<8x2xf32>) outs(%out : tensor<16x2xf32>) -> tensor<16x2xf32>
++  util.return %1 : tensor<16x2xf32>
++}
++
++// CHECK-LABEL: util.func public @fits
++//       CHECK:   linalg.matmul {{.+}} -> tensor<16x8xf32>
++//  CHECK-NEXT:   linalg.matmul {{.+}} -> tensor<16x2xf32>
++
++// -----
++
++// The result of the function is materialized as a whole by definition.
++
++util.func public @returned(%lhs: tensor<16x2xf32>, %rhs: tensor<2x16xf32>, %init: tensor<16x16xf32>) -> tensor<16x16xf32> {
++  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x16xf32>) outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
++  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: unsupported user}}
++  util.return %0 : tensor<16x16xf32>
++}
++
++// CHECK-LABEL: util.func public @returned
++//       CHECK:   linalg.matmul {{.+}} -> tensor<16x16xf32>
++
++// -----
++
++// The softmax needs all of dimension 1, the sum all of dimension 0.
++
++#map = affine_map<(d0, d1) -> (d0, d1)>
++#sum = affine_map<(d0, d1) -> (d1)>
++util.func public @noParallelDimension(%lhs: tensor<16x2xf32>, %rhs: tensor<2x16xf32>, %init: tensor<16x16xf32>, %acc: tensor<16xf32>) -> tensor<16xf32> {
++  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x16xf32>) outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
++  %1 = linalg.softmax dimension(1) ins(%0 : tensor<16x16xf32>) outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
++  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: no parallel dimension reaches all ops that use it}}
++  %2 = linalg.generic {indexing_maps = [#map, #sum], iterator_types = ["reduction", "parallel"]}
++      ins(%1 : tensor<16x16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %out: f32):
++    %add = arith.addf %in, %out : f32
++    linalg.yield %add : f32
++  } -> tensor<16xf32>
++  util.return %2 : tensor<16xf32>
++}
++
++// CHECK-LABEL: util.func public @noParallelDimension
++//       CHECK:   linalg.softmax {{.+}} -> tensor<16x16xf32>
++
++// -----
++
++// The f16 tensor between the ops has exactly the max allocation size. It is
++// split with the f32 tensors, and the result is narrowed per shard.
++
++#id = affine_map<(d0, d1) -> (d0, d1)>
++util.func public @narrowValues(%lhs: tensor<16x2xf32>, %rhs: tensor<2x16xf32>, %v: tensor<16x2xf16>, %init: tensor<16x16xf32>) -> tensor<16x2xf16> {
++  %cst = arith.constant 0.0 : f32
++  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x16xf32>) outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
++  %empty = tensor.empty() : tensor<16x16xf16>
++  %1 = linalg.generic {indexing_maps = [#id, #id], iterator_types = ["parallel", "parallel"]}
++      ins(%0 : tensor<16x16xf32>) outs(%empty : tensor<16x16xf16>) {
++  ^bb0(%in: f32, %out: f16):
++    %t = arith.truncf %in : f32 to f16
++    linalg.yield %t : f16
++  } -> tensor<16x16xf16>
++  %wide = tensor.empty() : tensor<16x2xf32>
++  %fill = linalg.fill ins(%cst : f32) outs(%wide : tensor<16x2xf32>) -> tensor<16x2xf32>
++  %2 = linalg.matmul ins(%1, %v : tensor<16x16xf16>, tensor<16x2xf16>) outs(%fill : tensor<16x2xf32>) -> tensor<16x2xf32>
++  %narrow = tensor.empty() : tensor<16x2xf16>
++  %3 = linalg.generic {indexing_maps = [#id, #id], iterator_types = ["parallel", "parallel"]}
++      ins(%2 : tensor<16x2xf32>) outs(%narrow : tensor<16x2xf16>) {
++  ^bb0(%in: f32, %out: f16):
++    %t = arith.truncf %in : f32 to f16
++    linalg.yield %t : f16
++  } -> tensor<16x2xf16>
++  util.return %3 : tensor<16x2xf16>
++}
++
++// CHECK-LABEL: util.func public @narrowValues
++//   CHECK-NOT:   -> tensor<16x16xf16>
++//   CHECK-NOT:   -> tensor<16x2xf32>
++//       CHECK:   tensor.insert_slice %{{.+}}[0, 0] [8, 2] [1, 1] : tensor<8x2xf16> into tensor<16x2xf16>
++//       CHECK:   tensor.insert_slice %{{.+}}[8, 0] [8, 2] [1, 1] : tensor<8x2xf16> into tensor<16x2xf16>
++
++// -----
++
++// The row sums are used only by the division, so they are computed per shard
++// too. The quotient has two users, which both materialize a result.
++
++#id = affine_map<(d0, d1) -> (d0, d1)>
++#row = affine_map<(d0, d1) -> (d0)>
++util.func public @diamondAndTwoSinks(%lhs: tensor<16x2xf32>, %rhs: tensor<2x16xf32>, %v: tensor<16x2xf32>, %init: tensor<16x16xf32>, %acc: tensor<16xf32>, %out: tensor<16x2xf32>) -> (tensor<16x2xf32>, tensor<16xf32>) {
++  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x16xf32>) outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
++  %sum = linalg.generic {indexing_maps = [#id, #row], iterator_types = ["parallel", "reduction"]}
++      ins(%0 : tensor<16x16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %o: f32):
++    %a = arith.addf %in, %o : f32
++    linalg.yield %a : f32
++  } -> tensor<16xf32>
++  %div = linalg.generic {indexing_maps = [#id, #row, #id], iterator_types = ["parallel", "parallel"]}
++      ins(%0, %sum : tensor<16x16xf32>, tensor<16xf32>) outs(%init : tensor<16x16xf32>) {
++  ^bb0(%in: f32, %s: f32, %o: f32):
++    %d = arith.divf %in, %s : f32
++    linalg.yield %d : f32
++  } -> tensor<16x16xf32>
++  %1 = linalg.matmul ins(%div, %v : tensor<16x16xf32>, tensor<16x2xf32>) outs(%out : tensor<16x2xf32>) -> tensor<16x2xf32>
++  %2 = linalg.generic {indexing_maps = [#id, #row], iterator_types = ["parallel", "reduction"]}
++      ins(%div : tensor<16x16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %o: f32):
++    %m = arith.maximumf %in, %o : f32
++    linalg.yield %m : f32
++  } -> tensor<16xf32>
++  util.return %1, %2 : tensor<16x2xf32>, tensor<16xf32>
++}
++
++// CHECK-LABEL: util.func public @diamondAndTwoSinks
++//   CHECK-NOT:   -> tensor<16x16xf32>
++//       CHECK:   linalg.matmul {{.+}} -> tensor<8x16xf32>
++//       CHECK:   arith.addf
++//       CHECK:   arith.divf
++//       CHECK:   linalg.matmul {{.+}} -> tensor<8x2xf32>
++//       CHECK:   arith.maximumf
++//       CHECK:   linalg.matmul {{.+}} -> tensor<8x16xf32>
++//       CHECK:   arith.addf
++//       CHECK:   arith.divf
++//       CHECK:   linalg.matmul {{.+}} -> tensor<8x2xf32>
++//       CHECK:   arith.maximumf
++
++// -----
++
++// The sum is returned, so it is materialized as a whole, but the next op of
++// the group already needs it for the first shard.
++
++#id = affine_map<(d0, d1) -> (d0, d1)>
++#row = affine_map<(d0, d1) -> (d0)>
++util.func public @sinkUsedInside(%lhs: tensor<16x2xf32>, %rhs: tensor<2x16xf32>, %init: tensor<16x16xf32>, %acc: tensor<16xf32>) -> (tensor<16xf32>, tensor<16xf32>) {
++  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x16xf32>) outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
++  %sum = linalg.generic {indexing_maps = [#id, #row], iterator_types = ["parallel", "reduction"]} ins(%0 : tensor<16x16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %o: f32):
++    %a = arith.addf %in, %o : f32
++    linalg.yield %a : f32
++  } -> tensor<16xf32>
++  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: uses a result before all shards are computed}}
++  %1 = linalg.generic {indexing_maps = [#id, #row, #row], iterator_types = ["parallel", "reduction"]} ins(%0, %sum : tensor<16x16xf32>, tensor<16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %s: f32, %o: f32):
++    %d = arith.divf %in, %s : f32
++    %m = arith.maximumf %d, %o : f32
++    linalg.yield %m : f32
++  } -> tensor<16xf32>
++  util.return %1, %sum : tensor<16xf32>, tensor<16xf32>
++}
++
++// CHECK-LABEL: util.func public @sinkUsedInside
++//       CHECK:   linalg.matmul {{.+}} -> tensor<16x16xf32>
++
++// -----
++
++// The negation between the two users of the product needs the whole sum.
++
++#id = affine_map<(d0, d1) -> (d0, d1)>
++#row = affine_map<(d0, d1) -> (d0)>
++#one = affine_map<(d0) -> (d0)>
++util.func public @userBetweenSinks(%lhs: tensor<16x2xf32>, %rhs: tensor<2x16xf32>, %v: tensor<16x2xf32>, %init: tensor<16x16xf32>, %acc: tensor<16xf32>, %out: tensor<16x2xf32>) -> (tensor<16x2xf32>, tensor<16xf32>) {
++  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x16xf32>) outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
++  %sum = linalg.generic {indexing_maps = [#id, #row], iterator_types = ["parallel", "reduction"]} ins(%0 : tensor<16x16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %o: f32):
++    %a = arith.addf %in, %o : f32
++    linalg.yield %a : f32
++  } -> tensor<16xf32>
++  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: uses a result before all shards are computed}}
++  %neg = linalg.generic {indexing_maps = [#one, #one], iterator_types = ["parallel"]} ins(%sum : tensor<16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %o: f32):
++    %a = arith.negf %in : f32
++    linalg.yield %a : f32
++  } -> tensor<16xf32>
++  %1 = linalg.matmul ins(%0, %v : tensor<16x16xf32>, tensor<16x2xf32>) outs(%out : tensor<16x2xf32>) -> tensor<16x2xf32>
++  util.return %1, %neg : tensor<16x2xf32>, tensor<16xf32>
++}
++
++// CHECK-LABEL: util.func public @userBetweenSinks
++//       CHECK:   linalg.matmul {{.+}} -> tensor<16x16xf32>
++
++// -----
++
++// Same, but the next op reads the sum in its body instead of as an operand.
++
++#id = affine_map<(d0, d1) -> (d0, d1)>
++#row = affine_map<(d0, d1) -> (d0)>
++util.func public @sinkUsedInsideBody(%lhs: tensor<16x2xf32>, %rhs: tensor<2x16xf32>, %init: tensor<16x16xf32>, %acc: tensor<16xf32>) -> (tensor<16xf32>, tensor<16xf32>) {
++  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x16xf32>) outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
++  %sum = linalg.generic {indexing_maps = [#id, #row], iterator_types = ["parallel", "reduction"]} ins(%0 : tensor<16x16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %o: f32):
++    %a = arith.addf %in, %o : f32
++    linalg.yield %a : f32
++  } -> tensor<16xf32>
++  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: uses a result before all shards are computed}}
++  %1 = linalg.generic {indexing_maps = [#id, #row], iterator_types = ["parallel", "reduction"]} ins(%0 : tensor<16x16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %o: f32):
++    %i = linalg.index 0 : index
++    %s = tensor.extract %sum[%i] : tensor<16xf32>
++    %d = arith.divf %in, %s : f32
++    %m = arith.maximumf %d, %o : f32
++    linalg.yield %m : f32
++  } -> tensor<16xf32>
++  util.return %1, %sum : tensor<16xf32>, tensor<16xf32>
++}
++
++// CHECK-LABEL: util.func public @sinkUsedInsideBody
++//       CHECK:   linalg.matmul {{.+}} -> tensor<16x16xf32>
++
++// -----
++
++// The product has a static shape, but the op that consumes it does not.
++
++util.func public @dynamicSink(%lhs: tensor<16x2xf32>, %rhs: tensor<2x16xf32>, %v: tensor<16x?xf32>, %init: tensor<16x16xf32>, %out: tensor<16x?xf32>) -> tensor<16x?xf32> {
++  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x16xf32>) outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
++  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: dynamic shapes are not supported}}
++  %1 = linalg.matmul ins(%0, %v : tensor<16x16xf32>, tensor<16x?xf32>) outs(%out : tensor<16x?xf32>) -> tensor<16x?xf32>
++  util.return %1 : tensor<16x?xf32>
++}
++
++// CHECK-LABEL: util.func public @dynamicSink
++//       CHECK:   linalg.matmul {{.+}} -> tensor<16x16xf32>
++//   CHECK-NOT:   tensor.insert_slice
++
++// -----
++
++// The storage size of index is not known here, so the tensor is ignored.
++
++#m = affine_map<(d0) -> (d0)>
++util.func public @unknownElementSize(%a: tensor<4xi32>, %o: tensor<4xi32>) -> tensor<4xi32> {
++  %e = tensor.empty() : tensor<4xindex>
++  %0 = linalg.generic {indexing_maps = [#m, #m], iterator_types = ["parallel"]} ins(%a : tensor<4xi32>) outs(%e : tensor<4xindex>) {
++  ^bb0(%in: i32, %x: index):
++    %c = arith.index_cast %in : i32 to index
++    linalg.yield %c : index
++  } -> tensor<4xindex>
++  %1 = linalg.generic {indexing_maps = [#m, #m], iterator_types = ["parallel"]} ins(%0 : tensor<4xindex>) outs(%o : tensor<4xi32>) {
++  ^bb0(%in: index, %x: i32):
++    %c = arith.index_cast %in : index to i32
++    linalg.yield %c : i32
++  } -> tensor<4xi32>
++  util.return %1 : tensor<4xi32>
++}
++
++// CHECK-LABEL: util.func public @unknownElementSize
++//   CHECK-NOT:   tensor.insert_slice
++
++// -----
++
++// Same for integers wider than 64 bits.
++
++util.func public @wideElement(%a: tensor<16x16xi128>, %b: tensor<16x16xi128>, %o: tensor<16x16xi128>) -> tensor<16x16xi128> {
++  %0 = linalg.matmul ins(%a, %b : tensor<16x16xi128>, tensor<16x16xi128>) outs(%o : tensor<16x16xi128>) -> tensor<16x16xi128>
++  util.return %0 : tensor<16x16xi128>
++}
++
++// CHECK-LABEL: util.func public @wideElement
++//   CHECK-NOT:   tensor.insert_slice
++
++// -----
++
++// The only parallel dimension that reaches both ops is the outer one, and one
++// index of it alone has 1024 bytes.
++
++#id = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
++#outer = affine_map<(d0, d1, d2) -> (d0)>
++util.func public @indexTooLarge(%in: tensor<2xf32>, %init: tensor<2x16x16xf32>, %acc: tensor<2xf32>) -> tensor<2xf32> {
++  %0 = linalg.generic {indexing_maps = [#outer, #id], iterator_types = ["parallel", "parallel", "parallel"]} ins(%in : tensor<2xf32>) outs(%init : tensor<2x16x16xf32>) {
++  ^bb0(%b: f32, %o: f32):
++    %a = arith.addf %b, %o : f32
++    linalg.yield %a : f32
++  } -> tensor<2x16x16xf32>
++  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: a single index of its parallel dimension is still too large}}
++  %1 = linalg.generic {indexing_maps = [#id, #outer], iterator_types = ["parallel", "reduction", "reduction"]} ins(%0 : tensor<2x16x16xf32>) outs(%acc : tensor<2xf32>) {
++  ^bb0(%b: f32, %o: f32):
++    %a = arith.addf %b, %o : f32
++    linalg.yield %a : f32
++  } -> tensor<2xf32>
++  util.return %1 : tensor<2xf32>
++}
++
++// CHECK-LABEL: util.func public @indexTooLarge
++//   CHECK-NOT:   tensor.insert_slice
++
++// -----
++
++#id = affine_map<(d0, d1) -> (d0, d1)>
++#row = affine_map<(d0, d1) -> (d0)>
++util.func public @unsupportedProducer(%arg: tensor<16x8xf32>, %cst: f32, %acc: tensor<16xf32>) -> tensor<16xf32> {
++  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: unsupported producer}}
++  %0 = tensor.pad %arg low[0, 0] high[0, 8] {
++  ^bb0(%i: index, %j: index):
++    tensor.yield %cst : f32
++  } : tensor<16x8xf32> to tensor<16x16xf32>
++  %1 = linalg.generic {indexing_maps = [#id, #row], iterator_types = ["parallel", "reduction"]} ins(%0 : tensor<16x16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %o: f32):
++    %a = arith.addf %in, %o : f32
++    linalg.yield %a : f32
++  } -> tensor<16xf32>
++  util.return %1 : tensor<16xf32>
++}
++
++// CHECK-LABEL: util.func public @unsupportedProducer
++//       CHECK:   tensor.pad
++
++// -----
++
++// One warning for all slices of a decomposed concatenation.
++
++#id = affine_map<(d0, d1) -> (d0, d1)>
++#row = affine_map<(d0, d1) -> (d0)>
++util.func public @concatenation(%lhs: tensor<8x16xf32>, %rhs: tensor<8x16xf32>, %acc: tensor<16xf32>) -> tensor<16xf32> {
++  %empty = tensor.empty() : tensor<16x16xf32>
++  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: unsupported producer}}
++  %first = tensor.insert_slice %lhs into %empty[0, 0] [8, 16] [1, 1] : tensor<8x16xf32> into tensor<16x16xf32>
++  %0 = tensor.insert_slice %rhs into %first[8, 0] [8, 16] [1, 1] : tensor<8x16xf32> into tensor<16x16xf32>
++  %1 = linalg.generic {indexing_maps = [#id, #row], iterator_types = ["parallel", "reduction"]} ins(%0 : tensor<16x16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %o: f32):
++    %a = arith.addf %in, %o : f32
++    linalg.yield %a : f32
++  } -> tensor<16xf32>
++  util.return %1 : tensor<16xf32>
++}
++
++// CHECK-LABEL: util.func public @concatenation
++// CHECK-COUNT-2: tensor.insert_slice
++
++// -----
++
++// The pad is both an unsupported user and an unsupported producer. It warns
++// once.
++
++#id = affine_map<(d0, d1) -> (d0, d1)>
++#row = affine_map<(d0, d1) -> (d0)>
++util.func public @unsupportedUserAndProducer(%lhs: tensor<16x2xf32>, %rhs: tensor<2x16xf32>, %init: tensor<16x16xf32>, %cst: f32, %acc: tensor<16xf32>) -> tensor<16xf32> {
++  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x16xf32>) outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
++  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: unsupported user}}
++  %padded = tensor.pad %0 low[0, 0] high[0, 4] {
++  ^bb0(%i: index, %j: index):
++    tensor.yield %cst : f32
++  } : tensor<16x16xf32> to tensor<16x20xf32>
++  %1 = linalg.generic {indexing_maps = [#id, #row], iterator_types = ["parallel", "reduction"]} ins(%padded : tensor<16x20xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%in: f32, %o: f32):
++    %a = arith.addf %in, %o : f32
++    linalg.yield %a : f32
++  } -> tensor<16xf32>
++  util.return %1 : tensor<16xf32>
++}
++
++// CHECK-LABEL: util.func public @unsupportedUserAndProducer
++//       CHECK:   linalg.matmul {{.+}} -> tensor<16x16xf32>
++
++// -----
++
++// The tensors in the body of the sum are oversized as well, but they are local
++// to its dispatch. They neither warn nor prevent the split.
++
++#id = affine_map<(d0, d1) -> (d0, d1)>
++#row = affine_map<(d0, d1) -> (d0)>
++util.func public @tensorsInBody(%lhs: tensor<16x2xf32>, %rhs: tensor<2x16xf32>, %init: tensor<16x16xf32>, %in: tensor<8x16xf32>, %acc: tensor<16xf32>) -> tensor<16xf32> {
++  %0 = linalg.matmul ins(%lhs, %rhs : tensor<16x2xf32>, tensor<2x16xf32>) outs(%init : tensor<16x16xf32>) -> tensor<16x16xf32>
++  %sum = linalg.generic {indexing_maps = [#id, #row], iterator_types = ["parallel", "reduction"]} ins(%0 : tensor<16x16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%x: f32, %o: f32):
++    %pad = tensor.pad %in low[0, 0] high[8, 0] {
++    ^bb0(%i: index, %j: index):
++      tensor.yield %x : f32
++    } : tensor<8x16xf32> to tensor<16x16xf32>
++    %neg = linalg.generic {indexing_maps = [#id, #id], iterator_types = ["parallel", "parallel"]} ins(%pad : tensor<16x16xf32>) outs(%init : tensor<16x16xf32>) {
++    ^bb0(%p: f32, %q: f32):
++      %n = arith.negf %p : f32
++      linalg.yield %n : f32
++    } -> tensor<16x16xf32>
++    %i = linalg.index 0 : index
++    %j = linalg.index 1 : index
++    %y = tensor.extract %neg[%i, %j] : tensor<16x16xf32>
++    %a = arith.addf %y, %o : f32
++    linalg.yield %a : f32
++  } -> tensor<16xf32>
++  util.return %sum : tensor<16xf32>
++}
++
++// CHECK-LABEL: util.func public @tensorsInBody
++// CHECK-COUNT-2: linalg.matmul {{.+}} -> tensor<8x16xf32>
++
++// -----
++
++// With a stride of 2 the convolution does not read the last row and column.
++
++#id = affine_map<(n, h, w, c) -> (n, h, w, c)>
++util.func public @partiallyReadShard(%input: tensor<2x8x8x2xf32>, %filter: tensor<3x3x2x2xf32>, %empty: tensor<2x8x8x2xf32>, %init: tensor<2x3x3x2xf32>) -> tensor<2x3x3x2xf32> {
++  %0 = linalg.generic {indexing_maps = [#id, #id], iterator_types = ["parallel", "parallel", "parallel", "parallel"]} ins(%input : tensor<2x8x8x2xf32>) outs(%empty : tensor<2x8x8x2xf32>) {
++  ^bb0(%x: f32, %o: f32):
++    %e = math.exp %x : f32
++    linalg.yield %e : f32
++  } -> tensor<2x8x8x2xf32>
++  %1 = linalg.conv_2d_nhwc_hwcf {dilations = dense<1> : vector<2xi64>, strides = dense<2> : vector<2xi64>} ins(%0, %filter : tensor<2x8x8x2xf32>, tensor<3x3x2x2xf32>) outs(%init : tensor<2x3x3x2xf32>) -> tensor<2x3x3x2xf32>
++  util.return %1 : tensor<2x3x3x2xf32>
++}
++
++// CHECK-LABEL: util.func public @partiallyReadShard
++//       CHECK:   %[[SHARD0:.+]] = linalg.generic {{.+}} outs({{.+}} : tensor<1x8x8x2xf32>)
++//       CHECK:   %[[READ0:.+]] = tensor.extract_slice %[[SHARD0]][0, 0, 0, 0] [1, 7, 7, 2] [1, 1, 1, 1]
++//       CHECK:   linalg.conv_2d_nhwc_hwcf {{.+}} ins(%[[READ0]],
++//       CHECK:   %[[SHARD1:.+]] = linalg.generic {{.+}} outs({{.+}} : tensor<1x8x8x2xf32>)
++//       CHECK:   %[[READ1:.+]] = tensor.extract_slice %[[SHARD1]][0, 0, 0, 0] [1, 7, 7, 2] [1, 1, 1, 1]
++//       CHECK:   linalg.conv_2d_nhwc_hwcf {{.+}} ins(%[[READ1]],
++
++// LOOP-LABEL: util.func public @partiallyReadShard
++//       LOOP:   scf.for
++//       LOOP:     %[[SHARD:.+]] = linalg.generic {{.+}} outs({{.+}} : tensor<1x8x8x2xf32>)
++//       LOOP:     %[[READ:.+]] = tensor.extract_slice %[[SHARD]][0, 0, 0, 0] [1, 7, 7, 2] [1, 1, 1, 1]
++//       LOOP:     linalg.conv_2d_nhwc_hwcf {{.+}} ins(%[[READ]],
++
++// -----
++
++// One scale per group of 6 rows: shards of 8 rows would not start at a group.
++
++#id = affine_map<(d0, d1) -> (d0, d1)>
++#row = affine_map<(d0, d1) -> (d0)>
++#group = affine_map<(d0, d1) -> (d0 floordiv 6)>
++util.func public @dividedIndex(%in: tensor<16xf32>, %scale: tensor<3xf32>, %empty: tensor<16x16xf32>, %acc: tensor<16xf32>) -> tensor<16xf32> {
++  %0 = linalg.generic {indexing_maps = [#row, #group, #id], iterator_types = ["parallel", "parallel"]} ins(%in, %scale : tensor<16xf32>, tensor<3xf32>) outs(%empty : tensor<16x16xf32>) {
++  ^bb0(%x: f32, %g: f32, %o: f32):
++    %m = arith.mulf %x, %g : f32
++    linalg.yield %m : f32
++  } -> tensor<16x16xf32>
++  // expected-warning @+1 {{cannot split a computed tensor that exceeds the max allocation size of 512 bytes: an indexing map divides the index of its parallel dimension}}
++  %sum = linalg.generic {indexing_maps = [#id, #row], iterator_types = ["parallel", "reduction"]} ins(%0 : tensor<16x16xf32>) outs(%acc : tensor<16xf32>) {
++  ^bb0(%x: f32, %o: f32):
++    %a = arith.addf %x, %o : f32
++    linalg.yield %a : f32
++  } -> tensor<16xf32>
++  util.return %sum : tensor<16xf32>
++}
++
++// CHECK-LABEL: util.func public @dividedIndex
++//   CHECK-NOT:   tensor.insert_slice
+diff --git a/compiler/src/iree/compiler/GlobalOptimization/test/split_large_computed_tensors_pipeline.mlir b/compiler/src/iree/compiler/GlobalOptimization/test/split_large_computed_tensors_pipeline.mlir
+new file mode 100644
+index 0000000000..5ac47886d8
+--- /dev/null
++++ b/compiler/src/iree/compiler/GlobalOptimization/test/split_large_computed_tensors_pipeline.mlir
+@@ -0,0 +1,27 @@
++// RUN: iree-opt --iree-global-optimization-transformation-pipeline="data-tiling=true" --iree-global-opt-enable-early-materialization=false --iree-stream-resource-max-allocation-size=512 --verify-diagnostics %s | FileCheck %s
++
++// This test ensures that the split happens before data tiling. Otherwise, the
++// full tensors would have to be reconstructed for the encoding ops, and the
++// split would no longer avoid large allocations.
++
++util.func public @attention(%q: tensor<4x8x2xf32>, %k: tensor<4x2x8xf32>, %v: tensor<4x8x2xf32>) -> tensor<4x8x2xf32> {
++  %cst = arith.constant 0.0 : f32
++  %empty = tensor.empty() : tensor<4x8x8xf32>
++  %fill = linalg.fill ins(%cst : f32) outs(%empty : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
++  %scores = linalg.batch_matmul ins(%q, %k : tensor<4x8x2xf32>, tensor<4x2x8xf32>) outs(%fill : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
++  %probs = linalg.softmax dimension(2) ins(%scores : tensor<4x8x8xf32>) outs(%empty : tensor<4x8x8xf32>) -> tensor<4x8x8xf32>
++  %out_empty = tensor.empty() : tensor<4x8x2xf32>
++  %out_fill = linalg.fill ins(%cst : f32) outs(%out_empty : tensor<4x8x2xf32>) -> tensor<4x8x2xf32>
++  %out = linalg.batch_matmul ins(%probs, %v : tensor<4x8x8xf32>, tensor<4x8x2xf32>) outs(%out_fill : tensor<4x8x2xf32>) -> tensor<4x8x2xf32>
++  util.return %out : tensor<4x8x2xf32>
++}
++
++// CHECK-LABEL: util.func public @attention
++//   CHECK-NOT:   tensor<4x8x8x
++//       CHECK:   iree_encoding.set_encoding {{.+}} : tensor<2x8x2xf32>
++//   CHECK-NOT:   tensor<4x8x8x
++//       CHECK:   linalg.softmax dimension(2) ins({{.+}} : tensor<2x8x8xf32>)
++//   CHECK-NOT:   tensor<4x8x8x
++//       CHECK:   linalg.softmax dimension(2) ins({{.+}} : tensor<2x8x8xf32>)
++//   CHECK-NOT:   tensor<4x8x8x
++//       CHECK:   util.return

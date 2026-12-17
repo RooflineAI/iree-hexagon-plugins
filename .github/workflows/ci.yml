@@ -1,5 +1,6 @@
-# The CI jobs, called by build.yml. Nested checks are named
-# "<caller job> / <job>", e.g. "ci / gatekeeper", the required check.
+# The CI jobs, called by build.yml (PRs) and nightly.yml (main). Nested
+# checks are named "<caller job> / <job>", e.g. "ci / gatekeeper", the
+# required check.
 name: ci
 on:
   workflow_call:
@@ -64,7 +65,7 @@ jobs:
       group: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'phone-1' || format('no-phone-{0}-{1}', github.run_id, github.job) }}
       cancel-in-progress: false
       queue: max
-    # actions: read lets the performance check read earlier main runs' logs.
+    # actions: read lets the performance check read earlier nightly runs' logs.
     permissions: &test_permissions
       contents: read
       actions: read
@@ -75,7 +76,8 @@ jobs:
       # our credentials. Forks still get the full build, just no device steps.
       PHONE_ACCESS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       # test-bazel runs the full suite on every PR, so on PRs the CMake build
-      # only gets the models marked smoke (pytest -m). main runs the full suite.
+      # only gets the models marked smoke (pytest -m). The nightly runs the
+      # full suite.
       TEST_MARKS: ${{ github.event_name == 'pull_request' && 'smoke' || '' }}
     steps:
       - uses: actions/checkout@v4
@@ -250,7 +252,7 @@ jobs:
         # as missing.
         if: ${{ !cancelled() && env.PHONE_ACCESS == 'true' && env.TEST_MARKS == '' && hashFiles('pytest-output.log') != '' }}
         env:
-          # Reads the logs of this job in earlier main runs.
+          # Reads the logs of this job in earlier nightly runs.
           GH_TOKEN: ${{ github.token }}
         # A case is flagged when slower by both the percentage and
         # --min-delta-s. The time is one invocation as iree-benchmark-module
@@ -259,7 +261,7 @@ jobs:
         # by more than 2.6% against the average of the runs before it, and
         # cases under 0.1 s varied by at most 5 ms (the times are rounded to
         # the millisecond). The baseline is the average of each case over
-        # the last --num-recent-runs main runs, which also give the spread.
+        # the last --num-recent-runs nightly runs, which also give the spread.
         run: |
           .venv/bin/python -m integration_tests.perf_compare \
           --current pytest-output.log \
@@ -291,7 +293,9 @@ jobs:
         uses: bazel-contrib/setup-bazel@0.15.0
         with:
           bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}
+          # One cache for PRs and the nightly: GitHub lets PRs read the caches
+          # that the nightly writes on main.
+          disk-cache: build
           repository-cache: true
       - name: Build, package, test
         run: |

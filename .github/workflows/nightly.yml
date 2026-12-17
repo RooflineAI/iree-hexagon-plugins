@@ -1,0 +1,89 @@
+# The full suite on main HEAD, once a night if main changed. It feeds the
+# release and the performance baseline (perf_compare.py reads these runs).
+name: nightly
+on:
+  schedule:
+    # 01:30 CET (00:30 UTC)
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run even if this commit was tested by an earlier nightly
+        type: boolean
+        default: false
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+jobs:
+  check-changes:
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - name: Check whether main changed since the last nightly
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ "${FORCE}" = true ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Check if this was already tested in nightly:
+          # A run only counts when its device tests ran to an end (including perf-check).
+          # One that skipped them (this check) or was cancelled does not.
+          runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/nightly.yml/runs?head_sha=${GITHUB_SHA}&status=completed&per_page=20" \
+            --jq '.workflow_runs[].id')
+          for run in ${runs}; do
+            conclusion=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run}/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == "ci / test-bazel") | .conclusion')
+            if [ "${conclusion}" = success ] || [ "${conclusion}" = failure ]; then
+              echo "${GITHUB_SHA} was tested by run ${run} already; nothing to do."
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+  ci:
+    needs:
+      - check-changes
+    if: needs.check-changes.outputs.changed == 'true'
+    uses: ./.github/workflows/ci.yml
+    # The device tests need the overlay key and the Hugging Face token.
+    secrets: inherit
+    # Upper bound for the nested jobs, which may request less.
+    permissions:
+      contents: read
+      actions: read
+  release:
+    # Waits for all of CI, including the performance check, so a failing
+    # CMake build, test or performance case also holds back the release.
+    # A manual run on another branch tests it, but releases nothing.
+    needs:
+      - ci
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build-artifacts-bazel
+          path: build-artifacts
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="0.0.$(date +%Y%m%d.%H%M%S)"
+          git_hash="$(git rev-list -1 HEAD)"
+          zip_name="iree-hexagon-plugins-${version}_${git_hash:0:10}_x86_64_linux_aarch64_android.zip"
+          zip -j "${zip_name}" build-artifacts/*
+          gh release create "v${version}" "${zip_name}" \
+            --target "${git_hash}" \
+            --title "v${version}" \
+            --notes "git hash ${git_hash}, github run id ${{ github.run_id }}"

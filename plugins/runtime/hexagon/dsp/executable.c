@@ -13,6 +13,7 @@
 
 #include "AEEStdErr.h"
 #include "HAP_farf.h"
+#include "coverage.h"
 
 /// data about a loaded executable
 typedef struct hexagon_dsp_executable_s {
@@ -181,6 +182,10 @@ int hexagon_dsp_executable_close(remote_handle64 rpc_handle,
   free(executable->name);
   // free management data structure
   free(executable);
+  // Coverage builds: the last point where the DSP still runs at the end of a
+  // program. When a program exits, FastRPC tears down the DSP process before
+  // the session is closed, so hexagon_dsp_close never runs.
+  hexagon_dsp_coverage_write();
   return AEE_SUCCESS;
 }
 

@@ -32,6 +32,10 @@ IREE_RUN_VLM_TARGET = "//tools:iree-run-vlm"
 RUNTIME_ZIP_TRACY_TARGET = (
     "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android_tracy"
 )
+# Only for --coverage-dir, so not part of device_test_deps.
+RUNTIME_ZIP_COVERAGE_TARGET = (
+    "//plugins/runtime/hexagon:hexagon_runtime_aarch64_android_coverage"
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 

@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//plugins/runtime/hexagon:coverage.bzl", "DSP_COVERAGE_COPTS")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -34,7 +35,7 @@ cc_library(
         "-flax-vector-conversions=integer",
         "-Xclang=-target-feature",
         "-Xclang=+hmxv79",
-    ],
+    ] + DSP_COVERAGE_COPTS,
     includes = ["../../../.."],
     target_compatible_with = [
         "//constraints:cpu_hexagon",

@@ -438,9 +438,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_fill_buffer(
   // bytes. Note that the buffer may be a reference to a binding table slot in
   // which case it will be provided during submission to a queue.
 
-  // check that pattern is non-empty and fits the static buffer
-  //  - comments in IREE HAL state that there is an upper limit of 4
-  if (pattern_length == 0 || pattern_length > 4) {
+  // the pattern lengths IREE allows
+  if (pattern_length != 1 && pattern_length != 2 && pattern_length != 4) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "unsupported pattern length %" PRIu64,
                             pattern_length);

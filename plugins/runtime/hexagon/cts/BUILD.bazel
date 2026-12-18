@@ -41,9 +41,28 @@ iree_runtime_cc_library(
     alwayslink = True,
 )
 
+# Registers the "hexagon" executable format, whose executables testdata.cc
+# reads from disk at test time instead of embedding them: compiling them here
+# would need iree-compile as a Bazel exec tool, a second build of the compiler
+# next to the packaged one. compile_testdata.py compiles them with the packaged
+# iree-compile instead.
+iree_runtime_cc_library(
+    name = "testdata_hexagon",
+    testonly = True,
+    srcs = ["testdata.cc"],
+    target_compatible_with = _ANDROID_ONLY,
+    deps = [
+        "@iree//runtime/src/iree/base",
+        "@iree//runtime/src/iree/base/tooling:flags",
+        "@iree//runtime/src/iree/hal/cts/util:registry",
+    ],
+    alwayslink = True,
+)
+
 iree_hal_cts_test_suite(
     backends_lib = ":backends",
     # The device is a single DSP shared by all test binaries.
     resource_group = "hexagon_dsp",
     target_compatible_with = _ANDROID_ONLY,
+    testdata_libs = [":testdata_hexagon"],
 )

@@ -31,9 +31,36 @@ jobs:
       labels: qc-large
     steps:
       - uses: actions/checkout@v4
+      # ccache: only the nightly saves it
+      # PRs can read caches written on main.
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-cmake-${{ github.run_id }}
+          # Picks the newest entry whose key starts with this prefix.
+          restore-keys: ccache-cmake-
       - name: Build and package with CMake+Ninja
+        env:
+          # use ccache
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          # Hash paths relative to the checkout, not as absolute paths.
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          # The compilers are installed or unpacked again on every run, so
+          # their mtimes change. Compare their hash instead.
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 4G
         run: |
+          export CCACHE_DIR="${HOME}/.cache/ccache"
           build_tools/cmake/all_in_one.sh
+      # Only the nightly on main saves
+      - name: Save ccache
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-cmake-${{ github.run_id }}
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -290,13 +317,15 @@ jobs:
           sdkmanager --install "ndk;28.2.13676358"
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - name: Setup bazel
-        uses: bazel-contrib/setup-bazel@0.15.0
+        uses: bazel-contrib/setup-bazel@0.19.2
         with:
           bazelisk-cache: true
           # One cache for PRs and the nightly: GitHub lets PRs read the caches
           # that the nightly writes on main.
           disk-cache: build
           repository-cache: true
+          # Only the nightly saves.
+          cache-save: ${{ github.event_name != 'pull_request' }}
       - name: Build, package, test
         run: |
           build_tools/bazel/build_and_package.sh

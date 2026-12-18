@@ -11,8 +11,9 @@
 // for: floor, ceil, trunc, roundeven, fma and fdiv. LLVM unrolls those into one
 // library call or scalar sequence per lane, and IREE's polynomials are built
 // from floor and fma. It also replaces IREE's exp with a polynomial in HVX's
-// qfloat format. All patterns run together: where both apply to an op, the HVX
-// expansion wins, and the ops the approximations create are expanded in turn.
+// qfloat format, and f16 tanh and erf with fits for f16. All patterns run
+// together: where both apply to an op, the HVX expansion wins, and the ops the
+// approximations create are expanded in turn.
 //
 // Scalars and vectors of less than half an HVX register are left to IREE's
 // patterns: LLVM runs those on the scalar core, where the expansions would only
@@ -23,23 +24,45 @@
 // lets a target add expansions and take ops from the approximations. That needs
 // IREE's pass to keep its own choices for every other target.
 //
-//   op                     f32                      f16
-//   floor, ceil, trunc,    integer ops on the bits, integer ops on the bits,
-//   roundeven              exact                    exact
-//   fma                    multiply and add         through f32, where the
-//                                                   product is exact
-//   fdiv                   reciprocal by Newton     through f32, two steps
-//                          steps
-//   exp                    degree 5 polynomial,     through f32, degree 4
-//                          6 with high precision
+// Cost on a v79 device, in cycles per 128-byte vector, and largest error over
+// random inputs with normal results, in ulp:
 //
-// exp and the high-precision division use HVX intrinsics that need v79. Before
-// it, exp takes IREE's approximation.
+//   op           expansion                          f32           f16
+//                                                   cycles  ulp   cycles  ulp
+//   trunc        integer ops on the bits            11      0     9       0
+//   floor, ceil                                     14      0     12      0
+//   roundeven                                       35      0     16      0
+//   fma          multiply and add; f16 in f32,      10      (1)   28      1
+//                where the product is exact
+//   fdiv         seed and Newton steps: 3 for f32,  40      1.9   46      0.51
+//                2 for f16 in f32
+//   exp          polynomial in qfloat: degree 5     27      2.2   64      0.51
+//                for f32, 4 for f16 in f32
+//   tanh         f32: IREE's polynomial; f16: a     95      7.1   113     0.57
+//                ratio of polynomials in f32
+//   erf          f32: IREE's polynomial; f16: a     113     5.9   154     0.57
+//                degree 15 polynomial in f32
 //
-// TODO: Faster f16 expansions measured on v79, cycles per vector: tanh as a
-// rational function, 136 instead of 206; erf as a degree 15 polynomial, 123
-// instead of 252, both within 0.6 ulp; SiLU as x / (1 + e^-x) with one
-// division, 158 instead of 226 at the same error.
+//   Not used:
+//   fdiv         2 Newton steps                     32      110
+//                3 and a residual correction in     53      1.25
+//                qf32
+//   exp          degree 4                           32      43
+//                degree 6                           32      1.1
+//
+//   (1) Rounded twice: under cancellation the error has no bound.
+//
+// LLVM's code, lane by lane, takes 2453 cycles for an f32 floor, 563 for an f32
+// fdiv and 3278 for an f32 exp, and 2 to 15 times as many in f16.
+//
+// - exp needs v79 for its intrinsics. Before it, exp takes IREE's polynomial.
+// - exp flushes results below the normal range to zero.
+// - fdiv is exact for a divisor that is a power of two, but not for every
+//   exact quotient: floor(a / b) can be one too low when b divides a.
+// - f16 fdiv and fma may lose the sign of a zero.
+//
+// TODO: f16 SiLU as x / (1 + e^-x) takes 158 instead of 226 cycles at the same
+// error, but needs its multiply, exp and division matched as one.
 
 #include "hexagon/CodeGen/Passes.h"
 #include "hexagon/CodeGen/TargetConfig.h"
@@ -375,8 +398,6 @@ struct DivisionConfig {
   /// The divisor may be any f32: scale it where the seed or a Newton step would
   /// leave the normal range. An f16 never does.
   bool anyDivisor;
-  /// Correct the quotient by its residual, taken in qfloat's wider mantissa.
-  bool correct;
 };
 
 /// x / y as x times the reciprocal of y, from the integer seed
@@ -414,43 +435,11 @@ static Value buildDivision(OpBuilder &b, Location loc, Value x, Value y,
   Value isZero = l.cmp(IPred::eq, magnitude, l.i(0));
   r = l.select(isInf, l.toFloat(sign), r);
   r = l.select(isZero, l.toFloat(l.ori(sign, l.i(0x7F800000))), r);
-  Value q = l.mulf(x, r);
-  if (!config.correct) {
-    return q;
-  }
-  // q + r (x - q y). The product keeps qf32's extra mantissa bits, so the
-  // residual is not rounded to f32 before the subtraction cancels.
-  HvxPieces pieces(b, loc, type);
-  SmallVector<Value> corrected;
-  for (size_t piece = 0; piece < pieces.pieces.size(); ++piece) {
-    Value qWords = pieces.get(q, piece);
-    Value product = pieces.call("vmpy.qf32.sf", {qWords, pieces.get(y, piece)});
-    // q y - x, then q - r (q y - x).
-    Value residual = pieces.call(
-        "vconv.sf.qf32",
-        {pieces.call("vsub.qf32.mix", {product, pieces.get(x, piece)})});
-    Value correction =
-        pieces.call("vmpy.qf32.sf", {residual, pieces.get(r, piece)});
-    correction = pieces.call("vconv.sf.qf32", {correction});
-    corrected.push_back(pieces.call(
-        "vconv.sf.qf32", {pieces.call("vsub.sf", {qWords, correction})}));
-  }
-  // Keep q where the residual is not finite or may have been flushed.
-  Value safe = pieces.join(corrected);
-  Value qMagnitude = l.andi(l.bits(q), l.i(0x7FFFFFFF));
-  Value xMagnitude = l.andi(l.bits(x), l.i(0x7FFFFFFF));
-  auto inRange = [&](Value m) {
-    return l.cmp(IPred::ult, l.subi(m, l.i(0x0C800000)), l.i(0x72000000));
-  };
-  Value usable = arith::AndIOp::create(
-      b, loc, inRange(xMagnitude),
-      arith::AndIOp::create(b, loc, inRange(qMagnitude), inRange(magnitude)));
-  return l.select(usable, safe, q);
+  return l.mulf(x, r);
 }
 
 struct ExpandDivision final : OpRewritePattern<arith::DivFOp> {
-  ExpandDivision(MLIRContext *context, PatternBenefit benefit, bool correct)
-      : OpRewritePattern(context, benefit), correct(correct) {}
+  using Base::Base;
   LogicalResult matchAndRewrite(arith::DivFOp op,
                                 PatternRewriter &rewriter) const override {
     VectorType type = getHvxFloatVector(op.getType());
@@ -473,18 +462,79 @@ struct ExpandDivision final : OpRewritePattern<arith::DivFOp> {
       }
     }
     if (type.getElementType().isF32()) {
-      rewriter.replaceOp(
-          op, buildDivision(rewriter, loc, op.getLhs(), op.getRhs(),
-                            {3, true, correct && HvxPieces::supports(type)}));
+      rewriter.replaceOp(op, buildDivision(rewriter, loc, op.getLhs(),
+                                           op.getRhs(), {3, true}));
       return success();
     }
     Value x = extendToF32(rewriter, loc, op.getLhs());
     Value y = extendToF32(rewriter, loc, op.getRhs());
-    Value q = buildDivision(rewriter, loc, x, y, {2, false, false});
+    Value q = buildDivision(rewriter, loc, x, y, {2, false});
     rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, type, q);
     return success();
   }
-  bool correct;
+};
+
+//===----------------------------------------------------------------------===//
+// f16 tanh and erf
+//===----------------------------------------------------------------------===//
+
+/// Minimax fits for f16 results over the clamped range, in x^2. IREE's f32
+/// approximations are accurate far beyond what f16 needs.
+constexpr float kTanhNumerator[] = {0x1.fffc50p-1f, 0x1.a9a71cp-4f,
+                                    0x1.7944c4p-11f};
+constexpr float kTanhDenominator[] = {1.0f, 0x1.bf8db8p-2f, 0x1.b384d8p-7f};
+constexpr float kErf[] = {0x1.20dadcp+0f,  -0x1.8080b8p-2f, 0x1.c6dd0ep-4f,
+                          -0x1.97167ap-6f, 0x1.0874d2p-8f,  -0x1.cee262p-12f,
+                          0x1.df3e36p-16f, -0x1.b58586p-21f};
+
+static Value buildPolynomial(const Lanes &l, Value u, ArrayRef<float> c) {
+  Value p = l.f(c.back());
+  for (float coefficient : llvm::reverse(c.drop_back())) {
+    p = l.addf(l.mulf(p, u), l.f(coefficient));
+  }
+  return p;
+}
+
+/// f16 tanh and erf in f32: x times a polynomial in x^2 for erf, or a ratio of
+/// two for tanh, with x clamped to where f16 results reach one. Odd, so a zero
+/// keeps its sign.
+template <typename OpTy>
+struct ExpandF16OddFunction final : OpRewritePattern<OpTy> {
+  using OpRewritePattern<OpTy>::OpRewritePattern;
+  LogicalResult matchAndRewrite(OpTy op,
+                                PatternRewriter &rewriter) const override {
+    VectorType type = getHvxFloatVector(op.getType());
+    if (!type || !type.getElementType().isF16()) {
+      return rewriter.notifyMatchFailure(op,
+                                         "not an f16 vector in HVX registers");
+    }
+    constexpr bool isTanh = std::is_same_v<OpTy, math::TanhOp>;
+    Location loc = op.getLoc();
+    Value x = extendToF32(rewriter, loc, op.getOperand());
+    Lanes l(rewriter, loc, cast<VectorType>(x.getType()));
+    double bound = isTanh ? 4.5 : 2.7;
+    Value clamped = l.select(l.cmp(FPred::OGT, x, l.f(bound)), l.f(bound), x);
+    clamped =
+        l.select(l.cmp(FPred::OLT, clamped, l.f(-bound)), l.f(-bound), clamped);
+    Value u = l.mulf(clamped, clamped);
+    Value result;
+    if (isTanh) {
+      Value numerator = l.mulf(buildPolynomial(l, u, kTanhNumerator), clamped);
+      result =
+          buildDivision(rewriter, loc, numerator,
+                        buildPolynomial(l, u, kTanhDenominator), {2, false});
+    } else {
+      result = l.mulf(buildPolynomial(l, u, kErf), clamped);
+    }
+    result = arith::TruncFOp::create(rewriter, loc, type, result);
+    // HVX compares only ordered below v81: keep a NaN by its bits.
+    Lanes h(rewriter, loc, type);
+    Value magnitude = h.andi(h.bits(op.getOperand()), h.i(h.signMask() - 1));
+    rewriter.replaceOp(op,
+                       h.select(h.cmp(IPred::ugt, magnitude, h.i(h.infBits())),
+                                op.getOperand(), result));
+    return success();
+  }
 };
 
 //===----------------------------------------------------------------------===//
@@ -500,15 +550,12 @@ struct ExpConfig {
   bool roundSteps;
 };
 
-// Truncation error in units of 2^-23: 24 (0.003 of f16's), 0.8 and 0.03.
-// The degree 5 coefficients are those of XNNPACK's f32 exp (rr2_p5).
+// Truncation error in units of 2^-23: 24 (0.003 of f16's) and 0.8. The
+// degree 5 coefficients are those of XNNPACK's f32 exp (rr2_p5).
 constexpr float kExpDegree4[] = {0x1.fffba6p-1f, 0x1.0003f8p-1f, 0x1.57cf2ap-3f,
                                  0x1.5412e8p-5f};
 constexpr float kExpDegree5[] = {0x1.fffff6p-1f, 0x1.fffdc6p-2f, 0x1.555a80p-3f,
                                  0x1.573a1ap-5f, 0x1.0f9f9cp-7f};
-constexpr float kExpDegree6[] = {0x1.000000p+0f, 0x1.fffffcp-2f,
-                                 0x1.555492p-3f, 0x1.5558aep-5f,
-                                 0x1.123988p-7f, 0x1.6a4f3ap-10f};
 
 /// e^x = 2^n p(r): n = round(x log2(e)), read from the low bits of
 /// x log2(e) + 1.5 * 2^23, and r = x - n ln(2), with ln(2) in two parts so the
@@ -572,8 +619,7 @@ static Value buildExp(OpBuilder &b, Location loc, Value x,
 }
 
 struct ExpandExp final : OpRewritePattern<math::ExpOp> {
-  ExpandExp(MLIRContext *context, PatternBenefit benefit, bool highPrecision)
-      : OpRewritePattern(context, benefit), highPrecision(highPrecision) {}
+  using Base::Base;
   LogicalResult matchAndRewrite(math::ExpOp op,
                                 PatternRewriter &rewriter) const override {
     VectorType type = getHvxFloatVector(op.getType());
@@ -587,9 +633,7 @@ struct ExpandExp final : OpRewritePattern<math::ExpOp> {
     }
     Location loc = op.getLoc();
     if (type == wide) {
-      ExpConfig config{highPrecision ? ArrayRef<float>(kExpDegree6)
-                                     : ArrayRef<float>(kExpDegree5),
-                       /*roundSteps=*/true};
+      ExpConfig config{kExpDegree5, /*roundSteps=*/true};
       rewriter.replaceOp(op, buildExp(rewriter, loc, op.getOperand(), config));
       return success();
     }
@@ -599,7 +643,6 @@ struct ExpandExp final : OpRewritePattern<math::ExpOp> {
     rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, type, result);
     return success();
   }
-  bool highPrecision;
 };
 
 //===----------------------------------------------------------------------===//
@@ -642,15 +685,15 @@ public:
     if (expandVectorMath && hvxVersion >= 68) {
       // Ahead of IREE's patterns where both match.
       PatternBenefit first = 2;
-      patterns.add<ExpandRounding<math::FloorOp>, ExpandRounding<math::CeilOp>,
-                   ExpandRounding<math::TruncOp>,
-                   ExpandRounding<math::RoundEvenOp>, ExpandFma>(context,
-                                                                 first);
-      bool hasIntrinsics = hvxVersion >= 79;
-      patterns.add<ExpandDivision>(context, first,
-                                   highPrecision && hasIntrinsics);
-      if (hasIntrinsics) {
-        patterns.add<ExpandExp>(context, first, highPrecision);
+      patterns
+          .add<ExpandRounding<math::FloorOp>, ExpandRounding<math::CeilOp>,
+               ExpandRounding<math::TruncOp>, ExpandRounding<math::RoundEvenOp>,
+               ExpandFma, ExpandF16OddFunction<math::TanhOp>,
+               ExpandF16OddFunction<math::ErfOp>>(context, first);
+      patterns.add<ExpandDivision>(context, first);
+      // exp uses HVX intrinsics that need v79.
+      if (hvxVersion >= 79) {
+        patterns.add<ExpandExp>(context, first);
       }
     }
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {

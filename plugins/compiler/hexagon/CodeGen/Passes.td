@@ -179,7 +179,7 @@ def HexagonMathTransformPass :
     f16 and f32 vectors of at least half an HVX register, which LLVM would run
     lane by lane. Where both apply, the HVX expansion wins, and it also takes
     the ops the approximations are built from. The HVX expansions need 128-byte
-    HVX v68 or later; `math.exp` and high precision need v79.
+    HVX v68 or later; `math.exp` needs v79.
   }];
   let dependentDialects = [
     "arith::ArithDialect",
@@ -191,10 +191,7 @@ def HexagonMathTransformPass :
   ];
   let options = [
     Option<"expandVectorMath", "expand-vector-math", "bool", "true",
-           "Expand vector math ops that LLVM would run lane by lane on HVX">,
-    Option<"highPrecision", "high-precision", "bool", "false",
-           "Spend more instructions on f32 accuracy: one more polynomial term "
-           "in exp, and a residual correction in division.">
+           "Expand vector math ops that LLVM would run lane by lane on HVX">
   ];
 }
 

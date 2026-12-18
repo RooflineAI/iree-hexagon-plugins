@@ -89,12 +89,6 @@ static llvm::cl::opt<bool> clHexagonExpandVectorMath(
                    "into ops HVX has"),
     llvm::cl::init(true));
 
-static llvm::cl::opt<bool> clHexagonHighPrecisionVectorMath(
-    "iree-hexagon-high-precision-vector-math",
-    llvm::cl::desc("Spend more instructions on the f32 accuracy of vector "
-                   "exp and division (needs HVX v79)"),
-    llvm::cl::init(false));
-
 static llvm::cl::opt<bool> clHexagonEnableReassociateFpReductions(
     "iree-hexagon-reassociate-fp-reductions",
     llvm::cl::desc("Enables reassociation for FP reductions"),
@@ -662,8 +656,8 @@ void addHexagonPreLLVMConversionPasses(OpPassManager &modulePassManager) {
       .addPass(createConvertComplexToStandardPass)
       // Math dialect ops rewrites, approximations, casts.
       .addPass([] {
-        return createHexagonMathTransformPass(HexagonMathTransformPassOptions{
-            clHexagonExpandVectorMath, clHexagonHighPrecisionVectorMath});
+        return createHexagonMathTransformPass(
+            HexagonMathTransformPassOptions{clHexagonExpandVectorMath});
       })
       .addPass(createHoistStaticallyBoundAllocationsPass)
       // Use `arith.minf/maxf` instead of `arith.minimumf/maximumf`.

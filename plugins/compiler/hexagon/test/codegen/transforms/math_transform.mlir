@@ -1,5 +1,4 @@
 // RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(iree-hexagon-math-transform))" %s | FileCheck %s
-// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(iree-hexagon-math-transform{high-precision=true}))" %s | FileCheck %s --check-prefix=HIGH
 // RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(iree-hexagon-math-transform{expand-vector-math=false}))" %s | FileCheck %s --check-prefix=IREE
 
 #v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
@@ -101,8 +100,7 @@ func.func @fma_f16(%a: vector<64xf16>, %b: vector<64xf16>, %c: vector<64xf16>) -
 #v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
 
 // f32 division scales divisors whose reciprocal leaves the normal range, takes
-// three Newton steps, the last one as r + r (1 - y r), and multiplies. High
-// precision adds the residual correction, in qf32.
+// three Newton steps, the last one as r + r (1 - y r), and multiplies.
 
 // CHECK-LABEL: func.func @div_f32(
 //   CHECK-NOT:   arith.divf
@@ -114,9 +112,6 @@ func.func @fma_f16(%a: vector<64xf16>, %b: vector<64xf16>, %c: vector<64xf16>) -
 //   CHECK-NOT:   arith.subf
 //   CHECK-NOT:   llvm.call_intrinsic
 //       CHECK:   return
-//  HIGH-LABEL: func.func @div_f32(
-//        HIGH:   llvm.call_intrinsic "llvm.hexagon.V6.vsub.qf32.mix.128B"
-//        HIGH:   return
 func.func @div_f32(%a: vector<32xf32>, %b: vector<32xf32>) -> vector<32xf32>
     attributes {hal.executable.target = #v79} {
   %0 = arith.divf %a, %b : vector<32xf32>
@@ -156,17 +151,13 @@ func.func @div_by_power_of_two(%a: vector<64xf16>) -> vector<64xf16>
 
 #v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
 
-// The last coefficient tells the polynomial's degree: 5, or 6 with high
-// precision.
+// The last coefficient tells the polynomial's degree: 5.
 
 // CHECK-LABEL: func.func @exp_f32(
 //   CHECK-NOT:   math.exp
 //       CHECK:   arith.constant 1007144910 : i32
 //       CHECK:   llvm.call_intrinsic "llvm.hexagon.V6.vmpy.rt.sf.128B"
 //       CHECK:   return
-//  HIGH-LABEL: func.func @exp_f32(
-//        HIGH:   arith.constant 984950685 : i32
-//        HIGH:   return
 func.func @exp_f32(%a: vector<32xf32>) -> vector<32xf32>
     attributes {hal.executable.target = #v79} {
   %0 = math.exp %a : vector<32xf32>
@@ -203,16 +194,16 @@ func.func @exp_f16(%a: vector<64xf16>) -> vector<64xf16>
 
 // -----
 
-// The intrinsics of exp and of the high precision division need v79. Before
-// it, exp takes IREE's polynomial, whose floor and fma are expanded in turn.
+// The intrinsics of exp need v79. Before it, exp takes IREE's polynomial, whose
+// floor and fma are expanded in turn.
 
 #v75 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv75,+hvx-length128b", native_vector_size = 128 : i64}>
 
-//  HIGH-LABEL: func.func @v75(
-//    HIGH-NOT:   llvm.call_intrinsic
-//    HIGH-NOT:   arith.divf
-//    HIGH-NOT:   math.
-//        HIGH:   return
+// CHECK-LABEL: func.func @v75(
+//   CHECK-NOT:   llvm.call_intrinsic
+//   CHECK-NOT:   arith.divf
+//   CHECK-NOT:   math.
+//       CHECK:   return
 func.func @v75(%a: vector<32xf32>, %b: vector<32xf32>) -> vector<32xf32>
     attributes {hal.executable.target = #v75} {
   %0 = arith.divf %a, %b : vector<32xf32>
@@ -322,4 +313,49 @@ func.func @iree_choices(%a: vector<32xf32>) -> vector<32xf32>
   %0 = math.exp %a : vector<32xf32>
   %1 = math.sinh %0 : vector<32xf32>
   return %1 : vector<32xf32>
+}
+
+// -----
+
+#v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
+
+// f16 tanh and erf take their own fits, in f32, on x clamped to where the f16
+// result reaches one. A NaN is kept by its bits.
+
+// CHECK-LABEL: func.func @tanh_f16(
+//   CHECK-DAG:   arith.constant dense<31744> : vector<64xi16>
+//   CHECK-DAG:   arith.constant dense<4.500000e+00> : vector<64xf32>
+//   CHECK-DAG:   arith.constant dense<0.437064052> : vector<64xf32>
+//   CHECK-NOT:   math.
+//       CHECK:   arith.extf {{.*}} : vector<64xf16> to vector<64xf32>
+//   CHECK-NOT:   arith.divf
+//       CHECK:   arith.truncf {{.*}} : vector<64xf32> to vector<64xf16>
+//       CHECK:   arith.cmpi ugt
+//       CHECK:   arith.select
+func.func @tanh_f16(%a: vector<64xf16>) -> vector<64xf16>
+    attributes {hal.executable.target = #v79} {
+  %0 = math.tanh %a : vector<64xf16>
+  return %0 : vector<64xf16>
+}
+
+// CHECK-LABEL: func.func @erf_f16(
+//   CHECK-DAG:   arith.constant dense<2.700000e+00> : vector<64xf32>
+//   CHECK-DAG:   arith.constant dense<-8.14947441E-7> : vector<64xf32>
+//   CHECK-NOT:   math.
+//       CHECK:   arith.truncf {{.*}} : vector<64xf32> to vector<64xf16>
+func.func @erf_f16(%a: vector<64xf16>) -> vector<64xf16>
+    attributes {hal.executable.target = #v79} {
+  %0 = math.erf %a : vector<64xf16>
+  return %0 : vector<64xf16>
+}
+
+// f32 tanh keeps IREE's polynomial.
+
+// CHECK-LABEL: func.func @tanh_f32(
+//   CHECK-NOT:   arith.constant dense<4.500000e+00>
+//       CHECK:   return
+func.func @tanh_f32(%a: vector<32xf32>) -> vector<32xf32>
+    attributes {hal.executable.target = #v79} {
+  %0 = math.tanh %a : vector<32xf32>
+  return %0 : vector<32xf32>
 }

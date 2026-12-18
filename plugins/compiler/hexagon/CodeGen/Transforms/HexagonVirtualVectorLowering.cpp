@@ -144,6 +144,119 @@ struct ContiguousMemrefGather1DToConditionalLoads
   }
 };
 
+/// Lowers an add-contraction whose reduction dimensions all have size 1, such
+/// as the one a split reduction produces for a sum of products
+/// (`vector<1x32xf32>, vector<1x32xf32> into vector<32xf32>`), to an
+/// elementwise multiply and add. Upstream only does that with the
+/// `ParallelArith` lowering, and only drops unit parallel dimensions, so with
+/// `OuterProduct` such a contraction is unrolled into one scalar multiply-add
+/// per lane. Under a `vector.mask`, the lanes outside the mask keep the
+/// accumulator.
+struct UnitReductionContractToElementwise final
+    : OpRewritePattern<vector::ContractionOp> {
+  using Base::Base;
+
+  // Reshapes `value`, indexed by `map`, to the accumulator's shape: drops its
+  // unit reduction dimensions and orders the rest as `accDims`.
+  static FailureOr<Value> toAccShape(PatternRewriter &rewriter, Location loc,
+                                     Value value, AffineMap map,
+                                     ArrayRef<int64_t> accDims,
+                                     ArrayRef<vector::IteratorType> iterators,
+                                     VectorType accType) {
+    auto type = cast<VectorType>(value.getType());
+    SmallVector<int64_t> kept, shape;
+    for (auto [i, expr] : llvm::enumerate(map.getResults())) {
+      int64_t dim = cast<AffineDimExpr>(expr).getPosition();
+      if (iterators[dim] == vector::IteratorType::reduction)
+        continue;
+      kept.push_back(dim);
+      shape.push_back(type.getDimSize(i));
+    }
+    if (kept.size() != accDims.size())
+      return failure();
+    SmallVector<int64_t> permutation;
+    for (int64_t dim : accDims) {
+      auto it = llvm::find(kept, dim);
+      if (it == kept.end())
+        return failure();
+      permutation.push_back(std::distance(kept.begin(), it));
+    }
+    Value result = vector::ShapeCastOp::create(
+        rewriter, loc, VectorType::get(shape, type.getElementType()), value);
+    if (!llvm::equal(permutation, llvm::seq<int64_t>(0, permutation.size())))
+      result = vector::TransposeOp::create(rewriter, loc, result, permutation);
+    if (cast<VectorType>(result.getType()).getShape() != accType.getShape())
+      return failure();
+    return result;
+  }
+
+  LogicalResult matchAndRewrite(vector::ContractionOp op,
+                                PatternRewriter &rewriter) const override {
+    auto accType = dyn_cast<VectorType>(op.getAccType());
+    auto lhsType = op.getLhsType();
+    if (!accType || op.getKind() != vector::CombiningKind::ADD ||
+        lhsType.isScalable() || op.getRhsType() != lhsType ||
+        accType.getElementType() != lhsType.getElementType())
+      return rewriter.notifyMatchFailure(op, "not a same-type add contraction");
+    SmallVector<vector::IteratorType> iterators = op.getIteratorTypesArray();
+    SmallVector<int64_t> bounds;
+    op.getIterationBounds(bounds);
+    for (auto [iterator, bound] : llvm::zip_equal(iterators, bounds)) {
+      if (iterator == vector::IteratorType::reduction && bound != 1)
+        return rewriter.notifyMatchFailure(op, "a reduction is not unit");
+    }
+    SmallVector<AffineMap> maps = op.getIndexingMapsArray();
+    SmallVector<int64_t> accDims;
+    for (AffineExpr expr : maps[2].getResults()) {
+      auto dim = dyn_cast<AffineDimExpr>(expr);
+      if (!dim)
+        return failure();
+      accDims.push_back(dim.getPosition());
+    }
+    for (AffineMap map : ArrayRef(maps).take_front(2)) {
+      if (!map.isProjectedPermutation())
+        return rewriter.notifyMatchFailure(op, "not a projected permutation");
+    }
+
+    auto maskOp = dyn_cast<vector::MaskOp>(op->getParentOp());
+    if (maskOp && maskOp.hasPassthru())
+      return rewriter.notifyMatchFailure(op, "masked with a passthru");
+    Operation *root = maskOp ? maskOp.getOperation() : op.getOperation();
+    Location loc = op.getLoc();
+    rewriter.setInsertionPoint(root);
+    FailureOr<Value> lhs = toAccShape(rewriter, loc, op.getLhs(), maps[0],
+                                      accDims, iterators, accType);
+    FailureOr<Value> rhs = toAccShape(rewriter, loc, op.getRhs(), maps[1],
+                                      accDims, iterators, accType);
+    if (failed(lhs) || failed(rhs))
+      return rewriter.notifyMatchFailure(op, "an operand misses acc dims");
+    Value acc = op.getAcc();
+    Value result;
+    if (isa<FloatType>(accType.getElementType())) {
+      auto fmf = arith::FastMathFlags::contract;
+      Value product = arith::MulFOp::create(rewriter, loc, *lhs, *rhs, fmf);
+      result = arith::AddFOp::create(rewriter, loc, product, acc, fmf);
+    } else {
+      Value product = arith::MulIOp::create(rewriter, loc, *lhs, *rhs);
+      result = arith::AddIOp::create(rewriter, loc, product, acc);
+    }
+    if (maskOp) {
+      // The mask covers the iteration space, so it reshapes like an operand
+      // indexed by the identity.
+      AffineMap identity =
+          AffineMap::getMultiDimIdentityMap(bounds.size(), op.getContext());
+      FailureOr<Value> mask =
+          toAccShape(rewriter, loc, maskOp.getMask(), identity, accDims,
+                     iterators, accType.clone(rewriter.getI1Type()));
+      if (failed(mask))
+        return failure();
+      result = arith::SelectOp::create(rewriter, loc, *mask, result, acc);
+    }
+    rewriter.replaceOp(root, result);
+    return success();
+  }
+};
+
 class HexagonVirtualVectorLoweringPass
     : public impl::HexagonVirtualVectorLoweringPassBase<
           HexagonVirtualVectorLoweringPass> {
@@ -204,6 +317,7 @@ void HexagonVirtualVectorLoweringPass::runOnOperation() {
     patterns.add<ContiguousMemrefGather1DToConditionalLoads>(ctx,
                                                              /*benefit=*/100);
     vector::populateVectorGatherLoweringPatterns(patterns);
+    patterns.add<UnitReductionContractToElementwise>(ctx, /*benefit=*/2);
     vector::populateVectorContractLoweringPatterns(
         patterns, vectorTransformOptions.vectorContractLowering,
         /*benefit=*/1,

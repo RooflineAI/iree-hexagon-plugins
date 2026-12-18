@@ -170,3 +170,41 @@ func.func @lower_scatter_memref(
 // CHECK-DAG:   %[[C0:.+]] = arith.constant 0 : index
 // CHECK:       vector.scatter
 // CHECK-NOT:   iree_vector_ext.transfer_scatter
+
+// -----
+
+// A split reduction of a sum of squares gives a contraction with a unit
+// reduction dimension. It becomes one vector multiply and add, not one scalar
+// multiply-add per lane.
+
+func.func @unit_reduction_contract(%a: vector<1x32xf32>, %acc: vector<32xf32>) -> vector<32xf32> {
+  %r = vector.contract {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d1)>], iterator_types = ["reduction", "parallel"], kind = #vector.kind<add>} %a, %a, %acc : vector<1x32xf32>, vector<1x32xf32> into vector<32xf32>
+  return %r : vector<32xf32>
+}
+
+// CHECK-LABEL: func.func @unit_reduction_contract(
+//  CHECK-SAME:     %[[A:.+]]: vector<1x32xf32>, %[[ACC:.+]]: vector<32xf32>)
+//       CHECK:   %[[LHS:.+]] = vector.shape_cast %[[A]] : vector<1x32xf32> to vector<32xf32>
+//       CHECK:   %[[RHS:.+]] = vector.shape_cast %[[A]] : vector<1x32xf32> to vector<32xf32>
+//       CHECK:   %[[MUL:.+]] = arith.mulf %[[LHS]], %[[RHS]] fastmath<contract> : vector<32xf32>
+//       CHECK:   %[[ADD:.+]] = arith.addf %[[MUL]], %[[ACC]] fastmath<contract> : vector<32xf32>
+//       CHECK:   return %[[ADD]]
+
+// -----
+
+// Masked, as for the last tile of a reduction: the lanes outside the mask keep
+// the accumulator.
+
+func.func @masked_unit_reduction_contract(%a: vector<1x32xf32>, %b: vector<1x32xf32>, %acc: vector<32xf32>, %n: index) -> vector<32xf32> {
+  %c1 = arith.constant 1 : index
+  %mask = vector.create_mask %c1, %n : vector<1x32xi1>
+  %r = vector.mask %mask { vector.contract {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d1)>], iterator_types = ["reduction", "parallel"], kind = #vector.kind<add>} %a, %b, %acc : vector<1x32xf32>, vector<1x32xf32> into vector<32xf32> } : vector<1x32xi1> -> vector<32xf32>
+  return %r : vector<32xf32>
+}
+
+// CHECK-LABEL: func.func @masked_unit_reduction_contract(
+//  CHECK-SAME:     %[[ACC:[a-z0-9]+]]: vector<32xf32>, %[[N:.+]]: index)
+//   CHECK-NOT:   vector.contract
+//       CHECK:   %[[ADD:.+]] = arith.addf %{{.+}}, %[[ACC]] fastmath<contract> : vector<32xf32>
+//       CHECK:   %[[SEL:.+]] = arith.select %{{.+}}, %[[ADD]], %[[ACC]] : vector<32xi1>, vector<32xf32>
+//       CHECK:   return %[[SEL]]

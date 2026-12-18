@@ -13,6 +13,7 @@ load(
     "iree_cc_library",
 )
 load("@llvm-project//mlir:build_defs.bzl", "cc_headers_only")
+load("//build_tools/coverage:coverage.bzl", "HOST_COVERAGE_LINKOPTS")
 
 def _sanitize_label_fragment(label):
     return str(label) \
@@ -61,13 +62,14 @@ def _hexagon_library(name, srcs, hdrs, deps, hdr_deps, **kwargs):
         **kwargs
     )
 
-def hexagon_plugin_library(name, srcs, hdrs, deps, hdr_deps, **kwargs):
+def hexagon_plugin_library(name, srcs, hdrs, deps, hdr_deps, linkopts = [], **kwargs):
     _hexagon_library(
         name = name,
         srcs = srcs,
         hdrs = hdrs,
         deps = deps,
         hdr_deps = hdr_deps,
+        linkopts = linkopts + HOST_COVERAGE_LINKOPTS,
         **kwargs
     )
 

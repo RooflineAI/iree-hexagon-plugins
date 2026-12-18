@@ -42,6 +42,23 @@ build:mlinux --per_file_copt=external/.*llvm.*gcc.*gcc.*/libstdc[+][+]-v3/.*@-Wn
 build:mlinux --per_file_copt=external/.*llvm.*gcc.*gcc.*/libstdc[+][+]-v3/.*@-Wno-c++11-extensions,-Wno-implicit-exception-spec-mismatch,-Wno-string-plus-int
 build:mlinux --per_file_copt=external/.*llvm.*gcc.*gcc.*/libstdcxx_generated/.*@-Wno-c++11-extensions
 
+# `bazel coverage`: LLVM source-based coverage of the compiler plugin.
+#   bazel coverage //plugins/compiler/hexagon/test:lit
+#   genhtml -o <dir> bazel-out/_coverage/_coverage_report.dat
+# Per-test reports: bazel-out/k8-opt-coverage/testlogs/<test>/coverage.dat.
+# The hermetic toolchain doesn't implement Bazel's coverage features yet, so
+# the instrumentation flags are set here, the profile runtime is linked by
+# HOST_COVERAGE_LINKOPTS (build_tools/coverage/coverage.bzl), and llvm-cov /
+# llvm-profdata come from //build_tools/coverage.
+coverage --platform_suffix=coverage
+coverage --instrumentation_filter=^//plugins/compiler/hexagon[/:]
+coverage --per_file_copt=^plugins/compiler/hexagon/.*@-fprofile-instr-generate,-fcoverage-mapping
+coverage --experimental_generate_llvm_lcov
+coverage --combined_report=lcov
+coverage --coverage_support=//build_tools/coverage:coverage_support
+coverage --test_env=LLVM_COV=build_tools/coverage/llvm-cov
+coverage --test_env=LLVM_PROFDATA=build_tools/coverage/llvm-profdata
+
 # The user.bazelrc file is not checked in but available for local mods.
 # Always keep this at the end of the file so that user flags override.
 try-import %workspace%/user.bazelrc

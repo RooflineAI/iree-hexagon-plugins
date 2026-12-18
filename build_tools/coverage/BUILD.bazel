@@ -1,0 +1,42 @@
+# Copyright 2026 RooflineAI GmbH
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Files Bazel's coverage collector needs at test time (--coverage_support in
+# .bazelrc): its own script, plus llvm-cov and llvm-profdata, which the
+# hermetic toolchain doesn't provide to it.
+filegroup(
+    name = "coverage_support",
+    srcs = [
+        "llvm-cov",
+        "llvm-profdata",
+        ":tool_paths",
+        "@bazel_tools//tools/test:coverage_support",
+        "@llvm//tools:llvm-cov",
+        "@llvm//tools:llvm-profdata",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Where llvm-cov and llvm-profdata are staged, for the llvm-cov and
+# llvm-profdata wrappers. Bazel fills in the paths, so the wrappers don't
+# depend on the toolchain repo's name, which Bazel doesn't keep stable.
+genrule(
+    name = "tool_paths",
+    srcs = [
+        "@llvm//tools:llvm-cov",
+        "@llvm//tools:llvm-profdata",
+    ],
+    outs = ["tool_paths.sh"],
+    cmd = "printf 'llvm_cov=%q\\nllvm_profdata=%q\\n' " +
+          "$(execpath @llvm//tools:llvm-cov) " +
+          "$(execpath @llvm//tools:llvm-profdata) > $@",
+)
+
+# True under `bazel coverage` (see coverage.bzl).
+config_setting(
+    name = "collect_code_coverage",
+    values = {"collect_code_coverage": "true"},
+    visibility = ["//visibility:public"],
+)

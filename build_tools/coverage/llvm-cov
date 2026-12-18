@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Copyright 2026 RooflineAI GmbH
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Runs the hermetic toolchain's llvm-cov for `bazel coverage` (see .bazelrc).
+# Bazel's coverage collector runs from the execroot. :coverage_support builds
+# tool_paths.sh in an exec configuration whose output directory name has a
+# hash in it, so look for it in every configuration and take the newest: only
+# the current one is there in a sandboxed test, but older ones remain outside
+# the sandbox.
+tool_paths=$(ls -t bazel-out/*/bin/build_tools/coverage/tool_paths.sh 2>/dev/null | head -n 1)
+if [[ -z "${tool_paths}" ]]; then
+  echo "$0: tool_paths.sh not found under bazel-out/; run from the execroot under bazel coverage" >&2
+  exit 1
+fi
+source "${tool_paths}"
+exec "${llvm_cov}" "$@"

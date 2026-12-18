@@ -13,8 +13,12 @@
 # Bazel only: there is deliberately no CMakeLists.txt, so CMake's
 # iree_add_all_subdirs() skips this directory.
 
+load("@aspect_bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@iree//build_tools/bazel:build_defs.oss.bzl", "iree_runtime_cc_library")
 load("@iree//build_tools/bazel:iree_hal_cts_test_suite.bzl", "iree_hal_cts_test_suite")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
+load("@rules_pkg//pkg:pkg.bzl", "pkg_zip")
+load("//build_tools/bazel:platform_aliases.bzl", "aarch64_android_platform_alias")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -65,4 +69,77 @@ iree_hal_cts_test_suite(
     resource_group = "hexagon_dsp",
     target_compatible_with = _ANDROID_ONLY,
     testdata_libs = [":testdata_hexagon"],
+)
+
+# The test binaries iree_hal_cts_test_suite() creates, one per suite.
+_CTS_SUITES = [
+    "buffer",
+    "command_buffer",
+    "core",
+    "dispatch",
+    "executable",
+    "file",
+    "queue",
+    "queue_dispatch",
+]
+
+# Packaged as cts/<suite>_tests, to be unpacked into the directory the Hexagon
+# runtime package was unpacked into: the binaries need its lib/libc++_shared.so
+# and lib/hexagon/libhexagon_dsp_skel.so.
+#
+# cts/testdata/*.mlir are the sources of the CTS executables, for
+# compile_testdata.py to compile on the host with the packaged iree-compile
+# into cts/testdata/*.bin, where the binaries look by default (testdata.cc).
+# They travel in the zip since the CI test jobs have no IREE submodule.
+pkg_files(
+    name = "cts_files",
+    testonly = True,
+    srcs = [":%s_tests_bin" % suite for suite in _CTS_SUITES],
+    # Executable as unpacked, unlike the other device zips, whose deploy.py
+    # does a chmod.
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = "cts",
+    renames = {
+        ":%s_tests_bin" % suite: "%s_tests" % suite
+        for suite in _CTS_SUITES
+    },
+)
+
+pkg_files(
+    name = "cts_testdata_srcs",
+    srcs = ["@iree//runtime/src/iree/hal/cts/testdata:executable_srcs"],
+    prefix = "cts/testdata",
+)
+
+pkg_zip(
+    name = "hexagon_cts",
+    testonly = True,
+    srcs = [
+        ":cts_files",
+        ":cts_testdata_srcs",
+    ],
+    package_dir = ".",
+)
+
+aarch64_android_platform_alias(
+    name = "hexagon_cts_aarch64_android_internal",
+    testonly = True,
+    actual = ":hexagon_cts",
+    target_compatible_with = select({
+        "@android_ndk_detect//:android_ndk_available": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+# Not part of the release: build_tools/bazel/build_and_package.sh collects this
+# zip with the other test helpers.
+copy_file(
+    name = "hexagon_cts_aarch64_android",
+    testonly = True,
+    src = ":hexagon_cts_aarch64_android_internal",
+    out = "hexagon_cts_aarch64_android.zip",
+    target_compatible_with = select({
+        "@android_ndk_detect//:android_ndk_available": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
 )

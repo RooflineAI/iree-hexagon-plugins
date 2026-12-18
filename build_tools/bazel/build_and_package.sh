@@ -22,11 +22,12 @@ ZIP_TARGETS=(
     //plugins/runtime/hexagon:hexagon_runtime_aarch64_android
     //plugins/runtime/hexagon:hexagon_runtime_aarch64_android_tracy
 )
-# Test helpers (limit_lifetime) that must not end up in the release,
-# which publishes everything in build-artifacts-bazel: collected in their own
-# directory and uploaded as a separate CI artifact.
+# Test helpers (limit_lifetime) and the HAL CTS test binaries, which must not
+# end up in the release, which publishes everything in build-artifacts-bazel:
+# collected in their own directory and uploaded as a separate CI artifact.
 TEST_ZIP_TARGETS=(
     //integration_tests/device/tools:device_tools_aarch64_android
+    //plugins/runtime/hexagon/cts:hexagon_cts_aarch64_android
 )
 TARGETS=(
     "${COMPILER_BIN_TARGETS[@]}"

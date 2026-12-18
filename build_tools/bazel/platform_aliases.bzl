@@ -51,7 +51,7 @@ _alias = rule(
 # buildifier: disable=unused-variable
 _aarch64_android_platform_alias, _aarch64_android_platform_alias_internal = with_cfg(_alias).set("platforms", [Label("//platform:aarch64_android")]).build()
 
-def aarch64_android_platform_alias(*, name, actual, tags = None, target_compatible_with = None):
+def aarch64_android_platform_alias(*, name, actual, tags = None, target_compatible_with = None, testonly = False):
     """
     Define an alias to be built with aarch64_android platform.
 
@@ -59,9 +59,15 @@ def aarch64_android_platform_alias(*, name, actual, tags = None, target_compatib
     the aarch64_android platform (i.e. using the aarch64_android toolchain) - independent of
     the selected platform for the entire build.
 
-    Use like regular alias(name = ..., actual = ..., [tags = ...], [target_compatible_with = ...])
+    Use like regular alias(name = ..., actual = ..., [tags = ...], [target_compatible_with = ...], [testonly = ...])
     """
-    _aarch64_android_platform_alias(name = name, actual = actual, tags = tags, target_compatible_with = target_compatible_with)
+    _aarch64_android_platform_alias(
+        name = name,
+        actual = actual,
+        tags = tags,
+        target_compatible_with = target_compatible_with,
+        testonly = testonly,
+    )
 
 # Builds ``actual`` for aarch64_android with IREE runtime tracing set to "tracy"
 # (profiling enabled), scoped to this subtree via a config transition. Because

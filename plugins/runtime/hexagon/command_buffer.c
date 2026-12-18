@@ -438,9 +438,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_fill_buffer(
   // bytes. Note that the buffer may be a reference to a binding table slot in
   // which case it will be provided during submission to a queue.
 
-  // check that pattern is non-empty and fits the static buffer
-  //  - comments in IREE HAL state that there is an upper limit of 4
-  if (pattern_length == 0 || pattern_length > 4) {
+  // the pattern lengths IREE allows
+  if (pattern_length != 1 && pattern_length != 2 && pattern_length != 4) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "unsupported pattern length %" PRIu64,
                             pattern_length);
@@ -483,7 +482,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_fill_buffer(
 
   // append fill command to command buffer
   iree_hal_hexagon_command_buffer_append(command_buffer, cmd_fill_entry);
-  command_buffer->profiler_record_capacity++;
+  // One for the fill, one for waiting for its transfers
+  command_buffer->profiler_record_capacity += 2;
 
   return iree_ok_status();
 }
@@ -559,7 +559,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_copy_buffer(
 
   // append copy command to command buffer
   iree_hal_hexagon_command_buffer_append(command_buffer, cmd_copy_entry);
-  command_buffer->profiler_record_capacity++;
+  // One for the copy, one for waiting for its transfers
+  command_buffer->profiler_record_capacity += 2;
 
   return iree_ok_status();
 }
@@ -624,6 +625,12 @@ static iree_status_t iree_hal_hexagon_command_buffer_dispatch(
         IREE_STATUS_UNIMPLEMENTED,
         "non-Hexagon executables are not supported on Hexagon");
   }
+  rpc_function_handle_t rpc_function_handle = 0;
+  IREE_RETURN_IF_ERROR(iree_hal_hexagon_executable_get_rpc_function(
+      executable, function, &rpc_function_handle));
+  // Keep the executable alive
+  IREE_RETURN_IF_ERROR(iree_hal_resource_set_insert(
+      command_buffer->resource_set, 1, &executable));
 
   // Note: We cannot normalize buffer references in-place up-front here, because
   // the references passed to us here are const. So we have to normalize on the
@@ -646,10 +653,8 @@ static iree_status_t iree_hal_hexagon_command_buffer_dispatch(
       (uint8_t *)cmd_dispatch_entry + sizeof(*cmd_dispatch_entry);
 
   // serialize dispatch command
-  // The function token is the DSP function handle returned by the executable's
-  // lookup_function_by_name.
   iree_status_t status_serialize = iree_hal_hexagon_cmd_dispatch_serialize_exec(
-      (rpc_function_handle_t)function.value, &config, &constants, &bindings,
+      rpc_function_handle, &config, &constants, &bindings,
       iree_hal_hexagon_buffer_get_fd_for_dsp, cmd_data, cmd_size);
   if (!iree_status_is_ok(status_serialize)) {
     iree_allocator_free(command_buffer->host_allocator, cmd_dispatch_entry);

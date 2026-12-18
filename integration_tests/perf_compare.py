@@ -12,9 +12,10 @@ that generates tokens with iree-run-llm has more, each compared on its own as
 `<id>:<name>`: `prefill` and `decode_per_token` of its first prompt, and
 `prefill_turn2` and `decode_per_token_turn2` of a second (see
 `_GENERATION_TIMES`).
-The recent runs are the same job of the latest completed main runs, read from
-their GitHub logs with `gh`. The average of a case's run times in them is the
-baseline it is compared against; their min-max spread is shown next to it.
+The recent runs are the same job of the latest completed runs of the nightly
+(nightly.yml) on main, read from their GitHub logs with `gh`. The average of a
+case's run times in them is the baseline it is compared against; their min-max
+spread is shown next to it.
 The thresholds to be used are set as cmd line arguments.
 Exits 1 when a case is slower than the fail threshold, 0 otherwise.
 """
@@ -35,7 +36,7 @@ from pathlib import Path
 
 from tabulate import tabulate
 
-from integration_tests.stages.running import RUN_CASES
+from integration_tests.stages.running import RUN_CASES, RunCase
 
 # GitHub prefixes every line of a job log with "<time> ", and `gh run view
 # --log` with "<job>\t<step>\t<time> "; the API's log starts with a BOM.
@@ -60,13 +61,22 @@ _GENERATION_TIMES = (
 _PASSED = re.compile(r"^PASSED \S+::test_model_on_device\[(.+)\]$")
 
 
-def _is_timed(case_id: str) -> bool:
-    """Whether the run time of a test id is comparable: Tracy and malloc debug might distort it."""
+def _run_case_of(case_id: str) -> RunCase | None:
+    """The run case of a test id, `<model>-<run case>` with `-external` after
+    it for external weights (see pytest_generate_tests in conftest.py). None
+    if the id names no known run case."""
+    case_id = case_id.removesuffix("-external")
     # Longest name first: "parallel-profile" also ends with "-profile".
     for run_case in sorted(RUN_CASES, key=lambda case: len(case.name), reverse=True):
         if case_id.endswith(f"-{run_case.name}"):
-            return not (run_case.profile or run_case.debug_malloc)
-    return False
+            return run_case
+    return None
+
+
+def _is_timed(case_id: str) -> bool:
+    """Whether the run time of a test id is comparable: Tracy and malloc debug might distort it."""
+    run_case = _run_case_of(case_id)
+    return run_case is not None and not (run_case.profile or run_case.debug_malloc)
 
 
 class LogParseError(ValueError):
@@ -165,7 +175,7 @@ def _gh_api(endpoint: str, *args: str) -> str:
 def fetch_recent_runs(
     job: str, workflow: str, branch: str, count: int, runs_searched: int
 ) -> list[CIRun]:
-    """fetch `job` in the latest `count` completed push runs of `branch` that have
+    """fetch `job` in the latest `count` completed `workflow` runs of `branch` that have
     run times, newest first and parses their log. Only the latest `runs_searched` runs are looked
     at.
 
@@ -175,7 +185,7 @@ def fetch_recent_runs(
     # fetch latest runs for branch
     runs = json.loads(
         _gh_api(
-            f"workflows/{workflow}/runs?branch={branch}&event=push"
+            f"workflows/{workflow}/runs?branch={branch}"
             f"&status=completed&per_page={runs_searched}"
         )
     )["workflow_runs"]
@@ -383,7 +393,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=os.environ.get("GITHUB_JOB"),
         help="job to compare against (test-bazel or test-cmake) (default: $GITHUB_JOB) ",
     )
-    parser.add_argument("--workflow", default="build.yml")
+    parser.add_argument("--workflow", default="nightly.yml")
     parser.add_argument("--branch", default="main")
     parser.add_argument(
         "--num-recent-runs",

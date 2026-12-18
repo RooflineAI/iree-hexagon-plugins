@@ -14,6 +14,8 @@ Two packages are unpacked into one directory per host user and checkout:
         bin/iree-run-module          ARM host side, Hexagon HAL driver linked in
         bin/iree-benchmark-module    same, for benchmarking
         bin/iree-run-llm             same, an LLM's prefill/decode loop
+        bin/iree-run-replay          same, replays a recorded HAL trace
+        bin/iree-benchmark-replay    same, for benchmarking a replay
         bin/tracy-capture            only in the Tracy runtime, records the
                                      trace on the device
         bin/tracy-csvexport          only in the Tracy runtime, exports it
@@ -21,8 +23,8 @@ Two packages are unpacked into one directory per host user and checkout:
         lib/libc++_shared.so         NDK C++ runtime
 
   * `//integration_tests/device/tools:device_tools_aarch64_android`,
-    which adds `bin/limit_lifetime`. A separate CI artifact, so that it stays
-    out of the release.
+    which adds `bin/limit_lifetime` and `bin/iree-dump-replay`. A separate CI
+    artifact, so that it stays out of the release.
 
 Layout on the device, under one root (default `/data/local/tmp/hexagon_it`):
 
@@ -68,6 +70,8 @@ _ENTRY_BINARIES = (
     "iree-benchmark-module",
     "iree-run-llm",
     "iree-run-vlm",
+    "iree-run-replay",
+    "iree-benchmark-replay",
 )
 
 DEFAULT_DEVICE_ROOT = "/data/local/tmp/hexagon_it"
@@ -111,6 +115,18 @@ class Deployment:
     @property
     def run_vlm(self) -> str:
         return f"{self.run_dir}/bin/iree-run-vlm"
+
+    @property
+    def run_replay(self) -> str:
+        return f"{self.run_dir}/bin/iree-run-replay"
+
+    @property
+    def benchmark_replay(self) -> str:
+        return f"{self.run_dir}/bin/iree-benchmark-replay"
+
+    @property
+    def dump_replay(self) -> str:
+        return f"{self.run_dir}/bin/iree-dump-replay"
 
     @property
     def tracy_capture(self) -> str:

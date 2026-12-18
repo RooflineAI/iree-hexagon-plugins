@@ -24,6 +24,7 @@ require_file() {
   fi
 }
 
+require_command ccache ccache
 require_command cmake cmake
 require_command curl curl
 require_command ninja ninja-build

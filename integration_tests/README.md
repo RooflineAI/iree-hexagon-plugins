@@ -118,8 +118,9 @@ _REVISION = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
 
 Each model is compiled once (with VTCM tiling and HMX, which are always on) and
 run on the device once per run case, a runtime
-configuration passed as flags to `iree-benchmark-module`. With no `run_cases`, a model
-runs only `parallel`:
+configuration passed as flags to `iree-benchmark-module`. Every run case uses the
+caching allocator, which keeps released device buffers for reuse (up to
+4 GiB). With no `run_cases`, a model runs only `parallel`:
 
 * `parallel`: the runtime default, executing **up to** one dispatch per HVX context
   at the same time.
@@ -380,9 +381,11 @@ A profile run case with no checks still produces the CSV.
 ## Performance
 
 CI compares the run time of every passed test against its average in the same
-job of the latest completed main runs, in a step of its own after the tests:
-`perf_compare.py` parses the `-rA` output of the session, the `run:` line under `timings:` of each passed test (or the `prefill:` and `decode_per_token:` lines under `generation timings:` of a token-generation test), and reads the earlier main runs' output from their GitHub logs with `gh`.
+job of the latest completed nightly runs (`.github/workflows/nightly.yml`), in a
+step of its own after the tests:
+`perf_compare.py` parses the `-rA` output of the session, the `run:` line under `timings:` of each passed test (or the `prefill:` and `decode_per_token:` lines under `generation timings:` of a token-generation test), and reads the earlier nightly runs' output from their GitHub logs with `gh`.
 When no time can be found for any passed test, the check fails.
+A case slower than the fail threshold in the nightly holds back the release.
 
 The time is one invocation of the function, as `iree-benchmark-module` measures
 it on the device (`--benchmark_min_time=1x`), without starting the process or
@@ -403,7 +406,7 @@ To compare a local session:
 ```sh
 # collect the log from stdout
 .venv/bin/pytest integration_tests/ -v -rA ... | tee pytest-output.log
-# compare against CI's main
+# compare against CI's nightly runs
 python -m integration_tests.perf_compare --current pytest-output.log \
     --num-recent-runs 5 --max-runs-searched 10 \
     --warn-percent 5 --fail-percent 10 --min-delta-s 0.005 \

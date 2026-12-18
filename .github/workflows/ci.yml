@@ -1,5 +1,6 @@
-# The CI jobs, called by build.yml. Nested checks are named
-# "<caller job> / <job>", e.g. "ci / gatekeeper", the required check.
+# The CI jobs, called by build.yml (PRs) and nightly.yml (main). Nested
+# checks are named "<caller job> / <job>", e.g. "ci / gatekeeper", the
+# required check.
 name: ci
 on:
   workflow_call:
@@ -30,9 +31,36 @@ jobs:
       labels: qc-large
     steps:
       - uses: actions/checkout@v4
+      # ccache: only the nightly saves it
+      # PRs can read caches written on main.
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-cmake-${{ github.run_id }}
+          # Picks the newest entry whose key starts with this prefix.
+          restore-keys: ccache-cmake-
       - name: Build and package with CMake+Ninja
+        env:
+          # use ccache
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          # Hash paths relative to the checkout, not as absolute paths.
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          # The compilers are installed or unpacked again on every run, so
+          # their mtimes change. Compare their hash instead.
+          CCACHE_COMPILERCHECK: content
+          CCACHE_MAXSIZE: 4G
         run: |
+          export CCACHE_DIR="${HOME}/.cache/ccache"
           build_tools/cmake/all_in_one.sh
+      # Only the nightly on main saves
+      - name: Save ccache
+        if: github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-cmake-${{ github.run_id }}
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -64,7 +92,7 @@ jobs:
       group: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'phone-1' || format('no-phone-{0}-{1}', github.run_id, github.job) }}
       cancel-in-progress: false
       queue: max
-    # actions: read lets the performance check read earlier main runs' logs.
+    # actions: read lets the performance check read earlier nightly runs' logs.
     permissions: &test_permissions
       contents: read
       actions: read
@@ -75,7 +103,8 @@ jobs:
       # our credentials. Forks still get the full build, just no device steps.
       PHONE_ACCESS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       # test-bazel runs the full suite on every PR, so on PRs the CMake build
-      # only gets the models marked smoke (pytest -m). main runs the full suite.
+      # only gets the models marked smoke (pytest -m). The nightly runs the
+      # full suite.
       TEST_MARKS: ${{ github.event_name == 'pull_request' && 'smoke' || '' }}
     steps:
       - uses: actions/checkout@v4
@@ -250,7 +279,7 @@ jobs:
         # as missing.
         if: ${{ !cancelled() && env.PHONE_ACCESS == 'true' && env.TEST_MARKS == '' && hashFiles('pytest-output.log') != '' }}
         env:
-          # Reads the logs of this job in earlier main runs.
+          # Reads the logs of this job in earlier nightly runs.
           GH_TOKEN: ${{ github.token }}
         # A case is flagged when slower by both the percentage and
         # --min-delta-s. The time is one invocation as iree-benchmark-module
@@ -259,7 +288,7 @@ jobs:
         # by more than 2.6% against the average of the runs before it, and
         # cases under 0.1 s varied by at most 5 ms (the times are rounded to
         # the millisecond). The baseline is the average of each case over
-        # the last --num-recent-runs main runs, which also give the spread.
+        # the last --num-recent-runs nightly runs, which also give the spread.
         run: |
           .venv/bin/python -m integration_tests.perf_compare \
           --current pytest-output.log \
@@ -278,7 +307,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Update submodules
         run: |
-          build_tools/update_submodules.py
+          build_tools/update_submodules.py --shallow
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
@@ -288,11 +317,15 @@ jobs:
           sdkmanager --install "ndk;28.2.13676358"
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - name: Setup bazel
-        uses: bazel-contrib/setup-bazel@0.15.0
+        uses: bazel-contrib/setup-bazel@0.19.2
         with:
           bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}
+          # One cache for PRs and the nightly: GitHub lets PRs read the caches
+          # that the nightly writes on main.
+          disk-cache: build
           repository-cache: true
+          # Only the nightly saves.
+          cache-save: ${{ github.event_name != 'pull_request' }}
       - name: Build, package, test
         run: |
           build_tools/bazel/build_and_package.sh

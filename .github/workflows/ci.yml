@@ -543,7 +543,7 @@ jobs:
           # The profiles and the merged .profdata stay on the runner.
           mkdir -p coverage-html
           for html in coverage/report/*/html; do
-            cp -r "${html}" "coverage-html/$(basename "$(dirname "${html}")")"
+            cp -R "${html}" "coverage-html/$(basename "$(dirname "${html}")")"
           done
       - name: Upload coverage report
         if: ${{ !cancelled() }}

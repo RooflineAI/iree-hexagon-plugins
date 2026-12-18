@@ -41,7 +41,7 @@ silently emitting an executable that the runtime cannot load. See
 [External calls and HAL imports](CodeGen/Conversion/README.md#external-calls-and-hal-imports)
 for more information.
 
-The native policy applies to the hardcoded DMA, HexKL, HexagonMem, HMX, and
+The native policy applies to the hardcoded DMA, HexagonMem, HMX, and
 profiler symbols, plus lowering helpers such as `malloc`, `free`, and
 `memrefCopy` after they are renamed to their Hexagon runtime entry points.
 

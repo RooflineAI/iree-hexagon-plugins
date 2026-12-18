@@ -30,7 +30,6 @@ iree_cc_library(
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/UserDMA/UserDMARegisters.h"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/include/Attributes.h"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/include/BufferManager.h"
-    "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/include/HexKLAPI.h"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/include/HexagonAPI.h"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/include/HexagonBuffer.h"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/include/HexagonBufferAlias.h"
@@ -51,7 +50,6 @@ iree_cc_library(
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/multithreading/HexagonThreadPool.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/multithreading/MemAlloc.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/multithreading/StringMap.cpp"
-    "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/src/HexKLAPI.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/src/HexagonAPI.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/src/HexagonBuffer.cpp"
     "../../../../../../../third-party/hexagon-mlir/qcom_hexagon_backend/bin/runtime/src/HexagonBufferAlias.cpp"
@@ -61,7 +59,6 @@ iree_cc_library(
     hexagon_sdk::hexagon_toolchain_bit_headers
     hexagon_sdk::qhl_hvx_headers
     hexagon_sdk::qurt_headers
-    hexkl::hexkl_micro_v79
   ALWAYSLINK
   INCLUDES
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

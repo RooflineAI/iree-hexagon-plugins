@@ -13,8 +13,6 @@
 #include "hexagon/Target/HexagonTargetBackend.h"
 #include "hexagon/Target/HexagonTargetDevice.h"
 
-#include "hexagon/Dialect/HexKL/IR/HexKLDialect.h"
-#include "hexagon/Dialect/HexKL/Transforms/BufferizableOpInterfaceImpl.h"
 #include "hexagon/Dialect/HexagonMem/IR/HexagonMemDialect.h"
 #include "iree/compiler/Dialect/HAL/Target/TargetRegistry.h"
 #include "iree/compiler/Utils/OptionUtils.h"
@@ -39,16 +37,13 @@ struct HexagonSession
 
   void onRegisterDialects(mlir::DialectRegistry &registry) override {
     // MLIR hooks
-    registry.insert<
-        IREE::Hexagon::IREEHexagonDialect, mlir::hexkl::HexKLDialect,
-        mlir::hexagonmem::HexagonMemDialect, mlir::async::AsyncDialect>();
+    registry.insert<IREE::Hexagon::IREEHexagonDialect,
+                    mlir::hexagonmem::HexagonMemDialect,
+                    mlir::async::AsyncDialect>();
 
     // iree_hexagon bufferization external models (e.g. hmx.matmul).
     IREE::Hexagon::registerBufferizableOpInterfaceExternalModels(registry);
 
-    // Hexagon-mlir hooks
-    // Reusing hexagon-mlir external models for bufferization
-    mlir::hexkl::registerBufferizableOpInterfaceExternalModels(registry);
     memref::registerAllocationOpInterfaceExternalModels(registry);
     arith::registerBufferDeallocationOpInterfaceExternalModels(registry);
     scf::registerBufferizableOpInterfaceExternalModels(registry);

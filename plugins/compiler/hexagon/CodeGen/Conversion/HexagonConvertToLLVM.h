@@ -14,7 +14,7 @@
 
 namespace mlir::iree_compiler::hexagon::codegen {
 
-// Final conversion in one transaction, including HexagonMem, DMA, HexKL, HAL
+// Final conversion in one transaction, including HexagonMem, DMA, HAL
 // ABI, and standard-to-LLVM patterns.
 std::unique_ptr<mlir::OperationPass<mlir::ModuleOp>>
 createHexagonConvertToLLVMPass(bool reassociateFpReductions);

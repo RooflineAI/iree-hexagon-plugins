@@ -18,7 +18,7 @@
 
 ## Executable Imports
 
-Hexagon DMA/HexKL/HexagonMem symbols and the generic helper symbols used by the
+Hexagon DMA, HMX, and HexagonMem symbols and the generic helper symbols used by the
 lowering (`malloc`, `free`, `memrefCopy`) are resolved natively by the DSP
 dynamic loader from `libhexagon_dsp_skel.so`.
 

@@ -88,22 +88,6 @@ func.func private @reject_vtcm_alloc_outside_dispatch() {
 
 // -----
 
-// The VTCM scratch of a HexKL matmul is allocated at the dispatch entry, so its
-// dims must be known there.
-#pipeline_layout = #hal.pipeline.layout<constants = 1, bindings = []>
-func.func @reject_dynamic_hexkl_matmul() {
-  %rows = hal.interface.constant.load layout(#pipeline_layout) ordinal(0) : index
-  %lhs = memref.alloca(%rows) : memref<?x4xf16>
-  %rhs = memref.alloca() : memref<4x3xf16>
-  %out = memref.alloca(%rows) : memref<?x3xf32>
-  // expected-error @+1 {{with dynamic dims is not supported; its VTCM scratch is allocated at the dispatch entry}}
-  hexkl.matmul ins(%lhs, %rhs : memref<?x4xf16>, memref<4x3xf16>)
-               outs(%out : memref<?x3xf32>)
-  return
-}
-
-// -----
-
 // A conflicting declaration of the partition's allocation function must fail
 // the pass instead of falling back to `malloc`, whose frees are dropped.
 // expected-error @+1 {{redefinition of function 'hexagon_runtime_vtcm_alloc' of different type}}

@@ -23,8 +23,9 @@ Deliberately *not* a plain `git submodule update --init --recursive`:
 
 Everything is therefore initialized explicitly rather than recursively.
 
-Submodules are fetched shallow (--depth 1), which is all a build needs. Pass
---full-history to fetch their complete history instead.
+Submodules are fetched with their full history by default. Pass --shallow to
+fetch only the pinned commits (--depth 1), which is all a build needs (CI uses
+this).
 """
 
 import argparse
@@ -118,14 +119,14 @@ def main() -> int:
         " separately.",
     )
     parser.add_argument(
-        "--full-history",
+        "--shallow",
         action="store_true",
-        help="Fetch the submodules' complete history instead of only their"
-        " pinned commits (--depth 1).",
+        help="Fetch only the submodules' pinned commits (--depth 1) instead of"
+        " their complete history.",
     )
     args = parser.parse_args()
     update = ["git", "submodule", "update", "--init"]
-    if not args.full_history:
+    if args.shallow:
         update += ["--depth", "1"]
 
     print("==> Initializing top-level submodules", flush=True)

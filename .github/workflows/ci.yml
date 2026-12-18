@@ -278,7 +278,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Update submodules
         run: |
-          build_tools/update_submodules.py
+          build_tools/update_submodules.py --shallow
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:

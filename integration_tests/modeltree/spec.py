@@ -41,7 +41,13 @@ _DTYPES = ("float32", "float16", "bfloat16", "int64", "int32", "bool")
 # Pytest marks a model may carry (`marks:` in model.yaml), selected with
 # `pytest -m`. conftest.py registers them with pytest.
 MARKS = {
-    "smoke": "a small subset of the models, for a quick check",
+    "reduced": "a full model with most of its repeated layers left out",
+}
+# Marks that conftest.py sets, never model.yaml.
+DERIVED_MARKS = {
+    "micro": "a micro test case under micro/, not from a real model",
+    "host": "a host test, which needs no device",
+    "smoke": "the set PRs run: the micro and reduced models and the host tests",
 }
 
 _GENERATORS = ("normal", "uniform", "ones", "zeros", "image")
@@ -228,6 +234,11 @@ class ModelSpec:
         if unknown:
             raise SpecError(
                 f"{self.name}: unknown marks {unknown}; known: {sorted(MARKS)}"
+                + (
+                    f" ({sorted(DERIVED_MARKS)} are set by conftest.py)"
+                    if set(unknown) & DERIVED_MARKS.keys()
+                    else ""
+                )
             )
         for check in self.profile_checks:
             self._validate_profile_check(check)

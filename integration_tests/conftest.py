@@ -26,7 +26,7 @@ from integration_tests.device.deploy import (
     deploy,
 )
 from integration_tests.modeltree import discover
-from integration_tests.modeltree.spec import MARKS, ModelSpec
+from integration_tests.modeltree.spec import DERIVED_MARKS, MARKS, ModelSpec
 from integration_tests.prefetch import TEST_FAILED
 from integration_tests.stages.compiling import WEIGHTS_MODES
 from integration_tests.stages.running import (
@@ -53,7 +53,7 @@ def pytest_configure(config: pytest.Config) -> None:
     # and replays it into the report of any failing test, where it buries the
     # actual assertion under thousands of lines.
     logging.getLogger("torch").setLevel(logging.WARNING)
-    for name, description in MARKS.items():
+    for name, description in {**MARKS, **DERIVED_MARKS}.items():
         config.addinivalue_line("markers", f"{name}: {description}")
 
 
@@ -222,6 +222,8 @@ def _param(config: pytest.Config, spec: ModelSpec, *values: object, id: str):
     is never imported.
     """
     marks = [getattr(pytest.mark, name) for name in spec.marks]
+    if spec.name.startswith("micro/"):
+        marks.append(pytest.mark.micro)
     if spec.skip is not None and not config.getoption("--run-skipped"):
         marks.append(pytest.mark.skip(reason=f"model.yaml skip: {spec.skip.strip()}"))
     return pytest.param(*values, marks=marks, id=id)
@@ -361,6 +363,14 @@ def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     items.sort(key=_run_order)
+
+
+def pytest_itemcollected(item: pytest.Item) -> None:
+    # The smoke set is the micro and reduced models and the host tests. Done
+    # here and not in pytest_collection_modifyitems, because -m deselects
+    # before that hook.
+    if any(item.get_closest_marker(m) for m in ("micro", "reduced", "host")):
+        item.add_marker(pytest.mark.smoke)
 
 
 @pytest.fixture(scope="session")

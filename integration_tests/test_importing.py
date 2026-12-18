@@ -24,6 +24,8 @@ from integration_tests.stages.importing import (
     f32_silu,
 )
 
+pytestmark = pytest.mark.host
+
 _aten = torch.ops.aten
 
 

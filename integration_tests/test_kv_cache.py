@@ -17,11 +17,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import torch
 from tokenizers import Tokenizer
 
 from integration_tests.modeltree.spec import load_model_source, load_model_spec
 from integration_tests.stages.importing import load_model
+
+pytestmark = pytest.mark.host
 
 _MODELS = Path(__file__).parent / "models"
 # Small, and with more than one prompt in its generation block.

@@ -12,6 +12,7 @@
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/bit.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
 
@@ -105,6 +106,41 @@ int64_t capBodyVectorWidth(const PlanningContext &context, linalg::GenericOp op,
   return cap;
 }
 
+// The lanes of one HVX register at the widest element type of `op`'s body and
+// operands.
+int64_t getRegisterLanes(const PlanningContext &context, linalg::GenericOp op) {
+  int64_t widestBits = 8;
+  auto widen = [&](Type type) {
+    Type element = getElementTypeOrSelf(type);
+    if (element.isIntOrFloat())
+      widestBits =
+          std::max<int64_t>(widestBits, element.getIntOrFloatBitWidth());
+  };
+  for (Value operand : op->getOperands())
+    widen(operand.getType());
+  op.getBody()->walk([&](Operation *nested) {
+    for (Type type : nested->getResultTypes())
+      widen(type);
+  });
+  return std::max<int64_t>(1,
+                           context.target.nativeVectorBytes * 8 / widestBits);
+}
+
+// The vector tile of a vectorized reduction dimension of `extent` elements.
+// A tile that divides the extent needs no remainder, so it is kept as long as
+// it fills whole registers. Otherwise the tile takes whole registers and does
+// not divide the extent: the vectorizer masks the last, partial tile. See
+// "Dimensions that are not a multiple of the vector width" in
+// Planning/README.md.
+int64_t chooseReductionVectorTile(int64_t extent, int64_t vectorWidth,
+                                  int64_t registerLanes) {
+  if (ShapedType::isDynamic(extent) || vectorWidth < registerLanes)
+    return chooseStaticTilingFactor(extent, vectorWidth);
+  if (extent % registerLanes == 0)
+    return chooseStaticTilingFactor(extent, vectorWidth, registerLanes);
+  return std::min<int64_t>(vectorWidth, llvm::alignTo(extent, registerLanes));
+}
+
 DispatchStrategy makeBaseStrategy(const OpShape &shape) {
   DispatchStrategy strategy;
   strategy.pipeline = IREE::Hexagon::LoweringPipeline::MultiTilingExpert;
@@ -155,10 +191,12 @@ inferGenericComputeTile(const PlanningContext &context, const OpShape &shape,
                                                : std::min(bound, vectorWidth))};
   }
   if (innermostReduction >= 0) {
-    int64_t preferred =
-        vectorizeReduction ? vectorWidth : kGenericReductionTile;
-    tiles[innermostReduction] = TileDecision{chooseStaticTilingFactor(
-        shape.dimensions[innermostReduction].staticExtent, preferred)};
+    int64_t extent = shape.dimensions[innermostReduction].staticExtent;
+    tiles[innermostReduction] = TileDecision{
+        vectorizeReduction
+            ? chooseReductionVectorTile(extent, vectorWidth,
+                                        getRegisterLanes(context, op))
+            : chooseStaticTilingFactor(extent, kGenericReductionTile)};
   }
   return tiles;
 }

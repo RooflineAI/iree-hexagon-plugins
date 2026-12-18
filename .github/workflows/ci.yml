@@ -381,10 +381,12 @@ jobs:
       - *disk_usage_after_tests
       - *leave_overlay
       - *performance_check
-  # Runtime coverage over the smoke set:
-  # pytest --coverage-dir on the coverage runtime. The totals go to the job
-  # summary, the HTML reports to the runtime-coverage artifact. Not required
-  # by gatekeeper. Built here, run in test-coverage-bazel.
+  # Coverage, not required by gatekeeper. Each job writes its totals to its
+  # job summary and uploads the HTML reports.
+  # - build-coverage-bazel: compiler coverage of all host tests (bazel
+  #   coverage, compiler-coverage artifact), and builds the runtime with coverage instrumentation.
+  # - test-coverage-bazel: runtime coverage over the smoke set (pytest
+  #   --coverage-dir on the coverage runtime, runtime-coverage artifact).
   build-coverage-bazel:
     needs:
       - build-bazel # fills the Bazel disk cache this job builds from
@@ -434,6 +436,47 @@ jobs:
           name: coverage-runtime-bazel
           path: coverage-runtime
           retention-days: 1
+      # Compiler coverage: every host test under `bazel coverage`, which
+      # instruments the compiler plugin (see .bazelrc).
+      - name: Host tests with coverage
+        id: host_coverage
+        run: |
+          bazel coverage --verbose_failures //...
+      - name: Compiler coverage report
+        # Also after failed tests: the report covers the tests that ran.
+        if: ${{ !cancelled() && steps.host_coverage.outcome != 'skipped' }}
+        run: |
+          report=bazel-out/_coverage/_coverage_report.dat
+          if [ ! -s "${report}" ]; then
+            echo "::warning::bazel coverage wrote no report (${report})."
+            exit 1
+          fi
+          # Totals to the job summary, summed over the files of the lcov report.
+          awk -F: '
+            /^SF:/ { files++ }
+            /^LF:/ { lf += $2 } /^LH:/ { lh += $2 }
+            /^FNF:/ { fnf += $2 } /^FNH:/ { fnh += $2 }
+            /^BRF:/ { brf += $2 } /^BRH:/ { brh += $2 }
+            function cell(hit, found) {
+              return found ? sprintf("%.1f%% (%d/%d)", 100 * hit / found, hit, found) : "-"
+            }
+            END {
+              print "### Compiler coverage\n"
+              print "| Files | Lines | Functions | Branches |"
+              print "| --- | --- | --- | --- |"
+              printf "| %d | %s | %s | %s |\n\n", files, cell(lh, lf), cell(fnh, fnf), cell(brh, brf)
+            }' "${report}" >> "${GITHUB_STEP_SUMMARY}"
+          # HTML report, with genhtml from lcov.
+          sudo apt-get update -q
+          sudo apt-get install -y -q lcov
+          genhtml --output-directory compiler-coverage-html "${report}"
+      - name: Upload the compiler coverage report
+        if: ${{ !cancelled() && hashFiles('compiler-coverage-html/index.html') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiler-coverage
+          path: compiler-coverage-html
+          retention-days: 14
   test-coverage-bazel:
     needs:
       - build-bazel

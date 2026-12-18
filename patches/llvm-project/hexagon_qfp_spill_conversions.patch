@@ -86,6 +86,91 @@ index 000000000000..1047c45b109b
 +    V6_vS32b_ai killed renamable $r2, 128, killed renamable $v2 :: (store (s1024))
 +    PS_jmpret killed $r31, implicit-def $pc
 +...
+diff --git a/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert-spill.ll b/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert-spill.ll
+new file mode 100644
+index 000000000000..6ba8e95c06aa
+--- /dev/null
++++ b/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert-spill.ll
+@@ -0,0 +1,79 @@
++; RUN: llc -O3 -mtriple=hexagon -mcpu=hexagonv79 -mattr=+hvxv79,+hvx-length128b \
++; RUN:   -disable-qfp-opt -stop-after=handle-qfp-spills-refills %s -o - | FileCheck %s
++
++; Reduced from a random program of f16 and f32 vector arithmetic. Register
++; allocation spills a value between a qf32 op and its conversion to IEEE, and
++; the conversion of $v8 overwrites its own source. The pass must not convert
++; $v8 again: it already holds the IEEE result.
++
++; CHECK:      $v8 = V6_vadd_sf killed renamable $v8, killed $v30
++; CHECK-NEXT: renamable $v8 = V6_vconv_sf_qf32 renamable $v8
++; CHECK-NEXT: $v30 = V6_vd0
++
++define void @k(ptr %0, ptr %1, ptr %2, ptr %3, ptr %4, ptr %5, ptr %6, <64 x i32> %7, <64 x float> %8, <64 x float> %9, <64 x half> %10, <64 x float> %11, <64 x i32> %12, <64 x i32> %13, <64 x float> %14, <64 x half> %15, ptr %16, ptr %17, <64 x half> %18, <64 x half> %19, <64 x half> %20) {
++  %22 = load <64 x half>, ptr %1, align 128
++  %23 = load <64 x half>, ptr %0, align 128
++  %24 = fpext <64 x half> %23 to <64 x float>
++  %25 = fpext <64 x half> %10 to <64 x float>
++  %26 = load <64 x half>, ptr %4, align 128
++  %27 = fsub <64 x half> %20, %26
++  %28 = fpext <64 x half> %27 to <64 x float>
++  %29 = bitcast <64 x float> %28 to <64 x i32>
++  %30 = sub <64 x i32> splat (i32 2129859015), %29
++  %31 = bitcast <64 x i32> %30 to <64 x float>
++  %32 = fsub <64 x float> zeroinitializer, %31
++  %33 = fmul <64 x float> %11, %32
++  %34 = fmul <64 x float> zeroinitializer, %8
++  %35 = and <64 x i32> %29, splat (i32 1)
++  %36 = and <64 x i32> %29, splat (i32 2147483647)
++  %37 = icmp eq <64 x i32> %36, zeroinitializer
++  %38 = icmp eq <64 x i32> %29, splat (i32 2139095040)
++  %39 = bitcast <64 x i32> %35 to <64 x float>
++  %40 = fadd <64 x float> %33, %34
++  %41 = select <64 x i1> %38, <64 x float> %39, <64 x float> %40
++  %42 = select <64 x i1> %37, <64 x float> zeroinitializer, <64 x float> %41
++  %43 = fmul <64 x float> %25, %42
++  %44 = fmul <64 x float> %14, zeroinitializer
++  %45 = fsub <64 x float> splat (float 1.000000e+00), %44
++  %46 = fmul <64 x float> %11, %45
++  %47 = load <64 x half>, ptr %6, align 128
++  %48 = fpext <64 x half> %47 to <64 x float>
++  %49 = bitcast <64 x float> %48 to <64 x i32>
++  %50 = and <64 x i32> %49, splat (i32 1)
++  %51 = icmp eq <64 x i32> %50, zeroinitializer
++  %52 = fadd <64 x float> zeroinitializer, %46
++  %53 = select <64 x i1> %51, <64 x float> splat (float +inf), <64 x float> %52
++  %54 = fmul <64 x float> %24, %53
++  %55 = load <64 x half>, ptr %16, align 128
++  %56 = fpext <64 x half> %55 to <64 x float>
++  %57 = fmul <64 x float> %56, zeroinitializer
++  %58 = fptrunc <64 x float> %57 to <64 x half>
++  %59 = fmul <64 x float> %8, %9
++  %60 = fptrunc <64 x float> %59 to <64 x half>
++  store <64 x half> %15, ptr %0, align 128
++  store <64 x half> %58, ptr %5, align 128
++  store <64 x half> zeroinitializer, ptr %0, align 128
++  store <64 x half> %20, ptr %17, align 128
++  store <64 x half> %60, ptr %1, align 128
++  store <64 x half> %23, ptr %0, align 128
++  %61 = fptrunc <64 x float> %43 to <64 x half>
++  store <64 x half> %61, ptr %1, align 128
++  store <64 x half> zeroinitializer, ptr %0, align 128
++  store <64 x half> zeroinitializer, ptr %1, align 128
++  store <64 x half> %22, ptr %3, align 128
++  store <64 x half> %18, ptr %0, align 128
++  %62 = getelementptr i8, ptr %1, i64 1920
++  store <64 x half> zeroinitializer, ptr %62, align 128
++  %63 = getelementptr i8, ptr %1, i64 2048
++  store <64 x half> %19, ptr %63, align 128
++  store <64 x half> zeroinitializer, ptr %1, align 128
++  store <64 x half> %10, ptr %2, align 128
++  store <64 x half> zeroinitializer, ptr %0, align 128
++  %64 = fptrunc <64 x float> %54 to <64 x half>
++  store <64 x half> %64, ptr %4, align 128
++  store <64 x half> zeroinitializer, ptr %0, align 128
++  store <64 x half> zeroinitializer, ptr %1, align 128
++  store <64 x half> splat (half 1.000000e+00), ptr %0, align 128
++  store <64 x half> zeroinitializer, ptr %1, align 128
++  ret void
++}
 diff --git a/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert.mir b/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert.mir
 new file mode 100644
 index 000000000000..a0055fec65bb

@@ -30,6 +30,11 @@
 //
 // exp and the high-precision division use HVX intrinsics that need v79. Before
 // it, exp stays with iree-codegen-math-transform.
+//
+// TODO: Faster f16 expansions measured on v79, cycles per vector: tanh as a
+// rational function, 136 instead of 206; erf as a degree 15 polynomial, 123
+// instead of 252, both within 0.6 ulp; SiLU as x / (1 + e^-x) with one
+// division, 158 instead of 226 at the same error.
 
 #include "hexagon/CodeGen/Passes.h"
 #include "hexagon/CodeGen/TargetConfig.h"

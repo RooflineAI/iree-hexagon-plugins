@@ -123,7 +123,6 @@ iree_lit_test_suite(
     "target/executable_generation_and_dumping.mlir"
     "target/plugin_registration.mlir"
     "target/qfloat_optimizer_off.mlir"
-    "target/qfloat_spills.mlir"
     "target/stack_frame_diagnostics.mlir"
     "target/stack_frame_transitive_calls.mlir"
     "target/target_attribute_embedding.mlir"

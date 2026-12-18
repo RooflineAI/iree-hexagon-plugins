@@ -70,9 +70,7 @@ the **interface between this folder and `CodeGen/`**.
     drop unused code.
   - LLVM's qfloat optimizer is off, because the backend miscompiles
     loop-carried qfloat values that it spills (see `disableQFloatOptimizer`).
-    `--disable-qfp-opt=false` turns it on again. Two related bugs that also
-    occur without the optimizer are fixed in
-    [`patches/llvm-project`](../../../../patches/llvm-project/README.md).
+    `--disable-qfp-opt=false` turns it on again.
 - **Optimization pipeline.**
   - `buildPerModuleDefaultPipeline(O2)`.
   - Loop interleaving, loop vectorization, loop unrolling and SLP

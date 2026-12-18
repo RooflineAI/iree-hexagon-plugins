@@ -30,10 +30,6 @@ static constexpr char kCpuAttrName[] = "cpu";
 // loop-carried value, HexagonPostRAHandleQFP.cpp stores it unconverted and
 // reloads it as IEEE: the result is silently wrong, often an infinity or a NaN.
 //
-// That pass got two more cases wrong, with the optimizer on or off. They are
-// fixed in patches/llvm-project, so this option is not enough without the
-// patch.
-//
 // FIXME: drop this once the pass converts values that reach their spill through
 // a phi.
 static void disableQFloatOptimizer() {

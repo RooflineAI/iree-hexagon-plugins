@@ -11,15 +11,12 @@
 #include <iree/base/status.h>
 
 #include "AEEStdErr.h"
+#include "hexagon/arm_dsp/page_size.h"
 #include "hexagon/serialize/rpc_types.h"
 #include "hexagon/utils.h"
 #include "hexagon_dsp.h"
 #include "remote.h"
 #include "rpcmem.h"
-
-// The page size used by rpcmem_alloc internals. There is no preprocessor
-// constant provided for it, so we need to define it here for our purposes.
-#define IREE_HAL_HEXAGON_RPC_PAGE_SIZE (4096)
 
 struct iree_hal_hexagon_mem_alloc_s {
   iree_allocator_t host_allocator;
@@ -66,7 +63,7 @@ iree_status_t iree_hal_hexagon_mem_alloc_create(
   // Sanity-check that the alignment constant for memory allocs is not asking
   // for a bigger alignment.
   static_assert(
-      IREE_HAL_HEXAGON_RPC_PAGE_SIZE % IREE_HAL_HEXAGON_MEM_ALLOC_ALIGN == 0,
+      HEXAGON_RT_ARM_DSP_PAGE_SIZE % IREE_HAL_HEXAGON_MEM_ALLOC_ALIGN == 0,
       "IREE_HAL_HEXAGON_MEM_ALLOC_ALIGN must be smaller or equal to page size");
 
   // The alignment is supposed to match the size of a vector register.

@@ -17,6 +17,7 @@ iree_cc_library(
     "bindings.h"
     "buf_flags.h"
     "cmd_buf.h"
+    "page_size.h"
     "profiler.h"
   DEPS
     iree_hexagon_plugins::plugins::runtime::hexagon::arm_dsp::pmu::hexagon_pmu_events

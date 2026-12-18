@@ -7,8 +7,10 @@
 #include "Strategy.h"
 #include "StrategySupport.h"
 
+#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/bit.h"
@@ -126,18 +128,61 @@ int64_t getRegisterLanes(const PlanningContext &context, linalg::GenericOp op) {
                            context.target.nativeVectorBytes * 8 / widestBits);
 }
 
+// Whether the vectorizer can vectorize, and so mask, every reduction of `op`.
+// As in its own precondition, each reduced init must be combined by a single
+// operation of a known kind.
+bool hasMaskableReductions(linalg::GenericOp op) {
+  for (OpOperand &init : op.getDpsInitsMutable()) {
+    if (op.getMatchingIndexingMap(&init).isPermutation())
+      continue;
+    unsigned position = init.getOperandNumber() - op.getNumDpsInputs();
+    SmallVector<Operation *, 4> combiners;
+    if (!matchReduction(op.getRegionOutputArgs(), position, combiners) ||
+        combiners.size() != 1 || !linalg::getCombinerOpKind(combiners.front()))
+      return false;
+  }
+  return true;
+}
+
+// Whether `op`'s body may have undefined behaviour in masked-off lanes, which
+// hold padding: division and remainder may divide by zero. The same list as
+// LLVMCPU's mayHaveUndefinedBehaviorInMasking, which also peels instead of
+// masking such ops.
+bool mayHaveUndefinedBehaviorInMasking(linalg::GenericOp op) {
+  return op.getBody()
+      ->walk([](Operation *nested) {
+        return isa<arith::RemSIOp, arith::RemUIOp, arith::DivSIOp,
+                   arith::DivUIOp, arith::CeilDivSIOp, arith::CeilDivUIOp,
+                   arith::FloorDivSIOp, arith::DivFOp, arith::RemFOp>(nested)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 // The vector tile of a vectorized reduction dimension of `extent` elements.
 // A tile that divides the extent needs no remainder, so it is kept as long as
 // it fills whole registers. Otherwise the tile takes whole registers and does
-// not divide the extent: the vectorizer masks the last, partial tile. See
+// not divide the extent: the vectorizer masks the last, partial tile. That
+// only applies when the vectorizer can mask the reduction, masking is safe for
+// the body, every lane is native (at most 32 bits) and the extent spans more
+// than one register. See
 // "Dimensions that are not a multiple of the vector width" in
 // Planning/README.md.
-int64_t chooseReductionVectorTile(int64_t extent, int64_t vectorWidth,
-                                  int64_t registerLanes) {
-  if (ShapedType::isDynamic(extent) || vectorWidth < registerLanes)
+int64_t chooseReductionVectorTile(const PlanningContext &context,
+                                  linalg::GenericOp op, int64_t extent,
+                                  int64_t vectorWidth) {
+  int64_t registerLanes = getRegisterLanes(context, op);
+  int64_t nativeLanes =
+      context.target.nativeVectorBytes * 8 / context.target.maxNativeLaneBits;
+  if (ShapedType::isDynamic(extent) || registerLanes < nativeLanes ||
+      vectorWidth < registerLanes)
     return chooseStaticTilingFactor(extent, vectorWidth);
   if (extent % registerLanes == 0)
     return chooseStaticTilingFactor(extent, vectorWidth, registerLanes);
+  if (extent < registerLanes || !hasMaskableReductions(op) ||
+      mayHaveUndefinedBehaviorInMasking(op))
+    return chooseStaticTilingFactor(extent, vectorWidth);
   return std::min<int64_t>(vectorWidth, llvm::alignTo(extent, registerLanes));
 }
 
@@ -194,8 +239,7 @@ inferGenericComputeTile(const PlanningContext &context, const OpShape &shape,
     int64_t extent = shape.dimensions[innermostReduction].staticExtent;
     tiles[innermostReduction] = TileDecision{
         vectorizeReduction
-            ? chooseReductionVectorTile(extent, vectorWidth,
-                                        getRegisterLanes(context, op))
+            ? chooseReductionVectorTile(context, op, extent, vectorWidth)
             : chooseStaticTilingFactor(extent, kGenericReductionTile)};
   }
   return tiles;

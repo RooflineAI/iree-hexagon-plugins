@@ -66,6 +66,26 @@ from integration_tests.stages.encoding import encoder_output_flags, parameter_ar
 _RECYCLE_RSS_BYTES = 4 << 30
 # having a fresh import process for every import would need high setup costs e.g. loading torch
 
+
+def new_import_pool() -> ProcessPoolExecutor:
+    """A one-process pool for imports, which always export the same IR.
+
+    The process starts with a fixed PYTHONHASHSEED. Some models iterate over
+    a set of strings while they run, e.g. gemma-4 over
+    `set(config.layer_types)`, and that order follows the hash seed, which
+    Python otherwise picks per process. Another order exports the same
+    model with its ops in another order, which the compiler may then lay
+    out differently. Reported upstream:
+    https://github.com/huggingface/transformers/issues/52247
+    """
+    # A spawned process inherits this process's environment.
+    os.environ.setdefault("PYTHONHASHSEED", "0")
+    # spawn, not fork: the caller has threads.
+    return ProcessPoolExecutor(
+        max_workers=1, mp_context=multiprocessing.get_context("spawn")
+    )
+
+
 # Set on a test's item when any of its phases failed; read by `release()`'s
 # caller. Set by the pytest_runtest_makereport hook in conftest.py.
 TEST_FAILED = pytest.StashKey[bool]()
@@ -359,7 +379,7 @@ class Prefetcher:
         self, spec: ModelSpec, externalize: bool, output_dir: pathlib.Path
     ) -> Import:
         if self._import_pool is None:
-            self._import_pool = self._new_import_pool()
+            self._import_pool = new_import_pool()
         start = time.time()
         # manage the import process, detects if its still alive
         try:
@@ -371,7 +391,7 @@ class Prefetcher:
                 self._iree_run_vlm,
             )
         except BrokenProcessPool:
-            self._import_pool = self._new_import_pool()  # re-start
+            self._import_pool = new_import_pool()  # re-start
             # an error occurring with a fresh import process is checked below as it belongs to this import
             future = self._import_pool.submit(
                 _import_in_child,
@@ -400,13 +420,6 @@ class Prefetcher:
         if model is None:
             raise ModelImportError(f"importing {spec.name} failed:\n{log}")
         return Import(model, log, time.time() - start)
-
-    @staticmethod
-    def _new_import_pool() -> ProcessPoolExecutor:
-        # spawn, not fork: this process has threads.
-        return ProcessPoolExecutor(
-            max_workers=1, mp_context=multiprocessing.get_context("spawn")
-        )
 
     def _compile(
         self,

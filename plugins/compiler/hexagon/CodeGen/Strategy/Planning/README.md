@@ -117,6 +117,86 @@ reduction extent is dynamic (staged whole at runtime, so unbounded), gets no
 VTCM plan. Tiling a reduction through VTCM would need per-chunk staging inside
 the pass, which does not exist yet.
 
+## Dimensions that are not a multiple of the vector width
+
+A vector tile that divides its dimension needs no remainder, so strategies
+usually take the largest divisor of the extent that fits the vector width
+(`chooseStaticTilingFactor`). For extents such as 52, 81 or 1000 that divisor
+(26, 27, 25) is not a whole number of HVX registers. LLVM handles such vectors
+poorly on Hexagon: f16/f32 conversions of them become one library call per
+element, the Hexagon math expansions only apply to whole registers, and the
+unrolled code spills.
+
+### What other IREE backends do
+
+- LLVMCPU (`getVectorPreProcStrategy`) masks on targets with cheap masking
+  (x86, RISC-V, SVE) and peels otherwise. It also peels instead of masking
+  when an op may have undefined behaviour in masked-off lanes
+  (`mayHaveUndefinedBehaviorInMasking`: division and remainder).
+- LLVMGPU pads the operands to a multiple of the tile (`GPUPadConvs`,
+  `GPUPadOperands`, `GPUApplyPaddingLevel`), because its convolution and
+  matmul lowerings need exact shapes.
+- Neither widens the vectors in codegen or relies on LLVM to legalize odd
+  widths.
+
+### What Hexagon does
+
+**Generic reductions vectorized along their innermost reduction** (the
+MultiTilingExpert softmax-like and full reductions) take a tile of whole
+registers that need not divide the extent. The register is measured at the
+widest element type of the body, so an f16 row computed in f32 takes 32 lanes.
+The generic strategy already requests peeling, so the remainder is peeled off
+and the vectorizer, which runs with masking on, masks it. This is masking as
+in LLVMCPU, with peeling to keep the main loop unmasked. It applies only when
+all of these hold, and the divisor tile is kept otherwise:
+
+1. The vectorizer can mask the reduction: each reduced result has a single
+   combiner of a known kind. Otherwise the reduction stays scalar whatever
+   its tile, and a larger tile would only change the tiles of the producers
+   bounded by it (see root tile propagation).
+2. The body has no division or remainder, the same list as LLVMCPU. Masked-off
+   lanes hold padding, which such ops could divide by.
+3. Every lane has at most 32 bits. HVX has no native 64-bit lanes, so a body
+   with 64-bit index arithmetic has no meaningful register quantum. Taking 16
+   lanes for it gave softmaxes with such masks more conversion calls and
+   larger stack frames.
+4. The extent is larger than one register. A smaller extent is a single
+   partial register either way.
+
+The masked remainder needs three lowering changes, without which it is
+scalarized again:
+
+- `HexagonVirtualVectorLowering` lowers a masked `vector.reduction` to a select
+  of the identity and a plain reduction. The LLVM conversion would otherwise
+  emit an `llvm.vp.reduce`, which has no fast-math flags and is expanded one
+  lane at a time.
+- It lowers a contraction whose reduction dimensions all have size 1, as a
+  split sum of products produces, to a vector multiply and add. Upstream does
+  that only under the `ParallelArith` lowering.
+- The LLVM conversion gets the flag that lets float reductions be
+  reassociated, as in LLVMCPU, so the final horizontal reduction is a tree of
+  vector adds.
+
+**Memory.** LLVM lowers an HVX masked load to a full-register unaligned load
+and a select, so the masked remainder reads up to the end of its 128-byte
+register. Masked stores are predicated and write only the active lanes. An
+unmasked partial vector, such as 32 f16 elements, is already loaded with a
+full 128-byte load today, so this does not add a new kind of access. Whether
+such a read can cross into an unmapped page at the end of a buffer has not
+been checked.
+
+**Convolutions** were planned to be padded like `GPUPadConvs`, because the
+vectorizer cannot mask a convolution. That is deferred. Convolutions reach
+codegen as `linalg.generic` ops, and `ConvTileAndDecomposeExpert` tiles no
+reduction dimension, so they are neither decomposed nor vectorized; only their
+fused consumers are. Padding a scalar convolution from 25 to 32 output
+columns would add work, not remove it. Padding becomes useful once
+convolutions are vectorized.
+
+**Not covered.** Innermost parallel dimensions already take `min(extent,
+width)` tiles that need not divide the extent, peeled. Dynamic extents keep
+the divisor rule. Reductions the vectorizer cannot match stay scalar.
+
 ## Root tile propagation (work in progress)
 
 [`RootTilePropagation.cpp`](RootTilePropagation.cpp) bounds every

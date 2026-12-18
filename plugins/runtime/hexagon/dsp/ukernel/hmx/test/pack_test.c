@@ -100,6 +100,9 @@ static int run_batch_pack_case(hmx_test_resource_t *resource,
   hmx_test_arena_reset(resource);
   uint32_t source_rows =
       (flags & IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED) ? cols : rows;
+  // Add one f16 canary after the source. After packing, we check that both
+  // the source and the canary still match their original bytes. For an empty
+  // source, the canary also keeps its allocation distinct from the destination.
   size_t source_count = source_offset +
                         (size_t)(batch_count - 1u) * source_batch_stride +
                         (size_t)source_rows * stride + 1u;

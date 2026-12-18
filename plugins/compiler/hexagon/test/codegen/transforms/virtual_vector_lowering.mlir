@@ -208,3 +208,35 @@ func.func @masked_unit_reduction_contract(%a: vector<1x32xf32>, %b: vector<1x32x
 //       CHECK:   %[[ADD:.+]] = arith.addf %{{.+}}, %[[ACC]] fastmath<contract> : vector<32xf32>
 //       CHECK:   %[[SEL:.+]] = arith.select %{{.+}}, %[[ADD]], %[[ACC]] : vector<32xi1>, vector<32xf32>
 //       CHECK:   return %[[SEL]]
+
+// -----
+
+// A masked reduction becomes a select of the identity into the masked-off
+// lanes and an unmasked reduction, which keeps its fast-math flags.
+
+func.func @masked_reduction(%v: vector<32xf32>, %acc: f32, %n: index) -> f32 {
+  %mask = vector.create_mask %n : vector<32xi1>
+  %r = vector.mask %mask { vector.reduction <add>, %v, %acc fastmath<reassoc> : vector<32xf32> into f32 } : vector<32xi1> -> f32
+  return %r : f32
+}
+
+// CHECK-LABEL: func.func @masked_reduction(
+//  CHECK-SAME:     %[[V:.+]]: vector<32xf32>, %[[ACC:.+]]: f32, %[[N:.+]]: index)
+//   CHECK-DAG:   %[[ZERO:.+]] = arith.constant dense<0.000000e+00> : vector<32xf32>
+//   CHECK-DAG:   %[[MASK:.+]] = vector.create_mask %[[N]] : vector<32xi1>
+//       CHECK:   %[[SEL:.+]] = arith.select %[[MASK]], %[[V]], %[[ZERO]] : vector<32xi1>, vector<32xf32>
+//       CHECK:   %[[RED:.+]] = vector.reduction <add>, %[[SEL]], %[[ACC]] fastmath<reassoc> : vector<32xf32> into f32
+//       CHECK:   return %[[RED]]
+
+// -----
+
+func.func @masked_max_reduction(%v: vector<64xf16>, %n: index) -> f16 {
+  %mask = vector.create_mask %n : vector<64xi1>
+  %r = vector.mask %mask { vector.reduction <maximumf>, %v : vector<64xf16> into f16 } : vector<64xi1> -> f16
+  return %r : f16
+}
+
+// CHECK-LABEL: func.func @masked_max_reduction(
+//       CHECK:   %[[NEGINF:.+]] = arith.constant dense<0xFC00> : vector<64xf16>
+//       CHECK:   %[[SEL:.+]] = arith.select %{{.+}}, %{{.+}}, %[[NEGINF]] : vector<64xi1>, vector<64xf16>
+//       CHECK:   vector.reduction <maximumf>, %[[SEL]] : vector<64xf16> into f16

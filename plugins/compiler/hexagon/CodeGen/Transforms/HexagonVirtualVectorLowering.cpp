@@ -257,6 +257,79 @@ struct UnitReductionContractToElementwise final
   }
 };
 
+/// Rewrites a masked 1-D `vector.reduction` into a select of the reduction's
+/// identity into the masked-off lanes, followed by an unmasked reduction. The
+/// LLVM conversion turns a masked reduction into an `llvm.vp.reduce.*`
+/// intrinsic, which carries no fast-math flags, so LLVM expands it into one
+/// scalar operation per lane even when float reductions may be reassociated.
+/// The unmasked reduction gets the reassociation flag and is lowered as a tree
+/// of vector operations.
+struct MaskedReductionToSelect final : OpRewritePattern<vector::MaskOp> {
+  using Base::Base;
+
+  static std::optional<arith::AtomicRMWKind>
+  getIdentityKind(vector::CombiningKind kind, Type elementType) {
+    bool isFloat = isa<FloatType>(elementType);
+    switch (kind) {
+    case vector::CombiningKind::ADD:
+      return isFloat ? arith::AtomicRMWKind::addf : arith::AtomicRMWKind::addi;
+    case vector::CombiningKind::MUL:
+      return isFloat ? arith::AtomicRMWKind::mulf : arith::AtomicRMWKind::muli;
+    case vector::CombiningKind::MAXIMUMF:
+      return arith::AtomicRMWKind::maximumf;
+    case vector::CombiningKind::MINIMUMF:
+      return arith::AtomicRMWKind::minimumf;
+    case vector::CombiningKind::MAXNUMF:
+      return arith::AtomicRMWKind::maxnumf;
+    case vector::CombiningKind::MINNUMF:
+      return arith::AtomicRMWKind::minnumf;
+    case vector::CombiningKind::MAXSI:
+      return arith::AtomicRMWKind::maxs;
+    case vector::CombiningKind::MINSI:
+      return arith::AtomicRMWKind::mins;
+    case vector::CombiningKind::MAXUI:
+      return arith::AtomicRMWKind::maxu;
+    case vector::CombiningKind::MINUI:
+      return arith::AtomicRMWKind::minu;
+    case vector::CombiningKind::AND:
+      return arith::AtomicRMWKind::andi;
+    case vector::CombiningKind::OR:
+      return arith::AtomicRMWKind::ori;
+    case vector::CombiningKind::XOR:
+      return arith::AtomicRMWKind::xori;
+    default:
+      return std::nullopt;
+    }
+  }
+
+  LogicalResult matchAndRewrite(vector::MaskOp maskOp,
+                                PatternRewriter &rewriter) const override {
+    auto reduction =
+        dyn_cast_if_present<vector::ReductionOp>(maskOp.getMaskableOp());
+    if (!reduction || maskOp.hasPassthru())
+      return rewriter.notifyMatchFailure(maskOp, "not a masked reduction");
+    VectorType vectorType = reduction.getSourceVectorType();
+    if (vectorType.getRank() != 1 || vectorType.isScalable())
+      return rewriter.notifyMatchFailure(maskOp, "not a fixed 1-D reduction");
+    std::optional<arith::AtomicRMWKind> identityKind =
+        getIdentityKind(reduction.getKind(), vectorType.getElementType());
+    if (!identityKind)
+      return rewriter.notifyMatchFailure(maskOp, "no identity for the kind");
+    Location loc = reduction.getLoc();
+    rewriter.setInsertionPoint(maskOp);
+    Value identity = arith::getIdentityValue(
+        *identityKind, vectorType.getElementType(), rewriter, loc);
+    Value splat =
+        vector::BroadcastOp::create(rewriter, loc, vectorType, identity);
+    Value selected = arith::SelectOp::create(rewriter, loc, maskOp.getMask(),
+                                             reduction.getVector(), splat);
+    rewriter.replaceOpWithNewOp<vector::ReductionOp>(
+        maskOp, reduction.getKind(), selected, reduction.getAcc(),
+        reduction.getFastmath());
+    return success();
+  }
+};
+
 class HexagonVirtualVectorLoweringPass
     : public impl::HexagonVirtualVectorLoweringPassBase<
           HexagonVirtualVectorLoweringPass> {
@@ -318,6 +391,7 @@ void HexagonVirtualVectorLoweringPass::runOnOperation() {
                                                              /*benefit=*/100);
     vector::populateVectorGatherLoweringPatterns(patterns);
     patterns.add<UnitReductionContractToElementwise>(ctx, /*benefit=*/2);
+    patterns.add<MaskedReductionToSelect>(ctx);
     vector::populateVectorContractLoweringPatterns(
         patterns, vectorTransformOptions.vectorContractLowering,
         /*benefit=*/1,

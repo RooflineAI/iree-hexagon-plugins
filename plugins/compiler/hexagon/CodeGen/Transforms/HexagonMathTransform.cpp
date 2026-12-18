@@ -4,19 +4,24 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Expands vector math ops that the Hexagon backend would run lane by lane.
+// Hexagon's version of iree-codegen-math-transform.
 //
-// LLVM has no HVX lowering for a vector floor, ceil, trunc, roundeven, fma or
-// fdiv: it unrolls them into one library call or scalar sequence per lane. The
-// polynomials iree-codegen-math-transform emits are built from floor and fma,
-// so every lane of every exp, tanh and erf became scalar code too.
+// It applies the same rewrites, f32 casts and polynomial approximations as
+// IREE's pass, and adds expansions for vector ops that LLVM has no HVX lowering
+// for: floor, ceil, trunc, roundeven, fma and fdiv. LLVM unrolls those into one
+// library call or scalar sequence per lane, and IREE's polynomials are built
+// from floor and fma. It also replaces IREE's exp with a polynomial in HVX's
+// qfloat format. All patterns run together: where both apply to an op, the HVX
+// expansion wins, and the ops the approximations create are expanded in turn.
 //
-// The pass runs twice: before iree-codegen-math-transform, where it takes exp
-// with a polynomial in HVX's qfloat format, and after it, where it expands what
-// the remaining approximations are built from. Scalars and vectors of less than
-// half an HVX register are left alone: LLVM runs those on the scalar core,
-// where the expansions would only add ops. So is every op on a target without
-// 128-byte HVX, the only length LLVM has HVX float arithmetic for.
+// Scalars and vectors of less than half an HVX register are left to IREE's
+// patterns: LLVM runs those on the scalar core, where the expansions would only
+// add ops. So is every op on a target without 128-byte HVX, the only length
+// LLVM has HVX float arithmetic for.
+//
+// TODO: Move this to Common, as an option of iree-codegen-math-transform that
+// lets a target add expansions and take ops from the approximations. That needs
+// IREE's pass to keep its own choices for every other target.
 //
 //   op                     f32                      f16
 //   floor, ceil, trunc,    integer ops on the bits, integer ops on the bits,
@@ -29,7 +34,7 @@
 //                          6 with high precision
 //
 // exp and the high-precision division use HVX intrinsics that need v79. Before
-// it, exp stays with iree-codegen-math-transform.
+// it, exp takes IREE's approximation.
 //
 // TODO: Faster f16 expansions measured on v79, cycles per vector: tanh as a
 // rational function, 136 instead of 206; erf as a degree 15 polynomial, 123
@@ -43,6 +48,8 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "mlir/Dialect/Math/Transforms/Passes.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Utils/IndexingUtils.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
@@ -55,7 +62,7 @@
 
 namespace mlir::iree_compiler::hexagon::codegen {
 
-#define GEN_PASS_DEF_HEXAGONEXPANDVECTORMATHPASS
+#define GEN_PASS_DEF_HEXAGONMATHTRANSFORMPASS
 #include "hexagon/CodeGen/Passes.h.inc"
 
 namespace {
@@ -442,8 +449,8 @@ static Value buildDivision(OpBuilder &b, Location loc, Value x, Value y,
 }
 
 struct ExpandDivision final : OpRewritePattern<arith::DivFOp> {
-  ExpandDivision(MLIRContext *context, bool correct)
-      : OpRewritePattern(context), correct(correct) {}
+  ExpandDivision(MLIRContext *context, PatternBenefit benefit, bool correct)
+      : OpRewritePattern(context, benefit), correct(correct) {}
   LogicalResult matchAndRewrite(arith::DivFOp op,
                                 PatternRewriter &rewriter) const override {
     VectorType type = getHvxFloatVector(op.getType());
@@ -565,8 +572,8 @@ static Value buildExp(OpBuilder &b, Location loc, Value x,
 }
 
 struct ExpandExp final : OpRewritePattern<math::ExpOp> {
-  ExpandExp(MLIRContext *context, bool highPrecision)
-      : OpRewritePattern(context), highPrecision(highPrecision) {}
+  ExpandExp(MLIRContext *context, PatternBenefit benefit, bool highPrecision)
+      : OpRewritePattern(context, benefit), highPrecision(highPrecision) {}
   LogicalResult matchAndRewrite(math::ExpOp op,
                                 PatternRewriter &rewriter) const override {
     VectorType type = getHvxFloatVector(op.getType());
@@ -595,26 +602,56 @@ struct ExpandExp final : OpRewritePattern<math::ExpOp> {
   bool highPrecision;
 };
 
-class HexagonExpandVectorMathPass final
-    : public impl::HexagonExpandVectorMathPassBase<
-          HexagonExpandVectorMathPass> {
+//===----------------------------------------------------------------------===//
+// Pass
+//===----------------------------------------------------------------------===//
+
+/// What iree-codegen-math-transform does on a target that is neither ROCm nor
+/// WebGPU and has no native roundeven.
+static void populateIreeMathPatterns(RewritePatternSet &patterns) {
+  math::populateExpansionPatterns(patterns, {"tan", "sinh", "cosh", "asinh",
+                                             "acosh", "atanh", "powf", "fpowi",
+                                             "exp2", "roundeven"});
+  populateMathF32ExpansionPatterns(patterns, [](StringRef name) {
+    return llvm::is_contained({"math.atan", "math.atan2", "math.tanh",
+                               "math.log", "math.log2", "math.log1p",
+                               "math.erf", "math.exp", "math.expm1",
+                               "math.cbrt", "math.sin", "math.cos"},
+                              name);
+  });
+  populateMathPolynomialApproximationPatterns(patterns, [](StringRef name) {
+    return llvm::is_contained(
+        {"math.atan", "math.atan2", "math.tanh", "math.log", "math.log2",
+         "math.log1p", "math.erf", "math.asin", "math.acos", "math.exp",
+         "math.expm1", "math.cbrt", "math.sin", "math.cos"},
+        name);
+  });
+}
+
+class HexagonMathTransformPass final
+    : public impl::HexagonMathTransformPassBase<HexagonMathTransformPass> {
 public:
   using Base::Base;
 
   void runOnOperation() override {
     MLIRContext *context = &getContext();
     RewritePatternSet patterns(context);
+    populateIreeMathPatterns(patterns);
+    // HVX has float arithmetic from v68 on.
     unsigned hvxVersion = getHvxVersion(getOperation());
-    if (hvxVersion < 68) {
-      return; // HVX has no float arithmetic.
-    }
-    patterns.add<ExpandRounding<math::FloorOp>, ExpandRounding<math::CeilOp>,
-                 ExpandRounding<math::TruncOp>,
-                 ExpandRounding<math::RoundEvenOp>, ExpandFma>(context);
-    bool hasIntrinsics = hvxVersion >= 79;
-    patterns.add<ExpandDivision>(context, highPrecision && hasIntrinsics);
-    if (hasIntrinsics) {
-      patterns.add<ExpandExp>(context, highPrecision);
+    if (expandVectorMath && hvxVersion >= 68) {
+      // Ahead of IREE's patterns where both match.
+      PatternBenefit first = 2;
+      patterns.add<ExpandRounding<math::FloorOp>, ExpandRounding<math::CeilOp>,
+                   ExpandRounding<math::TruncOp>,
+                   ExpandRounding<math::RoundEvenOp>, ExpandFma>(context,
+                                                                 first);
+      bool hasIntrinsics = hvxVersion >= 79;
+      patterns.add<ExpandDivision>(context, first,
+                                   highPrecision && hasIntrinsics);
+      if (hasIntrinsics) {
+        patterns.add<ExpandExp>(context, first, highPrecision);
+      }
     }
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {
       return signalPassFailure();

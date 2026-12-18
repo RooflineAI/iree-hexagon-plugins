@@ -656,21 +656,15 @@ void addHexagonPreLLVMConversionPasses(OpPassManager &modulePassManager) {
   // Handled tensor-type constants.
   modulePassManager.addPass(createIREEBufferizeConstantsPass());
 
-  auto expandVectorMath = [] {
-    return createHexagonExpandVectorMathPass(
-        HexagonExpandVectorMathPassOptions{clHexagonHighPrecisionVectorMath});
-  };
-
   FunctionLikeNest(modulePassManager)
       .addPass(createFoldTensorExtractOpPass)
       // Handle complex operation conversion.
       .addPass(createConvertComplexToStandardPass)
       // Math dialect ops rewrites, approximations, casts.
-      // The expansion takes exp before the approximations would, and what
-      // they are built from after them.
-      .addPredicatedPass(clHexagonExpandVectorMath, expandVectorMath)
-      .addPass(createMathTransformPass)
-      .addPredicatedPass(clHexagonExpandVectorMath, expandVectorMath)
+      .addPass([] {
+        return createHexagonMathTransformPass(HexagonMathTransformPassOptions{
+            clHexagonExpandVectorMath, clHexagonHighPrecisionVectorMath});
+      })
       .addPass(createHoistStaticallyBoundAllocationsPass)
       // Use `arith.minf/maxf` instead of `arith.minimumf/maximumf`.
       .addPredicatedPass(clHexagonUseFastMinMaxOps,

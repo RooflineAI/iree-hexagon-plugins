@@ -42,35 +42,13 @@ because `malloc` is served from the VTCM pool too. If the pool rounding in
 `plugins/runtime/hexagon/dsp/rt/vtcm_pool.cpp` or hexagon-mlir's
 `VTCMAllocation` changes, the pass has to follow.
 
-## Vector math
+## Math
 
-LLVM has no HVX lowering for a vector `floor`, `ceil`, `trunc`, `roundeven`,
-`fma` or `fdiv`, and runs them lane by lane. That is slow, and with more scalar
-lanes than registers it also needs a large stack frame.
-`HexagonExpandVectorMath.cpp` expands them into ops HVX has. It runs on both
-sides of `iree-codegen-math-transform`: before it to take `exp`, after it for
-the ops its other polynomial approximations are built from.
-
-| op | f32 expansion | max error (ulp) | with high precision |
-|---|---|---|---|
-| `floor`, `ceil`, `trunc`, `roundeven` | integer ops on the bits | exact | same |
-| `fdiv` | reciprocal by Newton steps | 1.9 | 1.3 |
-| `exp` | degree 5 polynomial in qfloat | 2.3 | 1.2 |
-| `fma` | multiply and add | two roundings | same |
-
-The errors were measured on a v79 device over random inputs, for results in the
-normal range. `--iree-hexagon-high-precision-vector-math` spends more
-instructions on `exp` and, for operands and results between about 2^-102 and
-2^126, on `fdiv`. It needs v79.
-
-- f16 `fdiv`, `exp` and `fma` go through f32. `fdiv` and `exp` stay within 0.52
-  ulp, so the option does not change them.
-- `fdiv` is exact for a divisor that is a power of two, but not for every exact
-  quotient: `floor(a / b)` can be one too low when `b` divides `a`. f16 `fdiv`
-  may lose the sign of a zero.
-- `exp` flushes results below the normal range to zero.
-- Vectors of less than half an HVX register stay on the scalar core, where the
-  expansions would only add ops.
+`HexagonMathTransform.cpp` replaces `iree-codegen-math-transform` on Hexagon.
+It applies IREE's rewrites and approximations, and expands into HVX ops what
+LLVM would run lane by lane on a vector, such as `floor`, `fma` and `fdiv`,
+including the ops IREE's approximations are built from. The file lists each
+expansion with its cost and error.
 
 ## Unused ukernel handling
 

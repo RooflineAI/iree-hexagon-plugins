@@ -1,5 +1,6 @@
-// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(iree-hexagon-expand-vector-math))" %s | FileCheck %s
-// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(iree-hexagon-expand-vector-math{high-precision=true}))" %s | FileCheck %s --check-prefix=HIGH
+// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(iree-hexagon-math-transform))" %s | FileCheck %s
+// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(iree-hexagon-math-transform{high-precision=true}))" %s | FileCheck %s --check-prefix=HIGH
+// RUN: iree-opt --split-input-file --pass-pipeline="builtin.module(func.func(iree-hexagon-math-transform{expand-vector-math=false}))" %s | FileCheck %s --check-prefix=IREE
 
 #v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
 
@@ -202,15 +203,15 @@ func.func @exp_f16(%a: vector<64xf16>) -> vector<64xf16>
 
 // -----
 
-// The intrinsics of exp and of the high precision division need v79.
+// The intrinsics of exp and of the high precision division need v79. Before
+// it, exp takes IREE's polynomial, whose floor and fma are expanded in turn.
 
 #v75 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv75,+hvx-length128b", native_vector_size = 128 : i64}>
 
 //  HIGH-LABEL: func.func @v75(
 //    HIGH-NOT:   llvm.call_intrinsic
 //    HIGH-NOT:   arith.divf
-//        HIGH:   math.exp {{.*}} : vector<32xf32>
-//    HIGH-NOT:   llvm.call_intrinsic
+//    HIGH-NOT:   math.
 //        HIGH:   return
 func.func @v75(%a: vector<32xf32>, %b: vector<32xf32>) -> vector<32xf32>
     attributes {hal.executable.target = #v75} {
@@ -267,13 +268,17 @@ func.func @half_register(%a: vector<16xf32>, %b: vector<16xf32>) -> vector<16xf3
   return %0 : vector<16xf32>
 }
 
+// exp takes IREE's polynomial, built from floor and fma.
+
 // CHECK-LABEL: func.func @unchanged(
 //       CHECK:   math.floor {{.*}} : f32
 //       CHECK:   math.fma {{.*}} : f32
 //       CHECK:   arith.divf {{.*}} : f32
 //       CHECK:   math.fma {{.*}} : vector<8xf32>
 //       CHECK:   arith.divf {{.*}} : vector<8xf32>
-//       CHECK:   math.exp {{.*}} : vector<8xf32>
+//   CHECK-NOT:   math.exp
+//       CHECK:   math.floor {{.*}} : vector<8xf32>
+//   CHECK-NOT:   math.exp
 func.func @unchanged(%a: f32, %b: f32, %c: f32, %d: vector<8xf32>) -> (f32, vector<8xf32>)
     attributes {hal.executable.target = #v79} {
   %0 = math.floor %a : f32
@@ -283,4 +288,38 @@ func.func @unchanged(%a: f32, %b: f32, %c: f32, %d: vector<8xf32>) -> (f32, vect
   %4 = arith.divf %3, %d : vector<8xf32>
   %5 = math.exp %4 : vector<8xf32>
   return %2, %5 : f32, vector<8xf32>
+}
+
+// -----
+
+#v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
+
+// IREE's approximations are built from ops that are expanded in turn: nothing
+// is left for LLVM to run lane by lane. HVX has math.absf.
+
+// CHECK-LABEL: func.func @approximations(
+//   CHECK-NOT:   math.{{floor|ceil|roundeven|fma|exp|tanh|erf}}
+//   CHECK-NOT:   arith.divf
+//       CHECK:   return
+func.func @approximations(%a: vector<32xf32>, %b: vector<64xf16>) -> (vector<32xf32>, vector<64xf16>)
+    attributes {hal.executable.target = #v79} {
+  %0 = math.tanh %a : vector<32xf32>
+  %1 = math.erf %0 : vector<32xf32>
+  %2 = math.tanh %b : vector<64xf16>
+  return %1, %2 : vector<32xf32>, vector<64xf16>
+}
+
+// Without the expansion, the pass does what iree-codegen-math-transform does.
+
+//  IREE-LABEL: func.func @iree_choices(
+//        IREE:   math.floor {{.*}} : vector<32xf32>
+//        IREE:   math.fma {{.*}} : vector<32xf32>
+//    IREE-NOT:   math.exp
+//    IREE-NOT:   math.sinh
+//        IREE:   return
+func.func @iree_choices(%a: vector<32xf32>) -> vector<32xf32>
+    attributes {hal.executable.target = #v79} {
+  %0 = math.exp %a : vector<32xf32>
+  %1 = math.sinh %0 : vector<32xf32>
+  return %1 : vector<32xf32>
 }

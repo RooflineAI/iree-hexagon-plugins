@@ -229,10 +229,10 @@ iree_cc_library(
     "Transforms/HexagonConvertMatmulToHmx.cpp"
     "Transforms/HexagonEmitVectorizationRemarks.cpp"
     "Transforms/HexagonExpandHmxMatmul.cpp"
-    "Transforms/HexagonExpandVectorMath.cpp"
     "Transforms/HexagonFormAsyncThreads.cpp"
     "Transforms/HexagonLinkExecutables.cpp"
     "Transforms/HexagonMarkThreadForalls.cpp"
+    "Transforms/HexagonMathTransform.cpp"
     "Transforms/HexagonPeel.cpp"
     "Transforms/HexagonPipelineVTCMTransfers.cpp"
     "Transforms/HexagonPrivatizeThreadAllocations.cpp"
@@ -281,6 +281,7 @@ iree_cc_library(
     MLIRLinalgDialect
     MLIRLinalgTransforms
     MLIRMathDialect
+    MLIRMathTransforms
     MLIRMemRefDialect
     MLIRMemRefTransforms
     MLIRPDLDialect

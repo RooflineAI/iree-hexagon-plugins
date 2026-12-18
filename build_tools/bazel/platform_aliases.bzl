@@ -93,6 +93,29 @@ def aarch64_android_tracy_platform_alias(*, name, actual, tags = None, target_co
     """
     _aarch64_android_tracy_platform_alias(name = name, actual = actual, tags = tags, target_compatible_with = target_compatible_with)
 
+# Builds ``actual`` for aarch64_android with the Hexagon runtime instrumented
+# for LLVM coverage (see //plugins/runtime/hexagon:coverage), scoped to this
+# subtree like the tracy alias above.
+# buildifier: disable=unused-variable
+_aarch64_android_coverage_platform_alias, _aarch64_android_coverage_platform_alias_internal = with_cfg(_alias).set(
+    "platforms",
+    [Label("//platform:aarch64_android")],
+).set(
+    Label("//plugins/runtime/hexagon:coverage"),
+    True,
+).build()
+
+def aarch64_android_coverage_platform_alias(*, name, actual, tags = None, target_compatible_with = None):
+    """
+    Define an aarch64_android alias whose Hexagon runtime is built with coverage.
+
+    Like ``aarch64_android_platform_alias``, but sets
+    //plugins/runtime/hexagon:coverage for the subtree of ``actual``.
+
+    Use like regular alias(name = ..., actual = ..., [tags = ...], [target_compatible_with = ...])
+    """
+    _aarch64_android_coverage_platform_alias(name = name, actual = actual, tags = tags, target_compatible_with = target_compatible_with)
+
 # buildifier: disable=unused-variable
 # LLVM enables LZMA by default, but its XZ dependency cannot target QuRT, so
 # turn it off for the hexagon subtree only (host and Android keep LZMA).

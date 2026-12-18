@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//plugins/runtime/hexagon:coverage.bzl", "DSP_COVERAGE_COPTS")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -44,6 +45,7 @@ cc_library(
         "profiler.h",
         "vtcm_partition.h",
     ],
+    copts = DSP_COVERAGE_COPTS,
     defines = select({
         ":hexagon_playground_profiler_enabled": [
             "IREE_HAL_HEXAGON_ENABLE_PROFILER",

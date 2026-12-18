@@ -21,6 +21,7 @@ iree_cc_library(
     "cache_state.c"
     "cache_state.h"
     "command_buffer.c"
+    "coverage.h"
     "device.c"
     "device.h"
     "executable.c"

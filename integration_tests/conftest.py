@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from integration_tests import timeline
-from integration_tests.device import adb
+from integration_tests import coverage_report, timeline
+from integration_tests.device import adb, coverage
 from integration_tests.device.deploy import (
     DEFAULT_DEVICE_ROOT,
     Deployments,
@@ -38,6 +40,7 @@ from integration_tests.tool_paths import (
     IREE_ENCODE_PARAMETERS_TARGET,
     IREE_RUN_VLM_TARGET,
     LLD_TARGET,
+    RUNTIME_ZIP_COVERAGE_TARGET,
     RUNTIME_ZIP_TARGET,
     RUNTIME_ZIP_TRACY_TARGET,
     resolve_bazel_artifact,
@@ -161,6 +164,22 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         ),
     )
     group.addoption(
+        "--coverage-dir",
+        default=None,
+        metavar="DIR",
+        help=(
+            "collect runtime coverage (ARM driver, iree-run-llm/vlm and DSP): "
+            "run on the coverage runtime package "
+            f"({RUNTIME_ZIP_COVERAGE_TARGET}, resolved with "
+            "'bazel cquery' unless --runtime-zip is given), pull each device "
+            "test's profiles from the phone into DIR/<test>/ on the host, and "
+            "write the report to DIR/report/ at the end. Profiles of an "
+            "earlier session in DIR are deleted. Tests on the Tracy runtime, "
+            "or on a --runtime-zip without coverage, get none. See "
+            "integration_tests/coverage_report.py."
+        ),
+    )
+    group.addoption(
         "--model",
         action="append",
         default=[],
@@ -273,13 +292,68 @@ def pytest_runtest_makereport(item: pytest.Item) -> Iterator[pytest.TestReport]:
     return report
 
 
+_COVERAGE_PULLED = pytest.StashKey[bool]()
+
+
+_COVERAGE_SUMMARY = pytest.StashKey[list[tuple[str, bool]]]()
+
+
+def _write_coverage_report(
+    config: pytest.Config, coverage_dir: Path
+) -> list[coverage_report.Total]:
+    """Writes the report of the session's profiles, and keeps the lines to show
+    for pytest_terminal_summary. A failure here is only shown: it doesn't change the
+    tests' result. Returns the totals, empty without a report."""
+    # (line, whether it is a warning)
+    lines: list[tuple[str, bool]] = []
+    config.stash[_COVERAGE_SUMMARY] = lines
+    if not config.stash.get(_COVERAGE_PULLED, False):
+        # E.g. a runtime without coverage: the tests ran as usual.
+        lines.append(
+            (
+                f"no profiles in {coverage_dir}. The runtime has no coverage "
+                "instrumentation, or no device test ran.",
+                True,
+            )
+        )
+        return []
+    try:
+        totals = coverage_report.generate(coverage_dir)
+    except Exception as error:  # noqa: BLE001: never fail the session over it
+        lines.append((f"no report: {error}", True))
+        return []
+    for total in totals:
+        lines.append((f"{total.line()}  ({total.tests} tests)", False))
+        lines.append((f"  {total.html}", False))
+    return totals
+
+
 def pytest_sessionfinish(session: pytest.Session) -> None:
-    # On GitHub Actions: the host and phone timeline in the job summary.
+    coverage_dir = session.config.getoption("--coverage-dir")
+    coverage_totals = []
+    if coverage_dir:
+        coverage_totals = _write_coverage_report(
+            session.config, Path(coverage_dir).resolve()
+        )
+    # On GitHub Actions: the host and phone timeline, and the runtime coverage,
+    # in the job summary.
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     recorded = timeline.spans()
     if summary and recorded:
         with open(summary, "a") as out:
             out.write(timeline.summary_markdown(recorded))
+    if summary and coverage_totals:
+        with open(summary, "a") as out:
+            out.write(coverage_report.summary_markdown(coverage_totals))
+
+
+def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
+    lines = config.stash.get(_COVERAGE_SUMMARY, None)
+    if lines is None:
+        return
+    terminalreporter.write_sep("=", "runtime coverage (--coverage-dir)")
+    for line, warning in lines:
+        terminalreporter.write_line(line, yellow=warning)
 
 
 # trylast: after pytest's own reordering, which groups the tests of a model.
@@ -311,9 +385,25 @@ def iree_run_vlm(pytestconfig: pytest.Config) -> Path:
 
 @pytest.fixture(scope="session")
 def runtime_zip(pytestconfig: pytest.Config) -> Path:
-    return resolve_bazel_artifact(
-        RUNTIME_ZIP_TARGET, pytestconfig.getoption("--runtime-zip")
-    )
+    coverage_dir = pytestconfig.getoption("--coverage-dir")
+    target = RUNTIME_ZIP_COVERAGE_TARGET if coverage_dir else RUNTIME_ZIP_TARGET
+    path = resolve_bazel_artifact(target, pytestconfig.getoption("--runtime-zip"))
+    if coverage_dir:
+        _start_coverage_dir(Path(coverage_dir), path)
+    return path
+
+
+def _start_coverage_dir(coverage_dir: Path, runtime_zip: Path) -> None:
+    """Deletes an earlier session's profiles and report from coverage_dir (host).
+    also copies the runtime package there: the report reads its binaries."""
+    if coverage_dir.is_dir():
+        for entry in coverage_dir.iterdir():
+            if entry.name == coverage_report.REPORT_DIR_NAME or (
+                entry.is_dir() and any(entry.glob("*.profraw"))
+            ):
+                shutil.rmtree(entry)
+    coverage_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(runtime_zip, coverage_dir / coverage_report.RUNTIME_ZIP_NAME)
 
 
 @pytest.fixture(scope="session")
@@ -395,3 +485,19 @@ def deployments(
 @pytest.fixture(scope="session")
 def tracy_port(pytestconfig: pytest.Config) -> int:
     return pytestconfig.getoption("--tracy-port")
+
+
+@pytest.fixture(autouse=True)
+def runtime_coverage(request: pytest.FixtureRequest) -> Iterator[None]:
+    """With --coverage-dir, gives each device test its own runtime profiles."""
+    out_dir = request.config.getoption("--coverage-dir")
+    if not out_dir or "deployments" not in request.fixturenames:
+        yield
+        return
+    coverage.clear()
+    yield
+    callspec = getattr(request.node, "callspec", None)
+    test_id = callspec.id if callspec is not None else request.node.name
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", test_id)
+    if coverage.pull(Path(out_dir) / name):
+        request.config.stash[_COVERAGE_PULLED] = True

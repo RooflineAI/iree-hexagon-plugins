@@ -5,15 +5,18 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("@aspect_bazel_lib//lib:copy_file.bzl", "copy_file")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_pkg//pkg:mappings.bzl", "pkg_files")
 load("@rules_pkg//pkg:pkg.bzl", "pkg_zip")
 load("//build_tools/bazel:defs.bzl", "hexagon_plugin_library")
 load(
     "//build_tools/bazel:platform_aliases.bzl",
+    "aarch64_android_coverage_platform_alias",
     "aarch64_android_platform_alias",
     "aarch64_android_tracy_platform_alias",
 )
+load(":coverage.bzl", "ARM_COVERAGE_COPTS", "ARM_COVERAGE_LINKOPTS")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -33,6 +36,18 @@ IREE_RUNTIME_LIBS = [
     "@iree//runtime/src/iree/hal/utils:queue_host_call_emulation",
     "@iree//runtime/src/iree/hal/utils:resource_set",
 ]
+
+# Builds the runtime with LLVM coverage instrumentation: the ARM driver, the DSP
+# skel and the DSP libraries linked into it. See coverage.bzl.
+bool_flag(
+    name = "coverage",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "coverage_enabled",
+    flag_values = {":coverage": "True"},
+)
 
 config_setting(
     name = "hexagon_runtime_enabled",
@@ -76,6 +91,7 @@ hexagon_plugin_library(
     hdrs = [
         "api.h",
     ],
+    copts = ARM_COVERAGE_COPTS,
     defines = select({
         "@iree//runtime/src/iree/base/tracing:_tracy_enable": [
             "IREE_HAL_HEXAGON_ENABLE_PROFILER",
@@ -89,6 +105,7 @@ hexagon_plugin_library(
     # initialization. Static registration links the implementations via
     # :iree_runtime_libs instead (see registration:DriverModuleStaticLib).
     hdr_deps = IREE_RUNTIME_LIBS,
+    linkopts = ARM_COVERAGE_LINKOPTS,
     strip_include_prefix = "/plugins/runtime",
     deps = [
         "//plugins/runtime/hexagon/arm_dsp:hexagon_arm_dsp",
@@ -194,6 +211,27 @@ copy_file(
     name = "hexagon_runtime_aarch64_android_tracy",
     src = ":hexagon_runtime_aarch64_android_tracy_internal",
     out = "hexagon_runtime_aarch64_android_tracy.zip",
+    target_compatible_with = select({
+        "@android_ndk_detect//:android_ndk_available": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+# The runtime package instrumented for coverage (see coverage.bzl), for
+# collecting runtime coverage in the integration tests (--coverage-dir).
+aarch64_android_coverage_platform_alias(
+    name = "hexagon_runtime_aarch64_android_coverage_internal",
+    actual = ":hexagon_runtime",
+    target_compatible_with = select({
+        "@android_ndk_detect//:android_ndk_available": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+copy_file(
+    name = "hexagon_runtime_aarch64_android_coverage",
+    src = ":hexagon_runtime_aarch64_android_coverage_internal",
+    out = "hexagon_runtime_aarch64_android_coverage.zip",
     target_compatible_with = select({
         "@android_ndk_detect//:android_ndk_available": [],
         "//conditions:default": ["@platforms//:incompatible"],

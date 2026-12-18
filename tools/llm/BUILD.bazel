@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//plugins/runtime/hexagon:coverage.bzl", "ARM_COVERAGE_COPTS")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -20,6 +21,7 @@ cc_library(
     name = "engine",
     srcs = ["engine.c"],
     hdrs = ["engine.h"],
+    copts = ARM_COVERAGE_COPTS,
     strip_include_prefix = "/tools",
     deps = [
         "@iree//runtime/src/iree/base",
@@ -36,6 +38,7 @@ cc_library(
     name = "chat",
     srcs = ["chat.c"],
     hdrs = ["chat.h"],
+    copts = ARM_COVERAGE_COPTS,
     strip_include_prefix = "/tools",
     deps = [
         "@iree//runtime/src/iree/base",
@@ -50,6 +53,7 @@ cc_library(
     name = "cli",
     srcs = ["cli.c"],
     hdrs = ["cli.h"],
+    copts = ARM_COVERAGE_COPTS,
     strip_include_prefix = "/tools",
     deps = [
         ":chat",
@@ -77,6 +81,7 @@ cc_library(
     name = "text_flags",
     srcs = ["text_flags.c"],
     hdrs = ["text_flags.h"],
+    copts = ARM_COVERAGE_COPTS,
     strip_include_prefix = "/tools",
     deps = [
         ":chat",
@@ -95,6 +100,7 @@ cc_library(
     name = "tokenizer",
     srcs = ["tokenizer.c"],
     hdrs = ["tokenizer.h"],
+    copts = ARM_COVERAGE_COPTS,
     strip_include_prefix = "/tools",
     deps = [
         "@iree//runtime/src/iree/base",
@@ -114,6 +120,7 @@ cc_library(
         "hf_image_processors.h",
     ],
     hdrs = ["hf_config.h"],
+    copts = ARM_COVERAGE_COPTS,
     strip_include_prefix = "/tools",
     deps = [
         "//tools/image",
@@ -129,6 +136,7 @@ cc_library(
     name = "media",
     srcs = ["media.c"],
     hdrs = ["media.h"],
+    copts = ARM_COVERAGE_COPTS,
     strip_include_prefix = "/tools",
     deps = ["@iree//runtime/src/iree/base"],
 )

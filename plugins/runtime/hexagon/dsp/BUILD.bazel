@@ -7,6 +7,7 @@
 load("@aspect_bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("//build_tools/bazel:platform_aliases.bzl", "hexagon_platform_alias")
+load("//plugins/runtime/hexagon:coverage.bzl", "DSP_COVERAGE_COPTS")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -22,6 +23,7 @@ cc_binary(
         "cache_state.c",
         "cache_state.h",
         "command_buffer.c",
+        "coverage.h",
         "device.c",
         "device.h",
         "executable.c",
@@ -35,17 +37,36 @@ cc_binary(
         "transfers.c",
         "transfers.h",
         "//plugins/runtime/hexagon/interface:hexagon_dsp_skel_c",
-    ],
+    ] + select({
+        "//plugins/runtime/hexagon:coverage_enabled": ["coverage.c"],
+        "//conditions:default": [],
+    }),
+    additional_linker_inputs = select({
+        "//plugins/runtime/hexagon:coverage_enabled": ["@hexagon_sdk//:clang_rt_profile_v79"],
+        "//conditions:default": [],
+    }),
     copts = [
         "-Wswitch-enum",
-    ],
+    ] + DSP_COVERAGE_COPTS,
     defines = select({
         "@iree//runtime/src/iree/base/tracing:_tracy_enable": [
             "IREE_HAL_HEXAGON_ENABLE_PROFILER",
         ],
         "//conditions:default": [],
+    }) + select({
+        "//plugins/runtime/hexagon:coverage_enabled": ["IREE_HAL_HEXAGON_DSP_COVERAGE"],
+        "//conditions:default": [],
     }),
     includes = ["../.."],
+    linkopts = select({
+        # The tools have no shared profile runtime for -fprofile-instr-generate
+        # to link, so link the static one into the skel.
+        "//plugins/runtime/hexagon:coverage_enabled": [
+            "$(location @hexagon_sdk//:clang_rt_profile_v79)",
+            "-Wl,-u,__llvm_profile_runtime",
+        ],
+        "//conditions:default": [],
+    }),
     linkshared = True,
     target_compatible_with = [
         "//constraints:os_qurt",

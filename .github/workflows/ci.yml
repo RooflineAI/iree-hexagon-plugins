@@ -410,11 +410,13 @@ jobs:
         run: |
           sdkmanager --install "ndk;28.2.13676358"
       - name: Setup bazel
-        uses: bazel-contrib/setup-bazel@0.15.0
+        uses: bazel-contrib/setup-bazel@0.19.2
         with:
           bazelisk-cache: true
           disk-cache: build
           repository-cache: true
+          # Only the nightly saves.
+          cache-save: ${{ github.event_name != 'pull_request' }}
       - name: Build the coverage runtime
         run: |
           # The configuration of build_tools/bazel/build_and_package.sh, so the

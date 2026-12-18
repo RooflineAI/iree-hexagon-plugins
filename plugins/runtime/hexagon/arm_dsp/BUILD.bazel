@@ -19,7 +19,6 @@ cc_library(
         "bindings.h",
         "buf_flags.h",
         "cmd_buf.h",
-        "page_size.h",
         "profiler.h",
     ],
     defines = select({

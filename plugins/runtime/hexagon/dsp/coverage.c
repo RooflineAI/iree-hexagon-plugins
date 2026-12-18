@@ -12,7 +12,6 @@
 #include <sys/types.h>
 
 #include "HAP_farf.h"
-#include "hexagon/arm_dsp/page_size.h"
 
 // From the Hexagon tools' profiler/InstrProfilingAPI.h: writes the counters to
 // the file named in -fprofile-instr-generate=<file>, appending if it exists,
@@ -29,7 +28,8 @@ void hexagon_dsp_coverage_write(void) {
 // process doesn't provide or doesn't allow, so loading the skel would fail on
 // an undefined or forbidden symbol.
 
-int getpagesize(void) { return HEXAGON_RT_ARM_DSP_PAGE_SIZE; }
+// The DSP's page size.
+int getpagesize(void) { return 4096; }
 
 // The DSP has no environment. The profile runtime only uses this to pass the
 // profile file name on to child processes, which the DSP doesn't have.

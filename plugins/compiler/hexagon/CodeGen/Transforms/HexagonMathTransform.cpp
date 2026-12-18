@@ -8,21 +8,12 @@
 //
 // It applies the same rewrites, f32 casts and polynomial approximations as
 // IREE's pass, and adds expansions for vector ops that LLVM has no HVX lowering
-// for: floor, ceil, trunc, roundeven, fma and fdiv. LLVM unrolls those into one
-// library call or scalar sequence per lane, and IREE's polynomials are built
-// from floor and fma. It also replaces IREE's exp with a polynomial in HVX's
-// qfloat format, and f16 tanh and erf with fits for f16. All patterns run
-// together: where both apply to an op, the HVX expansion wins, and the ops the
-// approximations create are expanded in turn.
+// for: floor, ceil, trunc, roundeven, fma and fdiv.
 //
 // Scalars and vectors of less than half an HVX register are left to IREE's
 // patterns: LLVM runs those on the scalar core, where the expansions would only
 // add ops. So is every op on a target without 128-byte HVX, the only length
 // LLVM has HVX float arithmetic for.
-//
-// TODO: Move this to Common, as an option of iree-codegen-math-transform that
-// lets a target add expansions and take ops from the approximations. That needs
-// IREE's pass to keep its own choices for every other target.
 //
 // Cost on a v79 device, in cycles per 128-byte vector, and largest error over
 // random inputs with normal results, in ulp:
@@ -32,8 +23,8 @@
 //   trunc        integer ops on the bits            11      0     9       0
 //   floor, ceil                                     14      0     12      0
 //   roundeven                                       35      0     16      0
-//   fma          multiply and add; f16 in f32,      10      (1)   28      1
-//                where the product is exact
+//   fma          f32: multiply and add; f16: exact  10      (1)   10      0.5
+//                product and sum in qfloat
 //   fdiv         seed and Newton steps: 3 for f32,  40      1.9   46      0.51
 //                2 for f16 in f32
 //   exp          polynomial in qfloat: degree 5     27      2.2   64      0.51
@@ -44,6 +35,8 @@
 //                degree 15 polynomial in f32
 //
 //   Not used:
+//   roundeven    |x| + 2^23 in qfloat               9       0
+//   fma          f16 in f32                                       28      1
 //   fdiv         2 Newton steps                     32      110
 //                3 and a residual correction in     53      1.25
 //                qf32
@@ -55,14 +48,9 @@
 // LLVM's code, lane by lane, takes 2453 cycles for an f32 floor, 563 for an f32
 // fdiv and 3278 for an f32 exp, and 2 to 15 times as many in f16.
 //
-// - exp needs v79 for its intrinsics. Before it, exp takes IREE's polynomial.
+// - exp and f16 fma need v79 for their intrinsics. Before it, exp takes IREE's
+//   polynomial and f16 fma goes through f32.
 // - exp flushes results below the normal range to zero.
-// - fdiv is exact for a divisor that is a power of two, but not for every
-//   exact quotient: floor(a / b) can be one too low when b divides a.
-// - f16 fdiv and fma may lose the sign of a zero.
-//
-// TODO: f16 SiLU as x / (1 + e^-x) takes 158 instead of 226 cycles at the same
-// error, but needs its multiply, exp and division matched as one.
 
 #include "hexagon/CodeGen/Passes.h"
 #include "hexagon/CodeGen/TargetConfig.h"
@@ -328,25 +316,34 @@ struct ExpandFma final : OpRewritePattern<math::FmaOp> {
 // HVX intrinsics
 //===----------------------------------------------------------------------===//
 
-/// Splits the rows of an f32 vector into HVX registers, as the words its
+/// Splits the rows of an f16 or f32 vector into HVX registers, as the words its
 /// intrinsics take.
 struct HvxPieces {
   OpBuilder &b;
   Location loc;
-  VectorType type, words;
+  VectorType type, words, floats;
+  int64_t lanes;
   SmallVector<std::pair<SmallVector<int64_t>, int64_t>> pieces;
 
+  static int64_t lanesPerRegister(Type element) {
+    return kWordsPerVector * 32 / element.getIntOrFloatBitWidth();
+  }
   static bool supports(VectorType type) {
-    return type && type.getElementType().isF32() && type.getRank() > 0 &&
-           type.getShape().back() % kWordsPerVector == 0;
+    if (!type || type.getRank() == 0) {
+      return false;
+    }
+    Type element = type.getElementType();
+    return (element.isF32() || element.isF16()) &&
+           type.getShape().back() % lanesPerRegister(element) == 0;
   }
   HvxPieces(OpBuilder &b, Location loc, VectorType type)
       : b(b), loc(loc), type(type),
-        words(VectorType::get({kWordsPerVector}, b.getI32Type())) {
+        words(VectorType::get({kWordsPerVector}, b.getI32Type())),
+        lanes(lanesPerRegister(type.getElementType())) {
+    floats = VectorType::get({lanes}, type.getElementType());
     ArrayRef<int64_t> rows = type.getShape().drop_back();
     for (int64_t r = 0, e = ShapedType::getNumElements(rows); r < e; ++r) {
-      for (int64_t lane = 0; lane < type.getShape().back();
-           lane += kWordsPerVector) {
+      for (int64_t lane = 0; lane < type.getShape().back(); lane += lanes) {
         pieces.push_back({delinearize(r, computeStrides(rows)), lane});
       }
     }
@@ -356,15 +353,14 @@ struct HvxPieces {
     if (!row.empty()) {
       value = vector::ExtractOp::create(b, loc, value, row);
     }
-    if (type.getShape().back() != kWordsPerVector) {
+    if (type.getShape().back() != lanes) {
       value = vector::ExtractStridedSliceOp::create(
-          b, loc, value, ArrayRef<int64_t>{lane},
-          ArrayRef<int64_t>{kWordsPerVector}, ArrayRef<int64_t>{1});
+          b, loc, value, ArrayRef<int64_t>{lane}, ArrayRef<int64_t>{lanes},
+          ArrayRef<int64_t>{1});
     }
     return vector::BitCastOp::create(b, loc, words, value);
   }
   Value join(ArrayRef<Value> values) const {
-    auto floats = VectorType::get({kWordsPerVector}, b.getF32Type());
     if (type == floats) {
       return vector::BitCastOp::create(b, loc, floats, values.front());
     }
@@ -378,12 +374,70 @@ struct HvxPieces {
     }
     return result;
   }
-  /// The HVX intrinsic `llvm.hexagon.V6.<name>.128B`.
-  Value call(StringRef name, ValueRange operands) const {
+  /// The HVX intrinsic `llvm.hexagon.V6.<name>.128B`, on one register or, with
+  /// `pair`, returning two.
+  Value call(StringRef name, ValueRange operands, bool pair = false) const {
+    Type result = pair ? VectorType::get({2 * kWordsPerVector}, b.getI32Type())
+                       : Type(words);
     return LLVM::CallIntrinsicOp::create(
-               b, loc, words,
+               b, loc, result,
                b.getStringAttr("llvm.hexagon.V6." + name + ".128B"), operands)
         .getResult(0);
+  }
+  /// The low and high register of a pair.
+  Value half(Value pair, bool high) const {
+    return vector::ExtractStridedSliceOp::create(
+        b, loc, pair, ArrayRef<int64_t>{high ? kWordsPerVector : 0},
+        ArrayRef<int64_t>{kWordsPerVector}, ArrayRef<int64_t>{1});
+  }
+  Value combine(Value low, Value high) const {
+    SmallVector<int64_t> order =
+        llvm::to_vector(llvm::seq<int64_t>(0, 2 * kWordsPerVector));
+    return vector::ShuffleOp::create(b, loc, low, high, order);
+  }
+};
+
+//===----------------------------------------------------------------------===//
+// fma in qfloat (v79)
+//===----------------------------------------------------------------------===//
+
+/// f16 fma: x y as a qf32 pair is exact, z joins it as a qf32 pair, and one
+/// conversion rounds the sum to f16, so the result is correctly rounded.
+///
+/// Today only IREE's polynomials create fma, and for f16 they compute in f32,
+/// so no model reaches this pattern. Running those polynomials in f16 with
+/// this fma might be faster; that is not measured.
+struct ExpandFmaInQfloat final : OpRewritePattern<math::FmaOp> {
+  using Base::Base;
+  LogicalResult matchAndRewrite(math::FmaOp op,
+                                PatternRewriter &rewriter) const override {
+    VectorType type = getHvxFloatVector(op.getType());
+    if (!type || !type.getElementType().isF16() || !HvxPieces::supports(type)) {
+      return rewriter.notifyMatchFailure(op, "not whole HVX vectors of f16");
+    }
+    Location loc = op.getLoc();
+    HvxPieces pieces(rewriter, loc, type);
+    Value one = arith::ConstantOp::create(
+        rewriter, loc,
+        DenseElementsAttr::get(pieces.words,
+                               rewriter.getI32IntegerAttr(0x3C003C00)));
+    SmallVector<Value> results;
+    for (size_t piece = 0; piece < pieces.pieces.size(); ++piece) {
+      Value product = pieces.call(
+          "vmpy.qf32.hf",
+          {pieces.get(op.getA(), piece), pieces.get(op.getB(), piece)},
+          /*pair=*/true);
+      Value addend = pieces.call(
+          "vmpy.qf32.hf", {pieces.get(op.getC(), piece), one}, /*pair=*/true);
+      Value low = pieces.call("vadd.qf32", {pieces.half(product, false),
+                                            pieces.half(addend, false)});
+      Value high = pieces.call(
+          "vadd.qf32", {pieces.half(product, true), pieces.half(addend, true)});
+      results.push_back(
+          pieces.call("vconv.hf.qf32", {pieces.combine(low, high)}));
+    }
+    rewriter.replaceOp(op, pieces.join(results));
+    return success();
   }
 };
 
@@ -691,9 +745,10 @@ public:
                ExpandFma, ExpandF16OddFunction<math::TanhOp>,
                ExpandF16OddFunction<math::ErfOp>>(context, first);
       patterns.add<ExpandDivision>(context, first);
-      // exp uses HVX intrinsics that need v79.
+      // The expansions in qfloat use HVX intrinsics, measured on v79.
       if (hvxVersion >= 79) {
         patterns.add<ExpandExp>(context, first);
+        patterns.add<ExpandFmaInQfloat>(context, first.getBenefit() + 1);
       }
     }
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns)))) {

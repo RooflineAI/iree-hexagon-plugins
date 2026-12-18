@@ -70,6 +70,7 @@ func.func @roundeven_f32(%a: vector<3x32xf32>) -> vector<3x32xf32>
 // -----
 
 #v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
+#v75 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv75,+hvx-length128b", native_vector_size = 128 : i64}>
 
 // CHECK-LABEL: func.func @fma_f32(
 //  CHECK-SAME:     %[[A:.+]]: vector<32xf32>, %[[B:.+]]: vector<32xf32>, %[[C:.+]]: vector<32xf32>)
@@ -82,15 +83,34 @@ func.func @fma_f32(%a: vector<32xf32>, %b: vector<32xf32>, %c: vector<32xf32>) -
   return %0 : vector<32xf32>
 }
 
-// The product of two f16 is exact in f32.
+// On v79, the product of two f16 is exact as a qf32 pair, and the sum is rounded
+// once.
 
 // CHECK-LABEL: func.func @fma_f16(
+//   CHECK-DAG:   %[[ONE:.+]] = arith.constant dense<1006648320> : vector<32xi32>
+//       CHECK:   %[[P:.+]] = llvm.call_intrinsic "llvm.hexagon.V6.vmpy.qf32.hf.128B"
+//  CHECK-SAME:     -> vector<64xi32>
+//       CHECK:   %[[Z:.+]] = llvm.call_intrinsic "llvm.hexagon.V6.vmpy.qf32.hf.128B"(%{{.*}}, %[[ONE]])
+// CHECK-COUNT-2: llvm.call_intrinsic "llvm.hexagon.V6.vadd.qf32.128B"
+//       CHECK:   %[[PAIR:.+]] = vector.shuffle
+//       CHECK:   llvm.call_intrinsic "llvm.hexagon.V6.vconv.hf.qf32.128B"(%[[PAIR]])
+//   CHECK-NOT:   arith.extf
+//       CHECK:   return
+func.func @fma_f16(%a: vector<64xf16>, %b: vector<64xf16>, %c: vector<64xf16>) -> vector<64xf16>
+    attributes {hal.executable.target = #v79} {
+  %0 = math.fma %a, %b, %c : vector<64xf16>
+  return %0 : vector<64xf16>
+}
+
+// Before v79, the product of two f16 is exact in f32.
+
+// CHECK-LABEL: func.func @fma_f16_v75(
 // CHECK-COUNT-3: arith.extf {{.*}} : vector<64xf16> to vector<64xf32>
 //       CHECK:   arith.mulf {{.*}} : vector<64xf32>
 //       CHECK:   arith.addf {{.*}} : vector<64xf32>
 //       CHECK:   arith.truncf {{.*}} : vector<64xf32> to vector<64xf16>
-func.func @fma_f16(%a: vector<64xf16>, %b: vector<64xf16>, %c: vector<64xf16>) -> vector<64xf16>
-    attributes {hal.executable.target = #v79} {
+func.func @fma_f16_v75(%a: vector<64xf16>, %b: vector<64xf16>, %c: vector<64xf16>) -> vector<64xf16>
+    attributes {hal.executable.target = #v75} {
   %0 = math.fma %a, %b, %c : vector<64xf16>
   return %0 : vector<64xf16>
 }

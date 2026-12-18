@@ -26,12 +26,12 @@ static constexpr char kCpuAttrName[] = "cpu";
 // Turns LLVM's qfloat optimizer off, unless --disable-qfp-opt is given.
 //
 // The optimizer lets HVX float ops pass each other values in the qf16 and qf32
-// register formats, also around a loop. Where register allocation spills such a
-// loop-carried value, HexagonPostRAHandleQFP.cpp stores it unconverted and
-// reloads it as IEEE: the result is silently wrong, often an infinity or a NaN.
+// register formats. Where register allocation spills such a loop-carried value,
+// HexagonPostRAHandleQFP.cpp stores it unconverted and reloads it as IEEE: the
+// result is silently wrong, often an infinity or a NaN.
 //
-// FIXME: drop this once the pass converts values that reach their spill through
-// a phi.
+// FIXME: drop this once the qfloat optimizations in the LLVM Hexagon backend
+// are fixed
 static void disableQFloatOptimizer() {
   constexpr char name[] = "disable-qfp-opt";
   auto &options = llvm::cl::getRegisteredOptions();

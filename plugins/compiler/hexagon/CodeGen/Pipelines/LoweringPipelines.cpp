@@ -85,8 +85,8 @@ static llvm::cl::opt<bool> clHexagonUseFastMinMaxOps(
 
 static llvm::cl::opt<bool> clHexagonExpandVectorMath(
     "iree-hexagon-enable-vector-math-expansion",
-    llvm::cl::desc("Expand vector math ops that LLVM would run lane by lane "
-                   "into ops HVX has"),
+    llvm::cl::desc(
+        "Expand vector math ops that the Hexagon LLVM cannot vectorize"),
     llvm::cl::init(true));
 
 static llvm::cl::opt<bool> clHexagonEnableReassociateFpReductions(

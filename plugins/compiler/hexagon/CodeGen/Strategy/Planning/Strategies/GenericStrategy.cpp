@@ -134,9 +134,9 @@ inferGenericComputeTile(const PlanningContext &context, const OpShape &shape,
   }
   // For softmax-like loops, the innermost reduction follows the contiguous
   // axis while the parallel dimensions would require strided/gather loads.
-  // Redirect the native vector width to that reduction.
+  // Redirect the native vector width to that reduction. A full reduction has
+  // no parallel dimension to vectorize, so the same applies.
   bool vectorizeReduction =
-      !parallelDimensions.empty() &&
       innermostReduction == static_cast<int64_t>(shape.dimensions.size() - 1);
   if (vectorizeReduction || !parallelDimensions.empty()) {
     unsigned vectorDim =

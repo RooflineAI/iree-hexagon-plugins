@@ -30,8 +30,7 @@ filegroup(
     srcs = ["tools/HEXAGON_Tools/19.0.04/Tools/bin/hexagon-clang"],
 )
 
-# LLVM coverage on the DSP: the static profile runtime linked into the skel, and
-# the tools that read the profiles it writes.
+# LLVM coverage on the DSP: the static profile runtime linked into the skel.
 filegroup(
     name = "clang_rt_profile_v79",
     srcs = ["tools/HEXAGON_Tools/19.0.04/Tools/target/hexagon/lib/v79/G0/lib/libclang_rt.profile-hexagon.a"],

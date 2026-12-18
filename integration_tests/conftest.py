@@ -168,8 +168,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         metavar="DIR",
         help=(
-            "collect runtime coverage (ARM driver and DSP): run on the coverage "
-            f"runtime package ({RUNTIME_ZIP_COVERAGE_TARGET}, resolved with "
+            "collect runtime coverage (ARM driver, iree-run-llm/vlm and DSP): "
+            "run on the coverage runtime package "
+            f"({RUNTIME_ZIP_COVERAGE_TARGET}, resolved with "
             "'bazel cquery' unless --runtime-zip is given), pull each device "
             "test's profiles from the phone into DIR/<test>/ on the host, and "
             "write the report to DIR/report/ at the end. Profiles of an "

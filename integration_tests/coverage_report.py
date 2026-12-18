@@ -9,7 +9,8 @@
 pytest writes it at the end of a session with --coverage-dir=DIR, into
 DIR/report/ (see conftest.py).
 
-Covers the DSP side (skel, dsp/rt, HMX ukernels) and the ARM driver separately.
+Covers the DSP side (skel, dsp/rt, HMX ukernels) and the ARM side (driver and
+the iree-run-llm/vlm frontends in tools/) separately.
 Writes <side>/html/index.html, the per-file and per-line coverage of all tests
 together; <side> is dsp or arm. Each test's own profiles stay in DIR/<test>/.
 
@@ -32,8 +33,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Where pytest puts the runtime package and the report within --coverage-dir.
 RUNTIME_ZIP_NAME = "runtime.zip"
 REPORT_DIR_NAME = "report"
-# Generated sources (FastRPC stub and skeleton) and the coverage build's glue.
-IGNORE_REGEX = r"(^|/)bazel-out/|(^|/)plugins/runtime/hexagon/dsp/coverage\.c$"
+# code ignored in coverage reports:
+# generated sources (FastRPC stub and skeleton), the coverage
+# build's glue, and the stb_image decoder that tools/image compiles in.
+IGNORE_REGEX = (
+    r"(^|/)bazel-out/|(^|/)plugins/runtime/hexagon/dsp/coverage\.c$"
+    r"|(^|/)stb_image\.h$"
+)
 # The coverage kinds shown in summaries.
 KINDS = ("lines", "functions", "branches")
 

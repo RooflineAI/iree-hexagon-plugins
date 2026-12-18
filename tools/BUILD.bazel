@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//plugins/runtime/hexagon:coverage.bzl", "ARM_COVERAGE_COPTS")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -20,6 +21,7 @@ package(
 cc_binary(
     name = "iree-run-llm",
     srcs = ["iree-run-llm-main.c"],
+    copts = ARM_COVERAGE_COPTS,
     deps = [
         "//tools/llm:cli",
         "@iree//runtime/src/iree/base",
@@ -33,6 +35,7 @@ cc_binary(
 cc_binary(
     name = "iree-run-vlm",
     srcs = ["iree-run-vlm-main.c"],
+    copts = ARM_COVERAGE_COPTS,
     deps = [
         "//tools/image",
         "//tools/llm:cli",

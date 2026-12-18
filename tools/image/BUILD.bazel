@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//plugins/runtime/hexagon:coverage.bzl", "ARM_COVERAGE_COPTS")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -22,6 +23,7 @@ cc_library(
         "stb_image_impl.c",
     ],
     hdrs = ["image.h"],
+    copts = ARM_COVERAGE_COPTS,
     strip_include_prefix = "/tools",
     deps = [
         "@iree//runtime/src/iree/base",
@@ -37,6 +39,7 @@ cc_library(
     name = "image_flags",
     srcs = ["image_flags.c"],
     hdrs = ["image_flags.h"],
+    copts = ARM_COVERAGE_COPTS,
     strip_include_prefix = "/tools",
     deps = [
         ":image",

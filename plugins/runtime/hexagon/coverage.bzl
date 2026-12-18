@@ -31,8 +31,9 @@ def _coverage_copts(profile):
 # Compile flags of the DSP sources (skel and the libraries linked into it).
 DSP_COVERAGE_COPTS = _coverage_copts("dsp.profraw")
 
-# Compile and link flags of the ARM driver. The link flag pulls the NDK's
-# profile runtime into every binary the driver is linked into.
+# Compile and link flags of the ARM side: the driver and the //tools frontends
+# (iree-run-llm, iree-run-vlm). The link flag pulls the NDK's profile runtime
+# into every binary the driver is linked into.
 ARM_COVERAGE_COPTS = _coverage_copts("arm-%p.profraw")
 ARM_COVERAGE_LINKOPTS = select({
     _ENABLED: ["-fprofile-instr-generate"],

@@ -381,6 +381,133 @@ jobs:
       - *disk_usage_after_tests
       - *leave_overlay
       - *performance_check
+  # Runtime coverage over the smoke set:
+  # pytest --coverage-dir on the coverage runtime. The totals go to the job
+  # summary, the HTML reports to the runtime-coverage artifact. Not required
+  # by gatekeeper. Built here, run in test-coverage-bazel.
+  build-coverage-bazel:
+    needs:
+      - build-bazel # fills the Bazel disk cache this job builds from
+    # FIXME: runs on PRs for testing only. Run it in the nightly only, by
+    # adding `github.event_name != 'pull_request'` to the condition.
+    # Fork PRs can't reach the phone, so they skip both coverage jobs.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on:
+      group: qualcomm
+      labels: qc-large
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update submodules
+        run: |
+          build_tools/update_submodules.py --shallow
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
+      - name: Install NDK 28
+        run: |
+          sdkmanager --install "ndk;28.2.13676358"
+      - name: Setup bazel
+        uses: bazel-contrib/setup-bazel@0.15.0
+        with:
+          bazelisk-cache: true
+          disk-cache: build
+          repository-cache: true
+      - name: Build the coverage runtime
+        run: |
+          # The configuration of build_tools/bazel/build_and_package.sh, so the
+          # parts the coverage flag doesn't change come from the disk cache.
+          # Keep in sync.
+          cat - >configured.bazelrc <<'EOF'
+          build --config=generic_clang
+          build --config=mlinux
+          build --linkopt=-Wl,-rpath,$ORIGIN/../lib
+          build --incompatible_strict_action_env
+          EOF
+          target=//plugins/runtime/hexagon:hexagon_runtime_aarch64_android_coverage
+          bazel build --verbose_failures "${target}"
+          mkdir -p coverage-runtime
+          cp "$(bazel cquery --output=files "${target}")" coverage-runtime/
+      - name: Upload the coverage runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-runtime-bazel
+          path: coverage-runtime
+          retention-days: 1
+  test-coverage-bazel:
+    needs:
+      - build-bazel
+      - build-coverage-bazel
+    runs-on:
+      group: qualcomm
+      labels: qc-small
+    concurrency: *phone_lock
+    permissions:
+      contents: read
+    env:
+      # Always true here: build-coverage-bazel already skips fork PRs. The
+      # shared phone steps check it.
+      PHONE_ACCESS: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: build-artifacts-bazel
+          path: build-artifacts
+      - name: Download test tools
+        uses: actions/download-artifact@v4
+        with:
+          name: test-tools-bazel
+          path: test-tools
+      - name: Download the coverage runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-runtime-bazel
+          path: coverage-runtime
+      - *prep_build_artifacts
+      - *install_pinned_platform_tools
+      - *verify_android
+      - *join_phone_overlay
+      - *point_adb_at_phone_rig
+      - *check_phone_reachable
+      - *clean_old_files_on_phone
+      - *install_uv
+      - *setup_test_env
+      - name: Integration tests with coverage
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN_CI }}
+        run: |
+          # pytest writes the report to coverage/report/ and its totals to the
+          # job summary (integration_tests/coverage_report.py).
+          .venv/bin/pytest integration_tests/ -v -rA -m smoke \
+          --coverage-dir=coverage \
+          --iree-compile=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-compile \
+          --iree-encode-parameters=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-encode-parameters \
+          --iree-run-vlm=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-run-vlm \
+          --runtime-zip=coverage-runtime/hexagon_runtime_aarch64_android_coverage.zip \
+          --runtime-zip-tracy=build-artifacts/hexagon_runtime_aarch64_android_tracy.zip \
+          --device-tools-zip=test-tools/device_tools_aarch64_android.zip \
+          --lld=build-artifacts/hexagon_compiler_x86_64_linux/bin/ld.lld
+      - *leave_overlay
+      - name: Collect the HTML reports
+        # Also after failed tests: the report covers the tests that ran.
+        if: ${{ !cancelled() }}
+        run: |
+          # Only the HTML of each side (dsp, arm), as <side>/index.html.
+          # The profiles and the merged .profdata stay on the runner.
+          mkdir -p coverage-html
+          for html in coverage/report/*/html; do
+            cp -r "${html}" "coverage-html/$(basename "$(dirname "${html}")")"
+          done
+      - name: Upload coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-coverage
+          path: coverage-html
+          if-no-files-found: error
+          retention-days: 14
   gatekeeper:
     needs:
       - pre-commit

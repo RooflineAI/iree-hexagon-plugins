@@ -9,19 +9,25 @@
 pytest writes it at the end of a session with --coverage-dir=DIR, into
 DIR/report/ (see conftest.py).
 
-Covers the DSP side (skel, dsp/rt, HMX ukernels) and the ARM side (driver and
-the iree-run-llm/vlm frontends in tools/) separately.
-Writes <side>/html/index.html, the per-file and per-line coverage of all tests
-together; <side> is dsp or arm. Each test's own profiles stay in DIR/<test>/.
+Reports two sides separately:
+  dsp  the DSP skel, dsp/rt and the HMX ukernels
+  arm  the ARM driver and the iree-run-llm/vlm frontends in tools/
+Writes <side>/html/index.html for each, the per-file and per-line coverage of
+all tests together. Each test's own profiles stay in DIR/<test>/.
 
 llvm-cov can only read profiles together with the binaries that wrote them, so
 pytest copies the runtime package it ran with to DIR/runtime.zip, and the
 report reads the binaries from there.
+
+Needs no Bazel, so it also runs on a machine that only runs the tests: it uses
+the Android NDK's llvm-profdata and llvm-cov and reads the sources from this
+checkout. Code from other repositories isn't reported (see IGNORE_REGEX).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -33,12 +39,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Where pytest puts the runtime package and the report within --coverage-dir.
 RUNTIME_ZIP_NAME = "runtime.zip"
 REPORT_DIR_NAME = "report"
-# code ignored in coverage reports:
-# generated sources (FastRPC stub and skeleton), the coverage
-# build's glue, and the stb_image decoder that tools/image compiles in.
+# Code left out of the reports:
+# - generated sources (FastRPC stub and skeleton)
+# - the coverage build's glue
+# - code from other repositories, under external/: i
+#   SDK and IREE headers, and the stb_image decoder
 IGNORE_REGEX = (
     r"(^|/)bazel-out/|(^|/)plugins/runtime/hexagon/dsp/coverage\.c$"
-    r"|(^|/)stb_image\.h$"
+    r"|(^|/)external/"
 )
 # The coverage kinds shown in summaries.
 KINDS = ("lines", "functions", "branches")
@@ -105,31 +113,35 @@ def _run(*args: object) -> str:
     return result.stdout
 
 
-def _bazel(*args: str) -> str:
-    return _run("bazel", *args).strip()
+# Where the build looks for the NDK. Keep in sync with android_ndk_detect in
+# MODULE.bazel.
+NDK_DIRS = (
+    Path("/opt/android-sdk/ndk/28.2.13676358"),
+    Path("/usr/local/lib/android/sdk/ndk/28.2.13676358"),
+)
 
 
-def _hexagon_tools(output_base: Path) -> Tools:
-    """llvm-profdata and llvm-cov of the Hexagon SDK the build fetched. They
-    read the ARM side's profiles too: llvm-cov works for any target, and the
-    NDK's clang is LLVM 19 as well. A newer NDK whose profile format they don't
-    know makes llvm-profdata fail with an error about the version."""
-    bins = sorted(
-        output_base.glob("external/*hexagon_sdk/tools/HEXAGON_Tools/*/Tools/bin")
+def _ndk_tools() -> Tools:
+    """llvm-profdata and llvm-cov of the Android NDK the runtime was built with.
+    They read the DSP side's profiles too: llvm-cov works for any target, and
+    the Hexagon tools are LLVM 19 like NDK 28. Takes $ANDROID_NDK_HOME if the
+    build's NDK isn't installed. An NDK whose profile format differs makes
+    llvm-profdata fail with an error about the version."""
+    candidates = list(NDK_DIRS)
+    if os.environ.get("ANDROID_NDK_HOME"):
+        candidates.append(Path(os.environ["ANDROID_NDK_HOME"]))
+    for ndk in candidates:
+        bin_dir = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin"
+        if (bin_dir / "llvm-cov").exists():
+            return Tools(profdata=bin_dir / "llvm-profdata", cov=bin_dir / "llvm-cov")
+    raise CoverageReportError(
+        "Android NDK not found in "
+        + ", ".join(str(d) for d in candidates)
+        + "; set ANDROID_NDK_HOME"
     )
-    if not bins:
-        raise CoverageReportError(
-            "Hexagon SDK not found in Bazel's output base; build the coverage "
-            "runtime first"
-        )
-    return Tools(
-        profdata=bins[-1] / "hexagon-llvm-profdata", cov=bins[-1] / "hexagon-llvm-cov"
-    )
 
 
-def _report(
-    side: Side, tools: Tools, tests: list[Path], out: Path, execroot: Path
-) -> Total | None:
+def _report(side: Side, tools: Tools, tests: list[Path], out: Path) -> Total | None:
     profiles = [p for test in tests for p in sorted(test.glob(side.profile_glob))]
     if not profiles:
         return None
@@ -139,7 +151,8 @@ def _report(
     _run(tools.profdata, "merge", "-sparse", *profiles, "-o", profdata)
     cov_args = [
         f"-instr-profile={profdata}",
-        f"-compilation-dir={execroot}",
+        # The binaries name their sources relative to the build's root.
+        f"-compilation-dir={REPO_ROOT}",
         f"-ignore-filename-regex={IGNORE_REGEX}",
         side.objects[0],
         *[f"-object={o}" for o in side.objects[1:]],
@@ -170,11 +183,7 @@ def generate(coverage_dir: Path) -> list[Total]:
     if not tests:
         raise CoverageReportError(f"no test profiles in {coverage_dir}")
 
-    # look up hexagon coverage tools
-    output_base = Path(_bazel("info", "output_base"))
-    tools = _hexagon_tools(output_base)
-    # look up compilation dir, to connect report to src files
-    execroot = Path(_bazel("info", "execution_root"))
+    tools = _ndk_tools()
 
     out = coverage_dir / REPORT_DIR_NAME
     shutil.rmtree(out, ignore_errors=True)
@@ -193,12 +202,13 @@ def generate(coverage_dir: Path) -> list[Total]:
             Side(
                 name="arm",
                 profile_glob="arm-*.profraw",
-                # Every binary the driver is linked into.
+                # Every binary the driver is linked into: iree-run-module and
+                # the others, and the tools.
                 objects=sorted((package_dir / "bin").glob("iree-*")),
             ),
         ]
         for side in sides:
-            total = _report(side, tools, tests, out, execroot)
+            total = _report(side, tools, tests, out)
             if total is not None:
                 totals.append(total)
     return totals

@@ -174,6 +174,32 @@ def HexagonLowerVTCMStagingPass :
   }];
 }
 
+def HexagonMathTransformPass :
+    InterfacePass<"iree-hexagon-math-transform", "mlir::FunctionOpInterface"> {
+  let summary = "Expands math ops into ops HVX and the scalar core have";
+  let description = [{
+    Hexagon's `iree-codegen-math-transform`: the same rewrites, f32 casts and
+    polynomial approximations, plus expansions of `math.floor`, `math.ceil`,
+    `math.trunc`, `math.roundeven`, `math.fma`, `math.exp` and `arith.divf` on
+    f16 and f32 vectors of at least half an HVX register, which LLVM would run
+    lane by lane. Where both apply, the HVX expansion wins, and it also takes
+    the ops the approximations are built from. The HVX expansions need 128-byte
+    HVX v68 or later; `math.exp` needs v79.
+  }];
+  let dependentDialects = [
+    "arith::ArithDialect",
+    "LLVM::LLVMDialect",
+    "math::MathDialect",
+    "scf::SCFDialect",
+    "ub::UBDialect",
+    "vector::VectorDialect",
+  ];
+  let options = [
+    Option<"expandVectorMath", "expand-vector-math", "bool", "true",
+           "Expand vector math ops that LLVM would run lane by lane on HVX">
+  ];
+}
+
 def HexagonPeelPass :
     InterfacePass<"iree-hexagon-peel", "mlir::FunctionOpInterface"> {
   let summary = "Pass to perform peeling on non-distributed loops.";

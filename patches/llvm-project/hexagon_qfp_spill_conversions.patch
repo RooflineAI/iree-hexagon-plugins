@@ -1,0 +1,279 @@
+diff --git a/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp b/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
+index d4c26e285e31..6de20abd1865 100644
+--- a/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
++++ b/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
+@@ -634,7 +634,8 @@ bool HexagonPostRAHandleQFP::HandleRefills() {
+       // If Op2 is not killed, it is used after this instruction.
+       // convert it back to original qf form.
+       if (!SrcOp2.isKill())
+-        insertIEEEToQF(&*(++MI->getIterator()), SrcOp2.getReg(), SrcOp2);
++        insertIEEEToQF(&*(++MI->getIterator()), SrcOp2.getReg(), SrcOp2,
++                       /*is32bit=*/srcOpcode == Hexagon::V6_vsub_qf32);
+       return true;
+     };
+ 
+@@ -776,6 +777,12 @@ bool HexagonPostRAHandleQFP::HandleNonSatInstr() {
+     auto MIOpcode = MI->getOpcode();
+     auto Op = MI->getOperand(1);
+     Register DefReg = Op.getReg();
++    // A source register that the conversion overwrites holds the result
++    // afterwards, so it must not be converted back.
++    Register ResultReg = MI->getOperand(0).getReg();
++    auto RestoreSrc = [&](Register Src, bool Killed) {
++      return !Killed && !HRI->regsOverlap(ResultReg, Src);
++    };
+     LLVM_DEBUG(dbgs() << "Analyzing convert instruction: "; MI->dump());
+     // Handle hf = qf16.
+     // Handle f8 = qf16
+@@ -785,7 +792,7 @@ bool HexagonPostRAHandleQFP::HandleNonSatInstr() {
+       insertIEEEToQF(MI, DefReg, Op);
+       // TODO Check if there are any reaching def which is qf generating type.
+       // That op should be converted to sf/hf
+-      if (!Op.isKill())
++      if (RestoreSrc(DefReg, Op.isKill()))
+         insertInstr(MI, Hexagon::V6_vconv_hf_qf16, DefReg, DefReg,
+                     getRegState(Op) | RegState::Kill);
+ 
+@@ -803,30 +810,30 @@ bool HexagonPostRAHandleQFP::HandleNonSatInstr() {
+         // Check which subregister is live and convert it
+         // and according insert conversion for that subreg
+         auto KillState = SubRegKillSet[MI];
+-        if (!KillState.first)
++        if (RestoreSrc(DefHi, KillState.first))
+           insertInstr(MI, Hexagon::V6_vconv_sf_qf32, DefHi, DefHi,
+                       getRegState(Op) | RegState::Kill);
+ 
+-        if (!KillState.second)
++        if (RestoreSrc(DefLo, KillState.second))
+           insertInstr(MI, Hexagon::V6_vconv_sf_qf32, DefLo, DefLo,
+                       getRegState(Op) | RegState::Kill);
+ 
+       } else if (It.second == ConvOperand::Hi) {
+         insertIEEEToQF(MI, DefHi, Op, true /* sf type */);
+-        if (!Op.isKill())
++        if (RestoreSrc(DefHi, Op.isKill()))
+           insertInstr(MI, Hexagon::V6_vconv_sf_qf32, DefHi, DefHi,
+                       getRegState(Op) | RegState::Kill);
+ 
+       } else if (It.second == ConvOperand::Lo) {
+         insertIEEEToQF(MI, DefLo, Op, true /* sf type */);
+-        if (!Op.isKill())
++        if (RestoreSrc(DefLo, Op.isKill()))
+           insertInstr(MI, Hexagon::V6_vconv_sf_qf32, DefLo, DefLo,
+                       getRegState(Op) | RegState::Kill);
+       }
+       // Handle sf = qf32.
+     } else if (MIOpcode == Hexagon::V6_vconv_sf_qf32) {
+       insertIEEEToQF(MI, DefReg, Op, true /* sf type */);
+-      if (!Op.isKill())
++      if (RestoreSrc(DefReg, Op.isKill()))
+         insertInstr(MI, Hexagon::V6_vconv_sf_qf32, DefReg, DefReg,
+                     getRegState(Op) | RegState::Kill);
+ 
+diff --git a/llvm/test/CodeGen/Hexagon/qfp-refill-sub-width.mir b/llvm/test/CodeGen/Hexagon/qfp-refill-sub-width.mir
+new file mode 100644
+index 000000000000..1047c45b109b
+--- /dev/null
++++ b/llvm/test/CodeGen/Hexagon/qfp-refill-sub-width.mir
+@@ -0,0 +1,40 @@
++# RUN: llc -mtriple=hexagon -mcpu=hexagonv79 -mattr=+hvxv79,+hvx-length128b \
++# RUN:   -run-pass=handle-qfp-spills-refills %s -o - | FileCheck %s
++
++# The qf32 operand of the subtraction is used again after it, so it has to be
++# restored as qf32, not as qf16.
++
++# CHECK:     V6_vsub_sf
++# CHECK-NOT: V6_vadd_hf
++# CHECK:     $v2 = V6_vadd_sf killed renamable $v2, killed $v30
++# CHECK:     V6_vadd_qf32_mix
++
++--- |
++  define void @sub_restores_wrong_width(ptr %x, ptr %y, ptr %out) { ret void }
++...
++---
++name: sub_restores_wrong_width
++tracksRegLiveness: true
++frameInfo:
++  stackSize: 128
++  maxAlignment: 128
++stack:
++  - { id: 0, type: spill-slot, offset: 0, size: 128, alignment: 128 }
++body: |
++  bb.0:
++    liveins: $r0, $r1, $r2, $r31
++
++    renamable $v0 = V6_vL32b_ai renamable $r0, 0 :: (load (s1024))
++    renamable $v1 = V6_vL32b_ai killed renamable $r1, 0 :: (load (s1024))
++    renamable $v3 = V6_vsub_sf renamable $v0, renamable $v1
++    PS_vstorerv_ai %stack.0, 0, killed renamable $v3 :: (store (s1024) into %stack.0)
++    renamable $v2 = V6_vmpy_qf32_sf renamable $v0, killed renamable $v1
++    renamable $v3 = PS_vloadrv_ai %stack.0, 0 :: (load (s1024) from %stack.0)
++    renamable $v3 = V6_vsub_qf32 killed renamable $v3, renamable $v2
++    renamable $v2 = V6_vadd_qf32_mix killed renamable $v2, killed renamable $v0
++    renamable $v3 = V6_vconv_sf_qf32 killed renamable $v3
++    renamable $v2 = V6_vconv_sf_qf32 killed renamable $v2
++    V6_vS32b_ai renamable $r2, 0, killed renamable $v3 :: (store (s1024))
++    V6_vS32b_ai killed renamable $r2, 128, killed renamable $v2 :: (store (s1024))
++    PS_jmpret killed $r31, implicit-def $pc
++...
+diff --git a/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert-spill.ll b/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert-spill.ll
+new file mode 100644
+index 000000000000..6ba8e95c06aa
+--- /dev/null
++++ b/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert-spill.ll
+@@ -0,0 +1,79 @@
++; RUN: llc -O3 -mtriple=hexagon -mcpu=hexagonv79 -mattr=+hvxv79,+hvx-length128b \
++; RUN:   -disable-qfp-opt -stop-after=handle-qfp-spills-refills %s -o - | FileCheck %s
++
++; Reduced from a random program of f16 and f32 vector arithmetic. Register
++; allocation spills a value between a qf32 op and its conversion to IEEE, and
++; the conversion of $v8 overwrites its own source. The pass must not convert
++; $v8 again: it already holds the IEEE result.
++
++; CHECK:      $v8 = V6_vadd_sf killed renamable $v8, killed $v30
++; CHECK-NEXT: renamable $v8 = V6_vconv_sf_qf32 renamable $v8
++; CHECK-NEXT: $v30 = V6_vd0
++
++define void @k(ptr %0, ptr %1, ptr %2, ptr %3, ptr %4, ptr %5, ptr %6, <64 x i32> %7, <64 x float> %8, <64 x float> %9, <64 x half> %10, <64 x float> %11, <64 x i32> %12, <64 x i32> %13, <64 x float> %14, <64 x half> %15, ptr %16, ptr %17, <64 x half> %18, <64 x half> %19, <64 x half> %20) {
++  %22 = load <64 x half>, ptr %1, align 128
++  %23 = load <64 x half>, ptr %0, align 128
++  %24 = fpext <64 x half> %23 to <64 x float>
++  %25 = fpext <64 x half> %10 to <64 x float>
++  %26 = load <64 x half>, ptr %4, align 128
++  %27 = fsub <64 x half> %20, %26
++  %28 = fpext <64 x half> %27 to <64 x float>
++  %29 = bitcast <64 x float> %28 to <64 x i32>
++  %30 = sub <64 x i32> splat (i32 2129859015), %29
++  %31 = bitcast <64 x i32> %30 to <64 x float>
++  %32 = fsub <64 x float> zeroinitializer, %31
++  %33 = fmul <64 x float> %11, %32
++  %34 = fmul <64 x float> zeroinitializer, %8
++  %35 = and <64 x i32> %29, splat (i32 1)
++  %36 = and <64 x i32> %29, splat (i32 2147483647)
++  %37 = icmp eq <64 x i32> %36, zeroinitializer
++  %38 = icmp eq <64 x i32> %29, splat (i32 2139095040)
++  %39 = bitcast <64 x i32> %35 to <64 x float>
++  %40 = fadd <64 x float> %33, %34
++  %41 = select <64 x i1> %38, <64 x float> %39, <64 x float> %40
++  %42 = select <64 x i1> %37, <64 x float> zeroinitializer, <64 x float> %41
++  %43 = fmul <64 x float> %25, %42
++  %44 = fmul <64 x float> %14, zeroinitializer
++  %45 = fsub <64 x float> splat (float 1.000000e+00), %44
++  %46 = fmul <64 x float> %11, %45
++  %47 = load <64 x half>, ptr %6, align 128
++  %48 = fpext <64 x half> %47 to <64 x float>
++  %49 = bitcast <64 x float> %48 to <64 x i32>
++  %50 = and <64 x i32> %49, splat (i32 1)
++  %51 = icmp eq <64 x i32> %50, zeroinitializer
++  %52 = fadd <64 x float> zeroinitializer, %46
++  %53 = select <64 x i1> %51, <64 x float> splat (float +inf), <64 x float> %52
++  %54 = fmul <64 x float> %24, %53
++  %55 = load <64 x half>, ptr %16, align 128
++  %56 = fpext <64 x half> %55 to <64 x float>
++  %57 = fmul <64 x float> %56, zeroinitializer
++  %58 = fptrunc <64 x float> %57 to <64 x half>
++  %59 = fmul <64 x float> %8, %9
++  %60 = fptrunc <64 x float> %59 to <64 x half>
++  store <64 x half> %15, ptr %0, align 128
++  store <64 x half> %58, ptr %5, align 128
++  store <64 x half> zeroinitializer, ptr %0, align 128
++  store <64 x half> %20, ptr %17, align 128
++  store <64 x half> %60, ptr %1, align 128
++  store <64 x half> %23, ptr %0, align 128
++  %61 = fptrunc <64 x float> %43 to <64 x half>
++  store <64 x half> %61, ptr %1, align 128
++  store <64 x half> zeroinitializer, ptr %0, align 128
++  store <64 x half> zeroinitializer, ptr %1, align 128
++  store <64 x half> %22, ptr %3, align 128
++  store <64 x half> %18, ptr %0, align 128
++  %62 = getelementptr i8, ptr %1, i64 1920
++  store <64 x half> zeroinitializer, ptr %62, align 128
++  %63 = getelementptr i8, ptr %1, i64 2048
++  store <64 x half> %19, ptr %63, align 128
++  store <64 x half> zeroinitializer, ptr %1, align 128
++  store <64 x half> %10, ptr %2, align 128
++  store <64 x half> zeroinitializer, ptr %0, align 128
++  %64 = fptrunc <64 x float> %54 to <64 x half>
++  store <64 x half> %64, ptr %4, align 128
++  store <64 x half> zeroinitializer, ptr %0, align 128
++  store <64 x half> zeroinitializer, ptr %1, align 128
++  store <64 x half> splat (half 1.000000e+00), ptr %0, align 128
++  store <64 x half> zeroinitializer, ptr %1, align 128
++  ret void
++}
+diff --git a/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert.mir b/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert.mir
+new file mode 100644
+index 000000000000..4e031d715a01
+--- /dev/null
++++ b/llvm/test/CodeGen/Hexagon/qfp-self-overwriting-convert.mir
+@@ -0,0 +1,70 @@
++# RUN: llc -mtriple=hexagon -mcpu=hexagonv79 -mattr=+hvxv79,+hvx-length128b \
++# RUN:   -run-pass=handle-qfp-spills-refills %s -o - | FileCheck %s
++
++# A conversion that overwrites its source leaves nothing to restore: converting
++# $v2 again would read its IEEE value as qf32.
++
++# CHECK-LABEL: name: self_overwriting_convert
++# CHECK:       renamable $v2 = V6_vconv_sf_qf32 $v2
++# CHECK-NOT:   $v2 = V6_vconv_sf_qf32
++# CHECK:       PS_jmpret
++
++# The same when the conversion of a pair overwrites one half of it: only the
++# other half, $v3, is restored.
++
++# CHECK-LABEL: name: self_overwriting_pair_convert
++# CHECK:       renamable $v2 = V6_vconv_hf_qf32 $w1
++# CHECK-NEXT:  $v3 = V6_vconv_sf_qf32 killed $v3
++# CHECK-NOT:   $v2 = V6_vconv_sf_qf32
++# CHECK:       PS_jmpret
++
++--- |
++  define void @self_overwriting_convert(ptr %x, ptr %y, ptr %out) { ret void }
++  define void @self_overwriting_pair_convert(ptr %x, ptr %y, ptr %out) { ret void }
++...
++---
++name: self_overwriting_convert
++tracksRegLiveness: true
++frameInfo:
++  stackSize: 128
++  maxAlignment: 128
++stack:
++  - { id: 0, type: spill-slot, offset: 0, size: 128, alignment: 128 }
++body: |
++  bb.0:
++    liveins: $r0, $r1, $r2, $r31
++
++    renamable $v0 = V6_vL32b_ai killed renamable $r0, 0 :: (load (s1024))
++    renamable $v1 = V6_vL32b_ai killed renamable $r1, 0 :: (load (s1024))
++    renamable $v2 = V6_vmpy_qf32_sf killed renamable $v0, killed renamable $v1
++    PS_vstorerv_ai %stack.0, 0, $v2 :: (store (s1024) into %stack.0)
++    renamable $v2 = V6_vconv_sf_qf32 $v2
++    renamable $v3 = PS_vloadrv_ai %stack.0, 0 :: (load (s1024) from %stack.0)
++    renamable $v3 = V6_vconv_sf_qf32 killed renamable $v3
++    V6_vS32b_ai renamable $r2, 0, killed renamable $v2 :: (store (s1024))
++    V6_vS32b_ai killed renamable $r2, 128, killed renamable $v3 :: (store (s1024))
++    PS_jmpret killed $r31, implicit-def $pc
++...
++---
++name: self_overwriting_pair_convert
++tracksRegLiveness: true
++frameInfo:
++  stackSize: 256
++  maxAlignment: 128
++stack:
++  - { id: 0, type: spill-slot, offset: 0, size: 256, alignment: 128 }
++body: |
++  bb.0:
++    liveins: $r0, $r1, $r2, $r31
++
++    renamable $v0 = V6_vL32b_ai killed renamable $r0, 0 :: (load (s1024))
++    renamable $v1 = V6_vL32b_ai killed renamable $r1, 0 :: (load (s1024))
++    renamable $w1 = V6_vmpy_qf32_hf killed renamable $v0, killed renamable $v1
++    PS_vstorerw_ai %stack.0, 0, $w1 :: (store (s2048) into %stack.0)
++    renamable $v2 = V6_vconv_hf_qf32 $w1
++    renamable $w2 = PS_vloadrw_ai %stack.0, 0 :: (load (s2048) from %stack.0)
++    renamable $v4 = V6_vconv_hf_qf32 killed renamable $w2
++    V6_vS32b_ai renamable $r2, 0, killed renamable $v2 :: (store (s1024))
++    V6_vS32b_ai killed renamable $r2, 128, killed renamable $v4 :: (store (s1024))
++    PS_jmpret killed $r31, implicit-def $pc
++...

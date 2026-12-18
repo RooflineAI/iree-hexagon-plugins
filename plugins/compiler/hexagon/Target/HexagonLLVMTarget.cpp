@@ -10,6 +10,7 @@
 #include "iree/compiler/Codegen/Utils/Utils.h"
 #include "mlir/IR/Builders.h"
 #include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/TargetParser/Triple.h"
 
@@ -21,6 +22,24 @@ using codegen::kMaxStackAllocationSizeAttrName;
 using codegen::kNativeVectorSizeAttrName;
 
 static constexpr char kCpuAttrName[] = "cpu";
+
+// Turns LLVM's qfloat optimizer off, unless --disable-qfp-opt is given.
+//
+// The optimizer lets HVX float ops pass each other values in the qf16 and qf32
+// register formats. Where register allocation spills such a loop-carried value,
+// HexagonPostRAHandleQFP.cpp stores it unconverted and reloads it as IEEE: the
+// result is silently wrong, often an infinity or a NaN.
+//
+// FIXME: drop this once the qfloat optimizations in the LLVM Hexagon backend
+// are fixed
+static void disableQFloatOptimizer() {
+  constexpr char name[] = "disable-qfp-opt";
+  auto &options = llvm::cl::getRegisteredOptions();
+  auto it = options.find(name);
+  if (it != options.end() && it->second->getNumOccurrences() == 0) {
+    it->second->addOccurrence(/*pos=*/0, name, "true");
+  }
+}
 
 // Registers all LLVM components required for Hexagon code generation.
 void initializeHexagonTarget() {
@@ -36,6 +55,7 @@ void initializeHexagonTarget() {
     // itself.
     // LLVMInitializeHexagonAsmParser();
     // LLVMInitializeHexagonDisassembler();
+    disableQFloatOptimizer();
   });
 }
 

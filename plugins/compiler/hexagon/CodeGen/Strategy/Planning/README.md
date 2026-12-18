@@ -181,9 +181,12 @@ scalarized again:
 and a select, so the masked remainder reads up to the end of its 128-byte
 register. Masked stores are predicated and write only the active lanes. An
 unmasked partial vector, such as 32 f16 elements, is already loaded with a
-full 128-byte load today, so this does not add a new kind of access. Whether
-such a read can cross into an unmapped page at the end of a buffer has not
-been checked.
+full 128-byte load today, so this does not add a new kind of access. The
+runtime pads every device buffer for such accesses: `mem_alloc.c` rounds each
+allocation up to a multiple of 128 bytes and adds another 128, so a register
+loaded from inside a buffer stays mapped. Tiles staged in VTCM are read from
+one mapped VTCM region. Constants embedded in the executable have not been
+checked.
 
 **Convolutions** were planned to be padded like `GPUPadConvs`, because the
 vectorizer cannot mask a convolution. That is deferred. Convolutions reach

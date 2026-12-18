@@ -257,7 +257,7 @@ static int domain_id_to_uri_suffix(iree_hal_hexagon_domain_id_t domain_id,
 
 void iree_hal_hexagon_fill_device_info(iree_hal_hexagon_domain_id_t domain_id,
                                        iree_hal_device_info_t *device_info) {
-  device_info->device_id = domain_id;
+  device_info->device_id = iree_hal_hexagon_device_id_from_domain_id(domain_id);
   device_info->name = iree_make_cstring_view(
       iree_hal_hexagon_get_domain_name_or_unknown(domain_id));
   device_info->path = device_info->name;

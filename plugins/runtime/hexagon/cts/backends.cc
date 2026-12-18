@@ -36,10 +36,8 @@ CreateHexagonDevice(const iree_hal_device_create_params_t *create_params,
         iree_allocator_system(), &driver);
   }
 
-  // As for `--device=hexagon`: by an empty path, which the driver maps to the
-  // CDSP. Not iree_hal_driver_create_default_device(), which asks for
-  // IREE_HAL_DEVICE_ID_DEFAULT (0), and the driver takes device IDs as DSP
-  // domain IDs, where 0 is the ADSP.
+  // As for `--device=hexagon`: by an empty path, which selects the default
+  // device, the CDSP.
   iree_hal_device_t *device = nullptr;
   if (iree_status_is_ok(status)) {
     status = iree_hal_driver_create_device_by_path(

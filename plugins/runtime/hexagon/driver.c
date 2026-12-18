@@ -43,10 +43,8 @@ static iree_status_t iree_hal_hexagon_driver_options_verify(
 // iree_hal_hexagon_driver_t
 //===----------------------------------------------------------------------===//
 
-// TODO(hexagon): if it's possible to have more than one device use real IDs.
-// This is a placeholder for this skeleton that just indicates the first and
-// only device.
-#define IREE_HAL_HEXAGON_DEVICE_ID_DEFAULT                                     \
+// The DSP domain of the default device: the compute DSP.
+#define IREE_HAL_HEXAGON_DEFAULT_DOMAIN_ID                                     \
   ((iree_hal_hexagon_domain_id_t)CDSP_DOMAIN_ID)
 
 typedef struct iree_hal_hexagon_driver_t {
@@ -165,7 +163,7 @@ static iree_status_t iree_hal_hexagon_driver_query_available_devices(
 
   // Report a device for each domain that is present.
   // Allocate buffer for all device infos and fill with information.
-  // Use domain Id as device ID and also report names.
+  // Report domain names; the device IDs are domain IDs plus one.
   iree_host_size_t device_info_count = detected_domain_ids_count;
   iree_hal_device_info_t *device_infos = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
@@ -235,14 +233,14 @@ static iree_status_t iree_hal_hexagon_driver_create_device_by_id(
   IREE_RETURN_IF_ERROR(
       iree_hal_hexagon_device_options_parse(param_count, params, &options));
 
-  // TODO(hexagon): implement creation by device_id; this is mostly used as
-  // query_available_devices->create_device_by_id to avoid needing to expose
-  // device paths (which may not always be 1:1). This skeleton only has a single
-  // device so the ID is ignored.
-  (void)driver;
-
-  // device ID is Hexagon domain ID
-  return iree_hal_hexagon_device_create(driver->identifier, device_id, &options,
+  // Device IDs are domain IDs plus one (see
+  // iree_hal_hexagon_device_id_from_domain_id), and IREE_HAL_DEVICE_ID_DEFAULT
+  // (0) asks the driver to select the device.
+  iree_hal_hexagon_domain_id_t domain_id =
+      device_id == IREE_HAL_DEVICE_ID_DEFAULT
+          ? IREE_HAL_HEXAGON_DEFAULT_DOMAIN_ID
+          : (iree_hal_hexagon_domain_id_t)(device_id - 1);
+  return iree_hal_hexagon_device_create(driver->identifier, domain_id, &options,
                                         create_params, host_allocator,
                                         out_device);
 }
@@ -255,24 +253,26 @@ static iree_status_t iree_hal_hexagon_driver_create_device_by_path(
     iree_allocator_t host_allocator, iree_hal_device_t **out_device) {
   if (iree_string_view_is_empty(device_path)) {
     return iree_hal_hexagon_driver_create_device_by_id(
-        base_driver, IREE_HAL_HEXAGON_DEVICE_ID_DEFAULT, param_count, params,
+        base_driver, IREE_HAL_DEVICE_ID_DEFAULT, param_count, params,
         create_params, host_allocator, out_device);
   }
 
-  // Try parsing path as device ID.
-  uint32_t device_id = 0;
-  if (iree_string_view_atoi_uint32(device_path, &device_id)) {
+  // Try parsing path as domain ID.
+  uint32_t numeric_domain_id = 0;
+  if (iree_string_view_atoi_uint32(device_path, &numeric_domain_id)) {
     return iree_hal_hexagon_driver_create_device_by_id(
-        base_driver, device_id, param_count, params, create_params,
-        host_allocator, out_device);
+        base_driver,
+        iree_hal_hexagon_device_id_from_domain_id(
+            (iree_hal_hexagon_domain_id_t)numeric_domain_id),
+        param_count, params, create_params, host_allocator, out_device);
   }
 
-  // Try parsing path as device name. Use domain ID as device ID.
+  // Try parsing path as domain name, e.g. CDSP.
   iree_hal_hexagon_domain_id_t domain_id = 99999;
   if (iree_hal_hexagon_get_domain_id(device_path, &domain_id)) {
     return iree_hal_hexagon_driver_create_device_by_id(
-        base_driver, domain_id, param_count, params, create_params,
-        host_allocator, out_device);
+        base_driver, iree_hal_hexagon_device_id_from_domain_id(domain_id),
+        param_count, params, create_params, host_allocator, out_device);
   }
 
   return iree_make_status(IREE_STATUS_UNIMPLEMENTED, "unsupported device path");

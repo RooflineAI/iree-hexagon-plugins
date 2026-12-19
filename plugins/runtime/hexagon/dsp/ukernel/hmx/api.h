@@ -21,6 +21,13 @@ extern "C" {
 // Tile (r, k) in a row-major grid stores
 //   tile[p, c, s] = matrix[32 * r + 2 * p + s, 32 * k + c].
 //
+// Threads: the pack and unpack kernels keep no state between calls, so threads
+// can call them at the same time on separate work. With separate buffers, the
+// caller can split one matrix at tile boundaries, or a batch by matrix. Pack
+// writes only its own tiles, and unpack only its valid elements, even in a
+// 128-byte block that another thread writes. No thread may write elements that
+// another one uses. In-place calls have stricter rules, given below.
+//
 // Initializes the 256-byte read configuration. The low 16 bits of bias_bits
 // hold a binary16 addend applied to every lane before conversion. Pass zero
 // for an unbiased read.
@@ -35,12 +42,21 @@ void iree_hexagon_hmx_acc_clear_f16(void);
 // tiles. Pack zero-fills tile padding. SOURCE_TRANSPOSED selects a compact
 // [cols][rows] input. Unpack overwrites the compact row-major prefix;
 // the remaining padding in the owned allocation is unspecified.
+//
+// Threads can work on different grids, but must not split one grid in general.
+// Padding changes where each row starts, and a transposed source also reorders
+// whole tiles, so one part writes over input that another has yet to read. For
+// example, the first 32 rows of a 128x40 matrix grow from 2560 to 4096 bytes.
+// The kernels order their moves to avoid this, but only within one call.
+// The exception is a matrix that is not transposed and has a multiple of 32
+// cols: each group of 32 rows stays in the same bytes and is its own grid.
 void iree_hexagon_hmx_pack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
                                              uint32_t cols, uint32_t flags);
 void iree_hexagon_hmx_unpack_grid_in_place_f16(_Float16 *buffer, uint32_t rows,
                                                uint32_t cols);
 
-// Aligned pack loads can fetch 64 extra bytes from the following row.
+// Pack can read, but not use, the rest of the aligned 128-byte blocks that hold
+// the source rows.
 // Packs a batch of f16 matrices, zero-filling padding. SOURCE_TRANSPOSED
 // selects a source stored as [cols][rows]. A single transposed tile can
 // overlap its input. Multi-tile or multi-batch calls require disjoint grids:

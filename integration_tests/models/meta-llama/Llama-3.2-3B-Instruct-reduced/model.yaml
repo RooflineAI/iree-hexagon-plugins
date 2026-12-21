@@ -1,0 +1,26 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+dtype: float16
+inputs:
+  - shape: [1, 128]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: null
+    seed: 0
+  - shape: [1, 128]
+    dtype: int64
+    generator: ones
+# Measured 2026-12-21: max abs 0.031, relative L2 0.12%. About 3x that.
+tolerances:
+  atol: 1.0e-1
+  rtol: 5.0e-2
+  relative_l2_percent: 0.4
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]
+marks: [reduced]

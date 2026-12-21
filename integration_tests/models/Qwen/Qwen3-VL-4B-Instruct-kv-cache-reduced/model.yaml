@@ -1,0 +1,43 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Qwen3-VL-4B-Instruct, image + text in, generated tokens out (see
+# models/Qwen/qwen3_vl.py): one module with the vision encoder as `vision`, the
+# language model as `prefill`, which also takes the encoder's outputs, and
+# `decode`. The device runs `vision` on the image first, end to end. The image
+# is inputs/keyboard-256.png (resnet-50-keyboard's photograph, 256x256).
+dtype: float16
+inputs:
+  # The export's example prompt (random token ids, no image tokens): a multiple
+  # of 32 tokens (block_seq_stride), at least two blocks, shorter than
+  # max_seq_len (256). The example image features are model.py's.
+  - shape: [1, 128]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: null
+    seed: 0
+# Measured 2026-12-21 (hexagon-vtcm-hmx): prefill logits relative L2 0.105%, max
+# abs 0.025; the encoder's results 0.13 / 0.053 / 0.11 / 0.12%, max abs 0.018,
+# the grid exact; all 19 tokens match.
+tolerances:
+  atol: 1.0e-1
+  rtol: 5.0e-2
+  relative_l2_percent: 0.35
+# The user prompt. The import puts it into the chat template for one image
+# and expands <|image_pad|> to one token per image embedding (64). The
+# reference's margins are all at least 0.375 over 24 steps (measured on the
+# host, 2026-12-15); "Describe this image in one short sentence." has a
+# near-tie at step 2 with this model. One prompt only: further prompts after
+# an image are not supported yet.
+generation:
+  - prompt: "Name the main object in this photo."
+    max_new_tokens: 19
+    image: ../../../inputs/keyboard-256.png
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]
+marks: [reduced]

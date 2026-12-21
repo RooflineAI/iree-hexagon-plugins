@@ -1,0 +1,20 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Qwen/Qwen3-ASR-0.6B-patched with two of its 18 encoder layers and two of its
+# 28 LM layers (see model.py), for the smoke set. Inputs and weights as the
+# parent's.
+dtype: float16
+inputs:
+  - {shape: [1, 128, 400], dtype: float16, generator: normal, seed: 0}
+  - {shape: [1, 400], dtype: int64, generator: ones}
+# Measured 2026-12-21: relative L2 0.112%, max abs 0.037.
+tolerances:
+  atol: 1.2e-1
+  rtol: 5.0e-2
+  relative_l2_percent: 0.35
+weights: [external]
+marks: [reduced]

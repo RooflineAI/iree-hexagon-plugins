@@ -1,0 +1,35 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Qwen/Qwen3-4B-kv-cache with two of its 36 layers (see model.py), for the
+# smoke set. Inputs, generation and weights as the parent's.
+dtype: float16
+inputs:
+  # The prompt: a multiple of 32 tokens (block_seq_stride), at least two
+  # blocks, and shorter than max_seq_len (128) so that decode has room.
+  - shape: [1, 64]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: null
+    seed: 0
+# Measured 2026-12-21: prefill logits relative L2 0.057% and 0.076%, max abs
+# 0.016, all tokens match (the parent: 0.25% and 0.31%).
+tolerances:
+  atol: 5.0e-2
+  rtol: 5.0e-2
+  relative_l2_percent: 0.25
+# Token generation with iree-run-llm, as the parent's: the prompts are the same,
+# and the import accepts the reduced model's margins (min_margin 0.25).
+generation:
+  - prompt: "1, 2, 3, 4, 5, 6, 7, 8,"
+    max_new_tokens: 32
+  - prompt: "\n10, 9, 8, 7,"
+    max_new_tokens: 16
+# The weights go to a parameter archive kept on the phone, so a run only
+# pushes them when they change.
+weights: [external]
+marks: [reduced]

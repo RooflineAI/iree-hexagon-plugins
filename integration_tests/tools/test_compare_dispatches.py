@@ -381,3 +381,33 @@ def test_weight_and_bias_in_one_or_two_buffers_match() -> None:
     two = normalize(_WEIGHT_AND_BIAS.format(layout="#in, #const, #const", bias=2))
     assert one == two
     assert 'flags("ReadOnly|Constant") : !bias' in one
+
+
+_SLICE = """\
+func.func @layer() {{
+  %c0 = arith.constant 0 : index
+  %0 = hal.interface.binding.subspan layout(#pipeline_layout) binding(0) alignment(64) offset(%c0) flags(ReadOnly) : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x128x35x256x{element}>>
+  %1 = iree_tensor_ext.dispatch.tensor.load %0, offsets = [0, 0, {layer}, {column}], sizes = [1, 128, 1, 256], strides = [1, 1, 1, 1] : !iree_tensor_ext.dispatch.tensor<readonly:tensor<1x128x35x256x{element}>> -> tensor<128x256x{element}>
+  return
+}}
+"""
+
+
+def _slice(layer: int, column: int = 0, element: str = "f16") -> str:
+    return normalize(_SLICE.format(layer=layer, column=column, element=element))
+
+
+def test_aligned_slice_offset_does_not_count() -> None:
+    # Each layer reads its slice of a tensor all layers share: 256 f16 = 512 bytes.
+    assert _slice(0) == _slice(8) == _slice(34)
+    assert "offsets = [?]" in _slice(8)
+
+
+def test_unaligned_slice_offset_counts() -> None:
+    # 1 element of f16 is 2 bytes.
+    assert _slice(0, column=1) != _slice(0, column=2)
+    assert "offsets = [0, 0, 0, 1]" in _slice(0, column=1)
+    # A layer of i8 is 256 bytes.
+    assert _slice(1, element="i8") != _slice(2, element="i8")
+    # 3 elements of i1 are not a whole number of bytes.
+    assert "offsets = [0, 0, 0, 3]" in _slice(0, column=3, element="i1")

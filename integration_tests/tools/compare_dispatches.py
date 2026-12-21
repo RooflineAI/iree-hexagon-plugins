@@ -45,6 +45,17 @@ _RESULT_TYPES = re.compile(r"(?:^|\s):\s*[\w, ]+$")
 # reads, e.g. a layer's weights in the module's constants. It differs with
 # the number of layers, not with what the executable computes.
 _OFFSET_OPERAND = re.compile(r"offset\([^()]*\)")
+# A load or store with constant slice offsets, and the type of the tensor it
+# slices, e.g. `offsets = [0, 0, 8, 0]` into `tensor<1x128x35x256xf16>`.
+# The compiler folds a layer index into such an offset, e.g. when each layer
+# reads its slice of a tensor all layers share.
+_SLICE = re.compile(
+    r"(dispatch\.tensor\.(?:load|store)\b.*?offsets = )\[([\d, ]*)\]"
+    r"(.*?dispatch\.tensor<\w+:tensor<([^>]*)>>)"
+)
+# A constant slice offset only moves the start address as long as it keeps
+# this alignment in bytes. Then it differs with the layer, not with the code.
+_SLICE_ALIGNMENT = 512
 # An op's results: the ssa value it defines, e.g. `%4` in `%4:2 = ...` or `%a, %b` in `%a, %b = ...`.
 _RESULTS = re.compile(r"^\s*(%[^=]*?) = ")
 _SSA_NAME = re.compile(r"%\w+")
@@ -247,15 +258,56 @@ def _without_placement(text: str) -> str:
     )
 
 
+def _slice_offset_bytes(offsets: list[int], tensor_type: str) -> int | None:
+    """The byte offset of `offsets` into `tensor_type`, e.g. `1x128x35x256xf16`,
+    or None if a dimension is dynamic or the offset isn't a whole number of
+    bytes, e.g. 3 elements of i1. Used to calculate the alignment."""
+    *dims, element = tensor_type.split("x")
+    bits = re.search(r"\d+$", element)
+    if bits is None or any(not d.isdigit() for d in dims):
+        return None
+    offset = 0
+    for index, dim in zip(offsets, dims):
+        offset = offset * int(dim) + index
+    offset_bits = offset * int(bits.group())
+    return offset_bits // 8 if offset_bits % 8 == 0 else None
+
+
+def _without_slice_offset(line: str) -> str:
+    """`line` with a constant slice offset as `offsets = [?]`, if it is aligned
+    to `_SLICE_ALIGNMENT` bytes.
+
+    Any other offset stays and counts: it can change the code, e.g. turn
+    aligned vector loads into unaligned ones.
+    """
+    match = _SLICE.search(line)
+    if match is None:
+        return line
+    offsets = [int(o) for o in match.group(2).split(",") if o.strip()]
+    offset_bytes = _slice_offset_bytes(offsets, match.group(4)) if any(offsets) else 0
+    if offset_bytes is None or offset_bytes % _SLICE_ALIGNMENT:
+        return line
+    # else: normalize to ?
+    return (
+        line[: match.start()]
+        + match.group(1)
+        + "[?]"
+        + match.group(3)
+        + line[match.end() :]
+    )
+
+
 def normalize(text: str) -> str:
     """An executable's text without what numbers, locates or places its
     dispatches.
 
     How the executable gets its buffer offsets, and what it assumes of them,
     depends on where all call sites' buffers sit, so leaving out layers can
-    change it for an executable that is otherwise the same.
+    change it for an executable that is otherwise the same. Likewise a
+    constant slice offset, if aligned, see `_without_slice_offset`.
     """
     text = _without_placement(text)
+    text = "\n".join(_without_slice_offset(line) for line in text.splitlines())
     text = _LOCATION_ALIAS.sub("", text)
     text = _LOCATION.sub("", text)
     text = _DISPATCH_SYMBOL.sub("dispatch", text)

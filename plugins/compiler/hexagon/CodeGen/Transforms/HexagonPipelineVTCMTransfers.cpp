@@ -245,12 +245,18 @@ Value createNumElements(OpBuilder &builder, Location loc, Value vtcmView,
   auto type = cast<MemRefType>(vtcmView.getType());
   if (type.hasStaticShape())
     return arith::ConstantIndexOp::create(builder, loc, shape.maxElements);
-  Value rows = memref::DimOp::create(builder, loc, vtcmView, 0);
-  if (type.getRank() == 1)
-    return rows;
-  Value width =
-      arith::ConstantIndexOp::create(builder, loc, type.getShape().back());
-  return arith::MulIOp::create(builder, loc, rows, width);
+  Value elements;
+  for (auto [dim, size] : llvm::enumerate(type.getShape())) {
+    Value extent =
+        ShapedType::isDynamic(size)
+            ? memref::DimOp::create(builder, loc, vtcmView, dim).getResult()
+            : arith::ConstantIndexOp::create(builder, loc, size).getResult();
+    elements =
+        elements
+            ? arith::MulIOp::create(builder, loc, elements, extent).getResult()
+            : extent;
+  }
+  return elements;
 }
 
 void createDMAStart(OpBuilder &builder, Location loc, Value source,

@@ -1,17 +1,18 @@
 diff --git a/compiler/src/iree/compiler/Dialect/HAL/Analysis/BindingLayout.cpp b/compiler/src/iree/compiler/Dialect/HAL/Analysis/BindingLayout.cpp
-index 7ec878e28e..c6169faf88 100644
+index 7ec878e..3ce8a47 100644
 --- a/compiler/src/iree/compiler/Dialect/HAL/Analysis/BindingLayout.cpp
 +++ b/compiler/src/iree/compiler/Dialect/HAL/Analysis/BindingLayout.cpp
-@@ -103,6 +103,8 @@ deriveStreamExportLayout(IREE::Stream::ExecutableExportOp exportOp,
+@@ -103,6 +103,9 @@ deriveStreamExportLayout(IREE::Stream::ExecutableExportOp exportOp,
    // Check the usage of each binding at each dispatch site.
    struct DescriptorInfo {
      DescriptorFlags flags = DescriptorFlags::None;
-+    // Bound to an immutable global at every dispatch site so far.
++    // Bound to an immutable global holding a constant resource at every
++    // dispatch site so far.
 +    bool isConstant = true;
    };
    SmallVector<DescriptorInfo> descriptorInfos(bindingCount);
    for (auto dispatchOp : dispatchOps) {
-@@ -117,16 +119,21 @@ deriveStreamExportLayout(IREE::Stream::ExecutableExportOp exportOp,
+@@ -117,16 +120,26 @@ deriveStreamExportLayout(IREE::Stream::ExecutableExportOp exportOp,
      for (unsigned i = 0; i < bindingCount; ++i) {
        auto &descriptorInfo = descriptorInfos[i];
  
@@ -22,7 +23,12 @@ index 7ec878e28e..c6169faf88 100644
 +        }
 +      }
 +      ValueOrigin origin = categorizeValue(resource);
-+      if (origin != ValueOrigin::ImmutableGlobal) {
++      // An immutable global only keeps its buffer: one holding a variable
++      // resource, such as a KV cache, has its contents written in place.
++      auto resourceType =
++          dyn_cast<IREE::Stream::ResourceType>(resource.getType());
++      if (origin != ValueOrigin::ImmutableGlobal || !resourceType ||
++          resourceType.getLifetime() != IREE::Stream::Lifetime::Constant) {
 +        descriptorInfo.isConstant = false;
 +      }
 +
@@ -40,11 +46,11 @@ index 7ec878e28e..c6169faf88 100644
          default:
          case ValueOrigin::Unknown:
          case ValueOrigin::MutableGlobal:
-@@ -169,6 +176,12 @@ deriveStreamExportLayout(IREE::Stream::ExecutableExportOp exportOp,
+@@ -169,6 +182,12 @@ deriveStreamExportLayout(IREE::Stream::ExecutableExportOp exportOp,
      binding.ordinal = i;
      binding.type = IREE::HAL::DescriptorType::StorageBuffer;
      binding.flags = descriptorInfo.flags;
-+    // Only read, and bound to an immutable global at every dispatch site.
++    // Only read, and bound to a constant resource at every dispatch site.
 +    if (!dispatchOps.empty() && descriptorInfo.isConstant &&
 +        allEnumBitsSet(descriptorInfo.flags,
 +                       IREE::HAL::DescriptorFlags::ReadOnly)) {
@@ -54,15 +60,16 @@ index 7ec878e28e..c6169faf88 100644
      pipelineLayout.resourceMap[i] = binding.ordinal;
    }
 diff --git a/compiler/src/iree/compiler/Dialect/HAL/IR/HALAttrs.td b/compiler/src/iree/compiler/Dialect/HAL/IR/HALAttrs.td
-index b35a9c0957..4c6a902e2f 100644
+index b35a9c0..28d0cf9 100644
 --- a/compiler/src/iree/compiler/Dialect/HAL/IR/HALAttrs.td
 +++ b/compiler/src/iree/compiler/Dialect/HAL/IR/HALAttrs.td
-@@ -237,11 +237,15 @@ def HAL_DescriptorTypeAttr :
+@@ -237,11 +237,16 @@ def HAL_DescriptorTypeAttr :
  def HAL_DescriptorFlags_None : I32BitEnumAttrCase<"None", 0x0000>;
  def HAL_DescriptorFlags_ReadOnly : I32BitEnumAttrCase<"ReadOnly", 0x0001>;
  def HAL_DescriptorFlags_Indirect : I32BitEnumAttrCase<"Indirect", 0x0002>;
-+// Every dispatch site binds an immutable global, which is only written before it
-+// is stored to the global. Its contents never change while it is bound.
++// Every dispatch site binds an immutable global holding a constant resource,
++// which is only written before it is stored to the global. Its contents never
++// change while it is bound.
 +def HAL_DescriptorFlags_Constant : I32BitEnumAttrCase<"Constant", 0x0004>;
  def HAL_DescriptorFlagsAttr :
      I32BitEnumAttr<"DescriptorFlags", "valid Descriptor flags", [
@@ -74,10 +81,10 @@ index b35a9c0957..4c6a902e2f 100644
    let cppNamespace = "::mlir::iree_compiler::IREE::HAL";
  }
 diff --git a/compiler/src/iree/compiler/Dialect/HAL/Transforms/test/materialize_interfaces.mlir b/compiler/src/iree/compiler/Dialect/HAL/Transforms/test/materialize_interfaces.mlir
-index 28401e6009..7f4dca2445 100644
+index 28401e6..50a9313 100644
 --- a/compiler/src/iree/compiler/Dialect/HAL/Transforms/test/materialize_interfaces.mlir
 +++ b/compiler/src/iree/compiler/Dialect/HAL/Transforms/test/materialize_interfaces.mlir
-@@ -248,3 +248,49 @@ module {
+@@ -248,3 +248,56 @@ module {
      util.return %0 : !stream.timepoint
    }
  }
@@ -85,24 +92,28 @@ index 28401e6009..7f4dca2445 100644
 +// -----
 +
 +// Tests that a binding is Constant only if every dispatch site binds an
-+// immutable global and the binding is only read: binding 1 is a transient at
-+// one site and a mutable global at the other, binding 2 is written.
++// immutable global holding a constant resource and the binding is only read:
++// binding 1 is a transient at one site and a mutable global at the other,
++// binding 2 is written, and binding 3 is an immutable global holding a variable
++// resource, whose contents are written in place.
 +
 +util.global private @default_device = #hal.device.target<"cpu", [
 +  #hal.executable.target<"llvm-cpu", "arm_64">
 +]> : !hal.device
 +util.global private @immutable : !stream.resource<constant>
 +util.global private mutable @mutable : !stream.resource<variable>
++util.global private @immutable_variable : !stream.resource<variable>
 +
 +// CHECK: #pipeline_layout = #hal.pipeline.layout<
 +// CHECK-SAME: bindings = [
 +// CHECK-SAME:   #hal.pipeline.binding<storage_buffer, "ReadOnly|Constant">
 +// CHECK-SAME:   #hal.pipeline.binding<storage_buffer, ReadOnly>
 +// CHECK-SAME:   #hal.pipeline.binding<storage_buffer>
++// CHECK-SAME:   #hal.pipeline.binding<storage_buffer, ReadOnly>
 +stream.executable private @ex {
 +  stream.executable.export public @entry
 +  builtin.module {
-+    func.func @entry(%arg0: !stream.binding, %arg1: !stream.binding, %arg2: !stream.binding) {
++    func.func @entry(%arg0: !stream.binding, %arg1: !stream.binding, %arg2: !stream.binding, %arg3: !stream.binding) {
 +      return
 +    }
 +  }
@@ -113,16 +124,19 @@ index 28401e6009..7f4dca2445 100644
 +  %c0 = arith.constant 0 : index
 +  %immutable = util.global.load immutable @immutable : !stream.resource<constant>
 +  %mutable = util.global.load @mutable : !stream.resource<variable>
-+  %0 = stream.cmd.execute once with(%immutable as %arg2: !stream.resource<constant>{%arg1}, %mutable as %arg3: !stream.resource<variable>{%arg1}, %arg0 as %arg4: !stream.resource<transient>{%arg1}) {
++  %immutable_variable = util.global.load immutable @immutable_variable : !stream.resource<variable>
++  %0 = stream.cmd.execute once with(%immutable as %arg2: !stream.resource<constant>{%arg1}, %mutable as %arg3: !stream.resource<variable>{%arg1}, %arg0 as %arg4: !stream.resource<transient>{%arg1}, %immutable_variable as %arg5: !stream.resource<variable>{%arg1}) {
 +    stream.cmd.dispatch @ex::@entry {
 +      ro %arg2[%c0 for %arg1] : !stream.resource<constant>{%arg1},
 +      ro %arg4[%c0 for %arg1] : !stream.resource<transient>{%arg1},
-+      wo %arg2[%c0 for %arg1] : !stream.resource<constant>{%arg1}
++      wo %arg2[%c0 for %arg1] : !stream.resource<constant>{%arg1},
++      ro %arg5[%c0 for %arg1] : !stream.resource<variable>{%arg1}
 +    }
 +    stream.cmd.dispatch @ex::@entry {
 +      ro %arg2[%c0 for %arg1] : !stream.resource<constant>{%arg1},
 +      ro %arg3[%c0 for %arg1] : !stream.resource<variable>{%arg1},
-+      wo %arg2[%c0 for %arg1] : !stream.resource<constant>{%arg1}
++      wo %arg2[%c0 for %arg1] : !stream.resource<constant>{%arg1},
++      ro %arg5[%c0 for %arg1] : !stream.resource<variable>{%arg1}
 +    }
 +  } => !stream.timepoint
 +  util.return

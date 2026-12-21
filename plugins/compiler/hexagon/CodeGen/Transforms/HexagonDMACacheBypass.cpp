@@ -6,10 +6,11 @@
 
 // Lets DMA transfers bypass the data cache where that is safe by construction:
 // on their VTCM side, which is not cached, and when reading a Constant binding.
-// A Constant binding is an immutable global; its writer ran in an earlier
-// execution, and the runtime flushes the cache at the end of every execution,
-// so its memory is up to date and stays so. A DMA transfer that bypasses the
-// cache gets the bypass_src / bypass_dst unit attributes.
+// A Constant binding is an immutable global holding a constant resource; its
+// writer ran in an earlier execution, and the runtime flushes the cache at the
+// end of every execution, so its memory is up to date and stays so. A DMA
+// transfer that bypasses the cache gets the bypass_src / bypass_dst unit
+// attributes.
 
 #include "hexagon/CodeGen/Passes.h"
 #include "hexagon/Common/Common.h"

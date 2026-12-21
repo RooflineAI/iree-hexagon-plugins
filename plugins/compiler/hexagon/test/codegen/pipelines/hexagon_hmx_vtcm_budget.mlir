@@ -2,33 +2,40 @@
 // for all 4096 batches. Allocating both whole grids used 16 MiB.
 
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-report-hmx-vtcm \
+// RUN:   --iree-hexagon-report-vtcm-plan \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-hmx-vtcm-tile-budget-bytes=2097152 \
+// RUN:   --iree-hexagon-vtcm-tile-budget-bytes=2097152 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline)))' \
 // RUN:   --mlir-print-assume-verified --mlir-print-ir-after=iree-hexagon-select-lowering-strategy \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=BUDGET2
 
-// A dispatch that declares more VTCM than the target holds is a compile
-// error, not a runtime abort. The HMX tile search keeps what it counts within
-// the capacity; with an 8 KB capacity no HMX tile fits, and the fallback
-// search, which does not count the packed grids, picks 2048 batches.
+// The tile search keeps what it counts within the capacity: with an 8 KB
+// capacity no tile fits, and planning fails.
 // RUN: not iree-opt \
 // RUN:   --iree-hexagon-vtcm-capacity-bytes=8192 \
-// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline)))' \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=CAPACITY
 
-// CHECK: HMX VTCM plan @tiny_batches tile=[4096, 8, 8, 4] budget=4194304 bytes
-// CHECK: staged operand 0: 1 x 262144 = 262144
-// CHECK: staged operand 1: 1 x 262144 = 262144
-// CHECK: staged operand 2: 1 x 1048576 = 1048576
-// CHECK: packed A: 2048
-// CHECK: packed B: 2048
-// CHECK: read-out: 2048
-// CHECK: config: 2048
+// A dispatch that declares more VTCM than the target holds is a compile
+// error, not a runtime abort: here, one planned for the default capacity and
+// translated for 8 KB.
+// RUN: iree-opt \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline)))' %s \
+// RUN: | not iree-opt --iree-hexagon-vtcm-capacity-bytes=8192 \
+// RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-translation-pipeline)))' \
+// RUN:   -o /dev/null 2>&1 | FileCheck %s --check-prefix=DECLARED
+
+// CHECK: VTCM plan @tiny_batches tile=[4096, 8, 8, 4] budget=4194304 bytes
+// CHECK: op#1 linalg.batch_matmul operand 0 (load): 1 x 262144 = 262144
+// CHECK: op#1 linalg.batch_matmul operand 1 (load): 1 x 262144 = 262144
+// CHECK: op#1 linalg.batch_matmul operand 2 (store): 1 x 1048576 = 1048576
+// CHECK: packed A: 1 x 2048 = 2048
+// CHECK: packed B: 1 x 2048 = 2048
+// CHECK: read-out: 1 x 2048 = 2048
+// CHECK: config: 1 x 2048 = 2048
 // CHECK: estimated VTCM bytes: [[$ESTIMATE:1581056]]
 // CHECK-LABEL: IR Dump After HexagonSelectLoweringStrategyPass
 // CHECK:       linalg.batch_matmul {{.*}}pack_at_hmx = [0, 1]{{.*}}vtcm = [4096, 8, 8, 4]
@@ -49,7 +56,9 @@
 
 // BUDGET2:     linalg.batch_matmul {{.*}}pack_at_hmx = [0, 1]{{.*}}vtcm = [4096, 8, 8, 4]
 
-// CAPACITY: error: dispatch declares 9965568 bytes of VTCM, more than the target's 8192 (--iree-hexagon-vtcm-capacity-bytes); the DSP runtime would abort it
+// CAPACITY: error: failed to derive required VTCM tile sizes: the root does not fit in VTCM with its reduction dimensions staged whole
+
+// DECLARED: error: dispatch declares 1581056 bytes of VTCM, more than the target's 8192 (--iree-hexagon-vtcm-capacity-bytes); the DSP runtime would abort it
 
 #pipeline_layout = #hal.pipeline.layout<bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>
 #executable_target_embedded_elf_hexagon = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>

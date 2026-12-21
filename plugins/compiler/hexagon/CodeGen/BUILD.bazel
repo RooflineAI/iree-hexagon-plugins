@@ -76,6 +76,7 @@ hexagon_plugin_library(
         "Strategy/Planning/DispatchAnalysis.cpp",
         "Strategy/Planning/DispatchPlanTypes.cpp",
         "Strategy/Planning/DispatchPlanner.cpp",
+        "Strategy/Planning/HmxStaging.cpp",
         "Strategy/Planning/PipelineContract.cpp",
         "Strategy/Planning/PlanEncoding.cpp",
         "Strategy/Planning/PlanVerification.cpp",
@@ -88,6 +89,8 @@ hexagon_plugin_library(
         "Strategy/Planning/Strategies/StrategySupport.cpp",
         "Strategy/Planning/StrategySelection.cpp",
         "Strategy/Planning/VTCMPlanning.cpp",
+        "Strategy/Planning/VTCMStaging.cpp",
+        "Strategy/Planning/VTCMTileSearch.cpp",
     ],
     hdrs = [
         "Strategy/Planning/ComputeTileSelection.h",
@@ -95,6 +98,7 @@ hexagon_plugin_library(
         "Strategy/Planning/DispatchAnalysis.h",
         "Strategy/Planning/DispatchPlanTypes.h",
         "Strategy/Planning/DispatchPlanner.h",
+        "Strategy/Planning/HmxStaging.h",
         "Strategy/Planning/PipelineContract.h",
         "Strategy/Planning/PlanEncoding.h",
         "Strategy/Planning/PlanVerification.h",
@@ -103,6 +107,8 @@ hexagon_plugin_library(
         "Strategy/Planning/Strategies/StrategySupport.h",
         "Strategy/Planning/StrategySelection.h",
         "Strategy/Planning/VTCMPlanning.h",
+        "Strategy/Planning/VTCMStaging.h",
+        "Strategy/Planning/VTCMTileSearch.h",
     ],
     hdr_deps = [
         "@iree//compiler/src/iree/compiler/Codegen/Dialect/Codegen/IR:IREECodegenDialect",

@@ -17,11 +17,11 @@ func.func @main(%a: tensor<64x64xf16>, %b: tensor<64x64xf16>) -> tensor<64x64xf1
   return %out : tensor<64x64xf16>
 }
 
-// Both operands use the same compact staging value. The planner retains the
-// disjoint estimate even with sharing enabled.
+// Both operands read the same 64x64 slice of one value, which is staged once.
+// The planner does not pack in a staging buffer that both operands read.
 // REUSED-LABEL: func.func @reused_dispatch_0_matmul
 // REUSED-NOT: pack_in_staging_buffer
-// REUSED: vtcm = [32, 32, 64]
+// REUSED: vtcm = [64, 64, 64]
 func.func @reused(%a: tensor<64x64xf16>) -> tensor<64x64xf16> {
   %z = arith.constant 0.0 : f16
   %empty = tensor.empty() : tensor<64x64xf16>

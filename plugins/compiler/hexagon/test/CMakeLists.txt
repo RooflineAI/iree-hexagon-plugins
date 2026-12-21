@@ -50,6 +50,7 @@ iree_lit_test_suite(
     "codegen/pipelines/hexagon_lower_executable_target_vtcm.mlir"
     "codegen/pipelines/hexagon_lowering_config_invalid.mlir"
     "codegen/pipelines/hexagon_peel_and_vectorize.mlir"
+    "codegen/pipelines/hexagon_staged_vtcm_accounting.mlir"
     "codegen/pipelines/hexagon_translation_checks.mlir"
     "codegen/pipelines/hexagon_vector_lowering.mlir"
     "codegen/strategy/hexagon_dispatch_analysis_dimension_unification.mlir"

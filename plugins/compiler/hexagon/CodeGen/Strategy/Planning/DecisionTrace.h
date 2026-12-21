@@ -8,15 +8,16 @@
 #define IREE_HEXAGON_CODEGEN_PLANNING_DECISIONTRACE_H_
 
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cstdint>
 
 namespace mlir::iree_compiler::hexagon::codegen::planning {
 
 struct TileDecision;
-struct HmxVTCMEstimate;
 
 enum class DecisionStage {
   Analysis,
@@ -52,10 +53,7 @@ public:
                       uint32_t opOrdinal, llvm::StringRef opName,
                       llvm::StringRef label,
                       llvm::ArrayRef<TileDecision> tiles);
-  void recordHmxVTCMEstimate(llvm::StringRef function,
-                             llvm::ArrayRef<int64_t> tiles,
-                             const HmxVTCMEstimate &estimate,
-                             int64_t budgetBytes);
+  void recordVTCMReport(llvm::function_ref<void(llvm::raw_ostream &)> print);
   void recordAdjustment(DecisionStage stage, uint32_t opOrdinal,
                         llvm::StringRef opName, llvm::StringRef label,
                         uint32_t localDim, int64_t before, int64_t after,

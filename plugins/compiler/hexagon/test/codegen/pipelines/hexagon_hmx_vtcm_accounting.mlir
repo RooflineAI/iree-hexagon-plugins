@@ -1,22 +1,22 @@
-// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm \
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-vtcm-plan \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s
-// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-enable-hmx-in-place=false \
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-vtcm-plan --iree-hexagon-enable-hmx-in-place=false \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=DISJOINT
-// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-enable-double-buffering=false \
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-vtcm-plan --iree-hexagon-enable-double-buffering=false \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SINGLE
-// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=2633728 \
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-vtcm-plan --iree-hexagon-vtcm-tile-budget-bytes=3674112 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EDGE,FITS
-// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=2633727 \
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-vtcm-plan --iree-hexagon-vtcm-tile-budget-bytes=3674111 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EDGE,BELOW
-// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=86016 \
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-vtcm-plan --iree-hexagon-vtcm-tile-budget-bytes=471040 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SLOTS
-// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 \
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-vtcm-plan --iree-hexagon-vtcm-tile-budget-bytes=1048576 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=TIGHT
 
@@ -26,9 +26,9 @@
 //
 // A 128x3072 projection with K=1024, a transposed RHS and f16 output.
 // The unpack writes directly to the two f16 store slots.
-// CHECK-LABEL: HMX VTCM plan @projection_128x3072x1024
-// CHECK: staged operand 2: 0 x 262144 = 0
-// CHECK: consumer output: 2 x 131072 = 262144
+// CHECK-LABEL: VTCM plan @projection_128x3072x1024
+// CHECK: op#1 linalg.matmul operand 2 (scratch): 0 x 262144 = 0
+// CHECK: op#2 linalg.generic operand 1 (store): 2 x 131072 = 262144
 // CHECK: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
 // CHECK: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK: hal.executable.export public @projection_128x3072x1024
@@ -37,10 +37,10 @@
 
 // Disabling double buffering releases one RHS slot and one store slot. The
 // search spends the freed space on a wider N tile (768 instead of 512).
-// SINGLE-LABEL: HMX VTCM plan @projection_128x3072x1024 tile=[128, 768, 1024]
-// SINGLE: staged operand 1: 1 x 1572864 = 1572864
-// SINGLE: staged operand 2: 0 x 393216 = 0
-// SINGLE: consumer output: 1 x 196608 = 196608
+// SINGLE-LABEL: VTCM plan @projection_128x3072x1024 tile=[128, 768, 1024]
+// SINGLE: op#1 linalg.matmul operand 2 (scratch): 0 x 393216 = 0
+// SINGLE: op#1 linalg.matmul operand 1 (load): 1 x 1572864 = 1572864
+// SINGLE: op#2 linalg.generic operand 1 (store): 1 x 196608 = 196608
 // SINGLE: estimated VTCM bytes: [[SINGLE_BYTES:[0-9]+]]
 // SINGLE: IR Dump After HexagonAnnotateDispatchResourcesPass
 // SINGLE: hal.executable.export public @projection_128x3072x1024
@@ -82,9 +82,9 @@ hal.executable public @projection_wide_n {
 
 // A 128x2048 projection with K=640 accumulates into a nonzero f32 init.
 // The f32 tile remains live alongside the f16 store slots.
-// CHECK-LABEL: HMX VTCM plan @projection_128x2048x640
-// CHECK: staged operand 2: 1 x 262144 = 262144
-// CHECK: consumer output: 2 x 131072 = 262144
+// CHECK-LABEL: VTCM plan @projection_128x2048x640
+// CHECK: op#1 linalg.matmul operand 2 (scratch): 1 x 262144 = 262144
+// CHECK: op#2 linalg.generic operand 1 (store): 2 x 131072 = 262144
 // CHECK: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
 // CHECK: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK: hal.executable.export public @projection_128x2048x640
@@ -128,19 +128,19 @@ hal.executable public @projection_short_k {
 
 // A single aligned tile has two private f16 inputs. Sharing removes their
 // compact staging allocations. Each input still needs its packed grid.
-// CHECK-LABEL: HMX VTCM plan @single_tile
-// CHECK: staged operand 0: 0 x 2048 = 0
-// CHECK: staged operand 1: 0 x 2048 = 0
-// CHECK: packed A: 2048
-// CHECK: packed B: 2048
+// CHECK-LABEL: VTCM plan @single_tile
+// CHECK: op#1 linalg.matmul operand 0 (load): 0 x 2048 = 0
+// CHECK: op#1 linalg.matmul operand 1 (load): 0 x 2048 = 0
+// CHECK: packed A: 1 x 2048 = 2048
+// CHECK: packed B: 1 x 2048 = 2048
 // CHECK: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
 // CHECK: linalg.matmul {{.*}}pack_in_staging_buffer = [0, 1]
 // CHECK: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK: hal.executable.export public @single_tile
 // CHECK: vtcm_bytes = [[ESTIMATE]]>
-// DISJOINT-LABEL: HMX VTCM plan @single_tile
-// DISJOINT: staged operand 0: 1 x 2048 = 2048
-// DISJOINT: staged operand 1: 1 x 2048 = 2048
+// DISJOINT-LABEL: VTCM plan @single_tile
+// DISJOINT: op#1 linalg.matmul operand 0 (load): 1 x 2048 = 2048
+// DISJOINT: op#1 linalg.matmul operand 1 (load): 1 x 2048 = 2048
 // DISJOINT: estimated VTCM bytes: [[DISJOINT_BYTES:[0-9]+]]
 // DISJOINT: hal.executable.export public @single_tile
 // DISJOINT: vtcm_bytes = [[DISJOINT_BYTES]]>
@@ -175,7 +175,7 @@ hal.executable private @single_tile_executable {
 // -----
 
 // A partial N tile pads the packed RHS while the f32 output keeps 16 columns.
-// CHECK-LABEL: HMX VTCM plan @partial_n
+// CHECK-LABEL: VTCM plan @partial_n
 // CHECK: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
 // CHECK: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK: hal.executable.export public @partial_n
@@ -211,45 +211,40 @@ hal.executable private @partial_n_executable {
 // -----
 
 // With B, M and N staged whole, unpack writes the transposed f16 tile directly.
-// CHECK-LABEL: HMX VTCM plan @transpose_and_narrow
-// CHECK: consumer output: 1 x 524288 = 524288
+// CHECK-LABEL: VTCM plan @transpose_and_narrow
+// CHECK: op#2 linalg.generic operand 1 (store): 1 x 524288 = 524288
 // CHECK: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
 // CHECK: IR Dump After HexagonAnnotateDispatchResourcesPass
 // CHECK: hal.executable.export public @transpose_and_narrow
 // CHECK: vtcm_bytes = [[ESTIMATE]]>
 // CHECK-DAG: hexagonmem.alloc() : memref<128x32x64xf16, 1>
 
-// Batch, M and N tiles give three nested staging loops. The inner
-// loop's rank-three copies stay synchronous, which also prevents outer
-// prefetch. At this budget both the selected tile and pack placement are
-// pinned: the total includes one slot each for A, B and the narrow output.
-// SLOTS-LABEL: HMX VTCM plan @transpose_and_narrow tile=[2, 64, 32, 128]
-// SLOTS: staged operand 0: 1 x 32768
-// SLOTS: staged operand 1: 1 x 16384
-// SLOTS: staged operand 2: 0 x 16384
-// SLOTS: consumer output: 1 x 8192
-// SLOTS: packed A: 8192
-// SLOTS: packed B: 16384
-// SLOTS: estimated VTCM bytes: 86016
+// At this budget a batch tile of 2 gives one staging loop whose rank-three
+// copies are single DMAs, so A, B and the narrow output take two slots each.
+// The selected tile and pack placement are pinned.
+// SLOTS-LABEL: VTCM plan @transpose_and_narrow tile=[2, 128, 64, 128]
+// SLOTS: op#1 linalg.batch_matmul operand 2 (scratch): 0 x 65536 = 0
+// SLOTS: op#1 linalg.batch_matmul operand 0 (load): 2 x 65536 = 131072
+// SLOTS: op#1 linalg.batch_matmul operand 1 (load): 2 x 32768 = 65536
+// SLOTS: op#2 linalg.generic operand 1 (store): 2 x 32768 = 65536
+// SLOTS: packed A: 1 x 65536 = 65536
+// SLOTS: packed B: 1 x 32768 = 32768
+// SLOTS: estimated VTCM bytes: 364544
 // SLOTS: hal.executable.export public @transpose_and_narrow
-// SLOTS: vtcm_bytes = 86016>
+// SLOTS: vtcm_bytes = 364544>
 
 // At 1 MiB the search can spend the released slots on a different pack
 // placement. Check the allocation total for whichever configuration wins.
-// TIGHT-LABEL: HMX VTCM plan @transpose_and_narrow
+// TIGHT-LABEL: VTCM plan @transpose_and_narrow
 // TIGHT: estimated VTCM bytes: [[TIGHT_BYTES:[0-9]+]]
 // TIGHT: hal.executable.export public @transpose_and_narrow
 // TIGHT: vtcm_bytes = [[TIGHT_BYTES]]>
 
-// At exactly 2,633,728 bytes the whole packed B grid fits. One byte below,
-// the same logical tile fits by packing B a strip at a time.
-// EDGE-LABEL: HMX VTCM plan @transpose_and_narrow tile=[32, 128, 64, 128]
-// FITS: packed B: 524288
-// BELOW: packed B: 8192
+// A budget of exactly the default plan's estimate, 3,674,112 bytes, keeps
+// its tile. One byte below, the search halves the N tile.
+// FITS-LABEL: VTCM plan @transpose_and_narrow tile=[32, 128, 64, 128]
+// BELOW-LABEL: VTCM plan @transpose_and_narrow tile=[32, 64, 64, 128]
 // EDGE: estimated VTCM bytes: [[EDGE_BYTES:[0-9]+]]
-// EDGE: IR Dump After HexagonSelectLoweringStrategyPass
-// FITS: linalg.batch_matmul {{.*}}pack_at_hmx = [0]
-// BELOW: linalg.batch_matmul {{.*}}pack_at_hmx = [0, 1]
 // EDGE: IR Dump After HexagonAnnotateDispatchResourcesPass
 // EDGE: hal.executable.export public @transpose_and_narrow
 // EDGE: vtcm_bytes = [[EDGE_BYTES]]>
@@ -293,9 +288,9 @@ hal.executable public @transpose_epilogue {
 // Each B tile is contiguous and varies with N. The f16 store in the same
 // loop has a 65536-byte DDR row stride, one greater than the descriptor
 // field permits. Both transfers must stay single buffered.
-// CHECK-LABEL: HMX VTCM plan @strided_output
-// CHECK: staged operand 1: 1 x
-// CHECK: consumer output: 1 x
+// CHECK-LABEL: VTCM plan @strided_output
+// CHECK: op#1 linalg.matmul operand 1 (load): 1 x
+// CHECK: op#2 linalg.generic operand 1 (store): 1 x
 // CHECK: estimated VTCM bytes: [[STRIDED_BYTES:[0-9]+]]
 // CHECK: hal.executable.export public @strided_output
 // CHECK: vtcm_bytes = [[STRIDED_BYTES]]>
@@ -336,7 +331,7 @@ hal.executable public @projection_wide_n {
 
 // Widening needs one f16 intermediate and a separate f32 store destination.
 // The chosen tile must fit the hard capacity after both are allocated.
-// CHECK-LABEL: HMX VTCM plan @widening_store
+// CHECK-LABEL: VTCM plan @widening_store
 // CHECK: estimated VTCM bytes: [[WIDEN:[0-9]+]]
 // CHECK: hal.executable.export public @widening_store
 // CHECK: vtcm_bytes = [[WIDEN]]>

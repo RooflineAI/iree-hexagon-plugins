@@ -1,4 +1,4 @@
-// RUN: iree-compile %s --iree-hal-target-device=hexagon --iree-hexagon-report-hmx-vtcm --iree-hexagon-v=79 --iree-opt-data-tiling=false \
+// RUN: iree-compile %s --iree-hal-target-device=hexagon --iree-hexagon-report-vtcm-plan --iree-hexagon-v=79 --iree-opt-data-tiling=false \
 // RUN:   --iree-hexagon-enable-hmx-in-place --iree-hexagon-vtcm-capacity-bytes=34500 --mlir-disable-threading \
 // RUN:   --mlir-print-assume-verified --mlir-print-ir-before=iree-hexagon-vtcm-tiling --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources -o %t.vmfb 2>&1 | FileCheck %s --check-prefix=RAGGED
 // RUN: iree-compile %s --iree-hal-target-device=hexagon --iree-hexagon-v=79 --iree-opt-data-tiling=false \

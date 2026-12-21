@@ -33,7 +33,7 @@ func.func @shared_init_between_producer_and_fill(%q: tensor<16x128x128xf32>, %rh
   return %result : tensor<16x128x128xf32>
 }
 
-// CHECK-DAG: #[[ROOT:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0, 0], vector_common_parallel = [1, 1, 1, 0], vector_reduction = [0, 0, 0, 32], vtcm = [4, 128, 128, 128]>
+// CHECK-DAG: #[[ROOT:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0, 0], vector_common_parallel = [1, 1, 1, 0], vector_reduction = [0, 0, 0, 32], vtcm = [8, 128, 128, 128]>
 // The producer's innermost dimension is k, so it keeps the root's 32 there.
 // CHECK-DAG: #[[PRODUCER:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1, 32]>
 // The fill's innermost dimension is n, whose tile really is 1.

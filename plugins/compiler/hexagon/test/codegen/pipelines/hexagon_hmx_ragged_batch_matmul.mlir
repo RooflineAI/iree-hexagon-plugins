@@ -4,14 +4,14 @@
 // rejected the dispatch. The RUN line goes through the whole translation,
 // including that verifier.
 
-// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-report-hmx-vtcm \
+// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-report-vtcm-plan \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-expand-hmx-matmul,iree-hexagon-annotate-dispatch-resources \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 
 // Each operand is packed once for all 16 batches of the VTCM tile, before the
 // loops over batches and output tiles; the read-out is one 2 KB tile.
-// CHECK: HMX VTCM plan @attention_scores
+// CHECK: VTCM plan @attention_scores
 // CHECK: estimated VTCM bytes: [[$ESTIMATE:[0-9]+]]
 // CHECK-LABEL: IR Dump After HexagonExpandHmxMatmulPass
 // CHECK:       %[[A:.+]] = hexagonmem.alloc() <alignment = 2048> : memref<16x3x4x16x32x2xf16, 1>

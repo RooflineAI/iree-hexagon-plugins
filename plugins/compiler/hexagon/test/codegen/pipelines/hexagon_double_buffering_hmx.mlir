@@ -7,29 +7,29 @@
 // to LLVM.
 
 // RUN: iree-opt --mlir-print-assume-verified \
-// RUN:   --iree-hexagon-enable-double-buffering --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 \
+// RUN:   --iree-hexagon-enable-double-buffering --iree-hexagon-vtcm-tile-budget-bytes=1048576 \
 // RUN:   --iree-hexagon-double-buffer-outer-tile-loops=false \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(builtin.module(iree-hexagon-select-lowering-strategy, func.func(iree-hexagon-lower-executable-target)))))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-pipeline-vtcm-transfers \
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 
-// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-report-hmx-vtcm \
-// RUN:   --iree-hexagon-enable-double-buffering --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 \
+// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-report-vtcm-plan \
+// RUN:   --iree-hexagon-enable-double-buffering --iree-hexagon-vtcm-tile-budget-bytes=1048576 \
 // RUN:   --iree-hexagon-double-buffer-outer-tile-loops \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   %s 2>&1 | FileCheck %s --check-prefix=LLVM
 
-// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-report-hmx-vtcm \
-// RUN:   --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 --iree-hexagon-double-buffer-outer-tile-loops=false \
+// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-report-vtcm-plan \
+// RUN:   --iree-hexagon-vtcm-tile-budget-bytes=1048576 --iree-hexagon-double-buffer-outer-tile-loops=false \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
 // RUN:   %s 2>&1 | FileCheck %s --check-prefix=INNER
 
 // With outer-loop prefetch disabled, A is synchronous while the inner N
 // loop still rotates the B and output buffers.
-// INNER-LABEL: HMX VTCM plan @mm
-// INNER: staged operand 0: 1 x
-// INNER: staged operand 1: 2 x
-// INNER: staged operand 2: 2 x
+// INNER-LABEL: VTCM plan @mm
+// INNER: op#1 linalg.matmul operand 0 (load): 1 x
+// INNER: op#1 linalg.matmul operand 1 (load): 2 x
+// INNER: op#1 linalg.matmul operand 2 (store): 2 x
 // INNER: estimated VTCM bytes: [[INNER_BYTES:[0-9]+]]
 // INNER: hal.executable.export public @mm
 // INNER: vtcm_bytes = [[INNER_BYTES]]>
@@ -59,10 +59,10 @@
 //   CHECK-NOT:   llvm.loop_annotation
 
 // Both tile loops are rotated and keep their annotation down to the latch.
-// LLVM: HMX VTCM plan @mm
-// LLVM: staged operand 0: 2 x
-// LLVM: staged operand 1: 2 x
-// LLVM: staged operand 2: 2 x
+// LLVM: VTCM plan @mm
+// LLVM: op#1 linalg.matmul operand 0 (load): 2 x
+// LLVM: op#1 linalg.matmul operand 1 (load): 2 x
+// LLVM: op#1 linalg.matmul operand 2 (store): 2 x
 // LLVM: estimated VTCM bytes: [[ESTIMATE:[0-9]+]]
 // LLVM: hal.executable.export public @mm
 // LLVM: vtcm_bytes = [[ESTIMATE]]>

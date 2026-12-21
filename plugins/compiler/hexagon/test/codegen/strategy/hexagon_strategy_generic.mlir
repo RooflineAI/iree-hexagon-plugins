@@ -99,7 +99,9 @@ func.func @softmax_dispatch(%src: tensor<4x1024x1024xf32>, %mask: tensor<4x1024x
 }
 // CHECK-DAG: #[[FILL:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1]>
 // CHECK-DAG: #[[MAX:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 32]>
-// CHECK-DAG: #[[SUM:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 32], vtcm = [4, 32, 1024]>
+// A VTCM tile of one batch keeps each staged slice a single 2-D DMA; more
+// than one batch would stride the slice in its outer dimension.
+// CHECK-DAG: #[[SUM:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0, 0], vector_common_parallel = [1, 1, 0], vector_reduction = [0, 0, 32], vtcm = [1, 128, 1024]>
 // CHECK-DAG: #[[NORM:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 1, 32]>
 // CHECK-NOT: #iree_hexagon.lowering_config
 // CHECK-DAG: #[[TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>, {enable_loop_peeling}>

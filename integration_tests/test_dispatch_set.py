@@ -58,11 +58,9 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     params = []
     for parent, reduced in _pairs(metafunc.config):
         skip = [s for s in (parent, reduced) if s.skip is not None]
-        marks = (
-            [pytest.mark.skip(reason=f"{skip[0].name}: model.yaml skip")]
-            if skip and not run_skipped
-            else []
-        )
+        marks = [pytest.mark.models(parent.name, reduced.name)]
+        if skip and not run_skipped:
+            marks.append(pytest.mark.skip(reason=f"{skip[0].name}: model.yaml skip"))
         # The prefetcher counts this test as a user of both compiles, and
         # conftest's _next_to_their_models runs it right before the reduced
         # entry's tests, so the parent's compile can be deleted soon. The two

@@ -184,7 +184,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="append",
         default=[],
         metavar="ORG/NAME",
-        help=("filter: keep only the tests of this model from models/ (repeatable)."),
+        help=(
+            "filter: keep only the tests of this model from models/ "
+            "(repeatable). Tests that use no model, e.g. host tests, are left out."
+        ),
     )
     group.addoption(
         "--run-skipped",
@@ -222,6 +225,7 @@ def _param(config: pytest.Config, spec: ModelSpec, *values: object, id: str):
     is never imported.
     """
     marks = [getattr(pytest.mark, name) for name in spec.marks]
+    marks.append(pytest.mark.models(spec.name))
     if spec.name.startswith("micro/"):
         marks.append(pytest.mark.micro)
     if spec.skip is not None and not config.getoption("--run-skipped"):
@@ -395,9 +399,25 @@ def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
 # trylast: after pytest's own reordering, which groups the tests of a model.
 # The sort is stable, so it keeps that grouping and the order within a group.
 @pytest.hookimpl(trylast=True)
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    _only_named_models(config, items)
     items.sort(key=_run_order)
     _next_to_their_models(items)
+
+
+def _only_named_models(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """With --model, deselect the tests whose `models` mark names none of the
+    named models, e.g. host tests, which have no such mark."""
+    named = set(config.getoption("--model"))
+
+    def uses_named(item: pytest.Item) -> bool:
+        return bool(named & set(getattr(item.get_closest_marker("models"), "args", ())))
+
+    if named:
+        config.hook.pytest_deselected(items=[i for i in items if not uses_named(i)])
+        items[:] = [i for i in items if uses_named(i)]
 
 
 def _next_to_their_models(items: list[pytest.Item]) -> None:

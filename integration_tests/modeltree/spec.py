@@ -50,6 +50,7 @@ DERIVED_MARKS = {
     "smoke": "the set PRs run: the micro and reduced models and the host tests",
     "dispatch_set": "a host test that a reduced entry compiles every executable "
     "of its parent; not in the smoke set, as it compiles the full model",
+    "models": "models(name, ...): the models a test uses, for --model",
 }
 
 _GENERATORS = ("normal", "uniform", "ones", "zeros", "image")

@@ -19,8 +19,9 @@
 #define IREE_HEXAGON_HMX_TILE_ELEMENTS 1024u
 #define IREE_HEXAGON_HMX_TILE_BYTES 2048u
 
-// The grid kernels keep one 32-bit visited mask per tile during the in-place
-// row-fragment permutation. Bound this scratch independently of VTCM capacity.
+// The in-place grid kernels can list the moves of their vectors on the stack, 4
+// bytes for each of the 16 vectors of a tile. Bound this scratch independently
+// of VTCM capacity.
 #define IREE_HEXAGON_HMX_MAX_IN_PLACE_TILES 64u
 
 // `flags` of iree_hexagon_hmx_pack_f16. Any other bit is invalid.

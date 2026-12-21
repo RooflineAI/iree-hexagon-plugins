@@ -35,7 +35,7 @@
 //                degree 15 polynomial in f32
 //
 //   Not used:
-//   roundeven    |x| + 2^23 in qfloat               9       0
+//   roundeven    |x| + 2^23 in qfloat (2)           9       0
 //   fma          f16 in f32                                       28      1
 //   fdiv         2 Newton steps                     32      110
 //                3 and a residual correction in     53      1.25
@@ -44,6 +44,13 @@
 //                degree 6                           32      1.1
 //
 //   (1) Rounded twice: under cancellation the error has no bound.
+//   (2) No model has been seen to produce a vector f32 roundeven, so this
+//       lowering is left out rather than added as an untested path. It can be
+//       added if a model needs it.
+//
+// The other unused rows are the other side of a trade-off between precision
+// and latency: each gives up too much of one for what it gains in the other.
+// f16 fma in f32 is only the fallback before v79.
 //
 // LLVM's code, lane by lane, takes 2453 cycles for an f32 floor, 563 for an f32
 // fdiv and 3278 for an f32 exp, and 2 to 15 times as many in f16.
@@ -492,6 +499,31 @@ static Value buildDivision(OpBuilder &b, Location loc, Value x, Value y,
   return l.mulf(x, r);
 }
 
+/// The reciprocals of a constant divisor, correctly rounded to `type`, if all
+/// are normal numbers: a zero, an infinity or a NaN has no useful one, and a
+/// reciprocal that overflows or is subnormal would lose what x / c keeps.
+/// `exact` tells whether every reciprocal is exact, as for powers of two.
+static std::optional<SmallVector<APFloat>>
+getConstantReciprocals(DenseElementsAttr divisor, FloatType type, bool &exact) {
+  SmallVector<APFloat> reciprocals;
+  exact = true;
+  for (APFloat c : divisor.getValues<APFloat>()) {
+    bool losesInfo = false;
+    // Only widens: the divisor has the operation's type, at most f32.
+    c.convert(type.getFloatSemantics(), APFloat::rmNearestTiesToEven,
+              &losesInfo);
+    APFloat reciprocal = APFloat::getOne(type.getFloatSemantics());
+    APFloat::opStatus status =
+        reciprocal.divide(c, APFloat::rmNearestTiesToEven);
+    if (!reciprocal.isNormal()) {
+      return std::nullopt;
+    }
+    exact &= status == APFloat::opOK;
+    reciprocals.push_back(reciprocal);
+  }
+  return reciprocals;
+}
+
 struct ExpandDivision final : OpRewritePattern<arith::DivFOp> {
   using Base::Base;
   LogicalResult matchAndRewrite(arith::DivFOp op,
@@ -502,16 +534,38 @@ struct ExpandDivision final : OpRewritePattern<arith::DivFOp> {
                                          "not a float vector in HVX registers");
     }
     Location loc = op.getLoc();
-    // Dividing by a constant with an exact reciprocal, a power of two, is one
-    // exact multiply.
+    // A constant divisor's reciprocal is computed here, correctly rounded, and
+    // the division becomes one multiply. That is exact for an exact reciprocal,
+    // a power of two. Otherwise x * (1 / c) can be one ulp off x / c, which is
+    // still closer than the Newton steps folded on a constant, and an f16
+    // division multiplies by the f32 reciprocal.
     DenseElementsAttr divisor;
-    if (matchPattern(op.getRhs(), m_Constant(&divisor)) && divisor.isSplat()) {
-      llvm::APFloat inverse(0.0f);
-      if (divisor.getSplatValue<llvm::APFloat>().getExactInverse(&inverse)) {
+    if (matchPattern(op.getRhs(), m_Constant(&divisor))) {
+      auto elementType = cast<FloatType>(type.getElementType());
+      bool exact = false;
+      std::optional<SmallVector<APFloat>> reciprocals =
+          getConstantReciprocals(divisor, elementType, exact);
+      if (reciprocals && (exact || elementType.isF32())) {
         Value factor = arith::ConstantOp::create(
-            rewriter, loc, DenseElementsAttr::get(type, inverse));
+            rewriter, loc, DenseElementsAttr::get(type, *reciprocals));
         rewriter.replaceOpWithNewOp<arith::MulFOp>(op, op.getLhs(), factor,
                                                    op.getFastmathAttr());
+        return success();
+      }
+      std::optional<SmallVector<APFloat>> wideReciprocals;
+      if (!elementType.isF32()) {
+        wideReciprocals =
+            getConstantReciprocals(divisor, rewriter.getF32Type(), exact);
+      }
+      if (wideReciprocals) {
+        Value factor = arith::ConstantOp::create(
+            rewriter, loc,
+            DenseElementsAttr::get(type.clone(rewriter.getF32Type()),
+                                   *wideReciprocals));
+        Value product = arith::MulFOp::create(
+            rewriter, loc, extendToF32(rewriter, loc, op.getLhs()), factor,
+            op.getFastmathAttr());
+        rewriter.replaceOpWithNewOp<arith::TruncFOp>(op, type, product);
         return success();
       }
     }
@@ -550,8 +604,7 @@ static Value buildPolynomial(const Lanes &l, Value u, ArrayRef<float> c) {
 }
 
 /// f16 tanh and erf in f32: x times a polynomial in x^2 for erf, or a ratio of
-/// two for tanh, with x clamped to where f16 results reach one. Odd, so a zero
-/// keeps its sign.
+/// two for tanh, with x clamped to where f16 results reach one.
 template <typename OpTy>
 struct ExpandF16OddFunction final : OpRewritePattern<OpTy> {
   using OpRewritePattern<OpTy>::OpRewritePattern;

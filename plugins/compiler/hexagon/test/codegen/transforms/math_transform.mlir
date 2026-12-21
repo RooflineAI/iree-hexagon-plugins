@@ -6,13 +6,29 @@
 // Rounding becomes integer ops on the bits. floor rounds negative values away
 // from zero, ceil the others.
 
+// Below one, where the exponent is negative, floor gives -1 for a negative
+// nonzero value and a zero of the value's sign otherwise.
+
 // CHECK-LABEL: func.func @floor_f32(
 //   CHECK-NOT:   math.
-//       CHECK:   %[[ZERO:.+]] = arith.constant dense<0> : vector<32xi32>
+//   CHECK-DAG:   %[[ONE:.+]] = arith.constant dense<1065353216> : vector<32xi32>
+//   CHECK-DAG:   %[[BIAS:.+]] = arith.constant dense<127> : vector<32xi32>
+//   CHECK-DAG:   %[[SIGNBIT:.+]] = arith.constant dense<-2147483648> : vector<32xi32>
+//   CHECK-DAG:   %[[ABS:.+]] = arith.constant dense<2147483647> : vector<32xi32>
+//   CHECK-DAG:   %[[ZERO:.+]] = arith.constant dense<0> : vector<32xi32>
 //       CHECK:   %[[BITS:.+]] = arith.bitcast %{{.*}} : vector<32xf32> to vector<32xi32>
-//       CHECK:   arith.cmpi slt, %[[BITS]], %[[ZERO]] : vector<32xi32>
+//       CHECK:   %[[MAG:.+]] = arith.andi %[[BITS]], %[[ABS]]
+//       CHECK:   %[[SIGN:.+]] = arith.andi %[[BITS]], %[[SIGNBIT]]
+//       CHECK:   %[[EXP:.+]] = arith.subi %{{.*}}, %[[BIAS]]
+//       CHECK:   %[[SIGNEDONE:.+]] = arith.ori %[[SIGN]], %[[ONE]]
+//       CHECK:   %[[NEG:.+]] = arith.cmpi slt, %[[BITS]], %[[ZERO]] : vector<32xi32>
+//       CHECK:   %[[NONZERO:.+]] = arith.cmpi ne, %[[MAG]], %[[ZERO]]
+//       CHECK:   %[[AWAY:.+]] = arith.andi %[[NEG]], %[[NONZERO]]
+//       CHECK:   %[[SMALL:.+]] = arith.select %[[AWAY]], %[[SIGNEDONE]], %[[SIGN]]
+//       CHECK:   %[[BELOWONE:.+]] = arith.cmpi slt, %[[EXP]], %[[ZERO]]
+//       CHECK:   %[[R:.+]] = arith.select %[[BELOWONE]], %[[SMALL]], %{{.+}}
 //   CHECK-NOT:   math.
-//       CHECK:   arith.bitcast %{{.*}} : vector<32xi32> to vector<32xf32>
+//       CHECK:   arith.bitcast %[[R]] : vector<32xi32> to vector<32xf32>
 func.func @floor_f32(%a: vector<32xf32>) -> vector<32xf32>
     attributes {hal.executable.target = #v79} {
   %0 = math.floor %a : vector<32xf32>
@@ -120,15 +136,32 @@ func.func @fma_f16_v75(%a: vector<64xf16>, %b: vector<64xf16>, %c: vector<64xf16
 #v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
 
 // f32 division scales divisors whose reciprocal leaves the normal range, takes
-// three Newton steps, the last one as r + r (1 - y r), and multiplies.
+// three Newton steps, the last one as r + r (1 - y r), and multiplies. The
+// seeds of a zero and an infinity are meaningless: their reciprocals are an
+// infinity and a zero of the divisor's sign. A NaN needs no case, as it
+// propagates through the arithmetic.
 
 // CHECK-LABEL: func.func @div_f32(
 //   CHECK-NOT:   arith.divf
+//   CHECK-DAG:   %[[ZERO:.+]] = arith.constant dense<0> : vector<32xi32>
+//   CHECK-DAG:   %[[INF:.+]] = arith.constant dense<2139095040> : vector<32xi32>
+//   CHECK-DAG:   %[[SIGNBIT:.+]] = arith.constant dense<-2147483648> : vector<32xi32>
+//   CHECK-DAG:   %[[ABS:.+]] = arith.constant dense<2147483647> : vector<32xi32>
 //   CHECK-DAG:   arith.constant dense<0x4B800000> : vector<32xf32>
 //   CHECK-DAG:   arith.constant dense<6.250000e-02> : vector<32xf32>
 // CHECK-COUNT-3: arith.subf
 //  CHECK-NEXT:   arith.mulf
-//  CHECK-NEXT:   arith.addf
+//  CHECK-NEXT:   %[[NEWTON:.+]] = arith.addf
+//       CHECK:   %[[MAG:.+]] = arith.andi %[[YBITS:.+]], %[[ABS]]
+//       CHECK:   %[[SIGN:.+]] = arith.andi %[[YBITS]], %[[SIGNBIT]]
+//       CHECK:   %[[ISINF:.+]] = arith.cmpi eq, %[[MAG]], %[[INF]]
+//       CHECK:   %[[ISZERO:.+]] = arith.cmpi eq, %[[MAG]], %[[ZERO]]
+//       CHECK:   %[[SIGNEDZERO:.+]] = arith.bitcast %[[SIGN]] : vector<32xi32> to vector<32xf32>
+//       CHECK:   %[[R1:.+]] = arith.select %[[ISINF]], %[[SIGNEDZERO]], %[[NEWTON]]
+//       CHECK:   %[[SIGNEDINFBITS:.+]] = arith.ori %[[SIGN]], %[[INF]]
+//       CHECK:   %[[SIGNEDINF:.+]] = arith.bitcast %[[SIGNEDINFBITS]] : vector<32xi32> to vector<32xf32>
+//       CHECK:   %[[R2:.+]] = arith.select %[[ISZERO]], %[[SIGNEDINF]], %[[R1]]
+//       CHECK:   arith.mulf %{{.+}}, %[[R2]]
 //   CHECK-NOT:   arith.subf
 //   CHECK-NOT:   llvm.call_intrinsic
 //       CHECK:   return
@@ -146,6 +179,7 @@ func.func @div_f32(%a: vector<32xf32>, %b: vector<32xf32>) -> vector<32xf32>
 // CHECK-COUNT-2: arith.extf {{.*}} : vector<64xf16> to vector<64xf32>
 // CHECK-COUNT-2: arith.subf
 //   CHECK-NOT:   arith.subf
+// CHECK-COUNT-2: arith.cmpi eq
 //       CHECK:   arith.truncf {{.*}} : vector<64xf32> to vector<64xf16>
 func.func @div_f16(%a: vector<64xf16>, %b: vector<64xf16>) -> vector<64xf16>
     attributes {hal.executable.target = #v79} {
@@ -167,17 +201,63 @@ func.func @div_by_power_of_two(%a: vector<64xf16>) -> vector<64xf16>
   return %0 : vector<64xf16>
 }
 
+// Any other constant divisor takes its correctly rounded reciprocal, computed
+// at compile time, an f16 one in f32.
+
+// CHECK-LABEL: func.func @div_by_constant_f32(
+//  CHECK-SAME:     %[[A:.+]]: vector<32xf32>)
+//       CHECK:   %[[C:.+]] = arith.constant dense<[1.000000e+00, 0.333333343, 1.000000e+00
+//  CHECK-NEXT:   %[[R:.+]] = arith.mulf %[[A]], %[[C]] : vector<32xf32>
+//  CHECK-NEXT:   return %[[R]]
+func.func @div_by_constant_f32(%a: vector<32xf32>) -> vector<32xf32>
+    attributes {hal.executable.target = #v79} {
+  %c = arith.constant dense<[1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0, 1.0, 3.0]> : vector<32xf32>
+  %0 = arith.divf %a, %c : vector<32xf32>
+  return %0 : vector<32xf32>
+}
+
+// CHECK-LABEL: func.func @div_by_constant_f16(
+//  CHECK-SAME:     %[[A:.+]]: vector<64xf16>)
+//       CHECK:   %[[C:.+]] = arith.constant dense<0.333333343> : vector<64xf32>
+//  CHECK-NEXT:   %[[W:.+]] = arith.extf %[[A]] : vector<64xf16> to vector<64xf32>
+//  CHECK-NEXT:   %[[P:.+]] = arith.mulf %[[W]], %[[C]] : vector<64xf32>
+//  CHECK-NEXT:   %[[R:.+]] = arith.truncf %[[P]] : vector<64xf32> to vector<64xf16>
+//  CHECK-NEXT:   return %[[R]]
+func.func @div_by_constant_f16(%a: vector<64xf16>) -> vector<64xf16>
+    attributes {hal.executable.target = #v79} {
+  %c = arith.constant dense<3.0> : vector<64xf16>
+  %0 = arith.divf %a, %c : vector<64xf16>
+  return %0 : vector<64xf16>
+}
+
 // -----
 
 #v79 = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu_features = "+hvxv79,+hvx-length128b", native_vector_size = 128 : i64}>
 
-// The last coefficient tells the polynomial's degree: 5.
+// The last coefficient tells the polynomial's degree: 5. Above the logarithm of
+// the largest float the result is an infinity, below that of the smallest
+// normal float a zero, and a NaN, found by its bits, is returned as it is.
 
 // CHECK-LABEL: func.func @exp_f32(
+//  CHECK-SAME:     %[[X:.+]]: vector<32xf32>)
 //   CHECK-NOT:   math.exp
+//   CHECK-DAG:   %[[INFBITS:.+]] = arith.constant dense<2139095040> : vector<32xi32>
+//   CHECK-DAG:   %[[ABS:.+]] = arith.constant dense<2147483647> : vector<32xi32>
+//   CHECK-DAG:   %[[ZERO:.+]] = arith.constant dense<0.000000e+00> : vector<32xf32>
+//   CHECK-DAG:   %[[LOW:.+]] = arith.constant dense<-87.3365402> : vector<32xf32>
+//   CHECK-DAG:   %[[INF:.+]] = arith.constant dense<0x7F800000> : vector<32xf32>
+//   CHECK-DAG:   %[[HIGH:.+]] = arith.constant dense<88.7228317> : vector<32xf32>
 //       CHECK:   arith.constant 1007144910 : i32
 //       CHECK:   llvm.call_intrinsic "llvm.hexagon.V6.vmpy.rt.sf.128B"
-//       CHECK:   return
+//       CHECK:   %[[OVER:.+]] = arith.cmpf ogt, %[[X]], %[[HIGH]]
+//       CHECK:   %[[R1:.+]] = arith.select %[[OVER]], %[[INF]], %{{.+}}
+//       CHECK:   %[[UNDER:.+]] = arith.cmpf olt, %[[X]], %[[LOW]]
+//       CHECK:   %[[R2:.+]] = arith.select %[[UNDER]], %[[ZERO]], %[[R1]]
+//       CHECK:   %[[XBITS:.+]] = arith.bitcast %[[X]] : vector<32xf32> to vector<32xi32>
+//       CHECK:   %[[MAG:.+]] = arith.andi %[[XBITS]], %[[ABS]]
+//       CHECK:   %[[NAN:.+]] = arith.cmpi ugt, %[[MAG]], %[[INFBITS]]
+//       CHECK:   %[[R:.+]] = arith.select %[[NAN]], %[[X]], %[[R2]]
+//       CHECK:   return %[[R]]
 func.func @exp_f32(%a: vector<32xf32>) -> vector<32xf32>
     attributes {hal.executable.target = #v79} {
   %0 = math.exp %a : vector<32xf32>

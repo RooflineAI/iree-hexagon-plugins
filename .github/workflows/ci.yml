@@ -390,10 +390,9 @@ jobs:
   build-coverage-bazel:
     needs:
       - build-bazel # fills the Bazel disk cache this job builds from
-    # FIXME: runs on PRs for testing only. Run it in the nightly only, by
-    # adding `github.event_name != 'pull_request'` to the condition.
-    # Fork PRs can't reach the phone, so they skip both coverage jobs.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Nightly only: ci.yml runs only for PRs and the nightly.
+    # test-coverage-bazel is skipped along with this job.
+    if: github.event_name != 'pull_request'
     runs-on:
       group: qualcomm
       labels: qc-large
@@ -493,7 +492,7 @@ jobs:
     permissions:
       contents: read
     env:
-      # Always true here: build-coverage-bazel already skips fork PRs. The
+      # Always true here: the coverage jobs run only in the nightly. The
       # shared phone steps check it.
       PHONE_ACCESS: true
     steps:

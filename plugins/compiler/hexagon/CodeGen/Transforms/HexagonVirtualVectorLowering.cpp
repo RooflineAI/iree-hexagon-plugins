@@ -267,38 +267,74 @@ struct UnitReductionContractToElementwise final
 struct MaskedReductionToSelect final : OpRewritePattern<vector::MaskOp> {
   using Base::Base;
 
-  static std::optional<arith::AtomicRMWKind>
-  getIdentityKind(vector::CombiningKind kind, Type elementType) {
-    bool isFloat = isa<FloatType>(elementType);
+  /// Returns the value for the masked-off lanes, or null if there is none.
+  /// It follows `llvm::getReductionIdentity`, which LLVM uses when it expands
+  /// `llvm.vp.reduce.*`. The unmasked reduction keeps its fast-math flags, so
+  /// the padding must not be a value those flags exclude: under `nnan` it is
+  /// not NaN and under `ninf` it is not infinite. Float addition pads with
+  /// -0.0, the only value that leaves a sum of negative zeros unchanged.
+  /// `index` is rejected because its width depends on the target.
+  static TypedAttr getPadding(vector::CombiningKind kind, Type elementType,
+                              arith::FastMathFlags flags, Builder &builder) {
+    using vector::CombiningKind;
+    if (auto floatType = dyn_cast<FloatType>(elementType)) {
+      const llvm::fltSemantics &semantics = floatType.getFloatSemantics();
+      bool noNaNs =
+          arith::bitEnumContainsAll(flags, arith::FastMathFlags::nnan);
+      bool noInfs =
+          arith::bitEnumContainsAll(flags, arith::FastMathFlags::ninf);
+      // The value that never wins a max (negative) or a min (positive).
+      // `maxnumf` and `minnumf` ignore a NaN operand, while `maximumf` and
+      // `minimumf` propagate it.
+      auto extreme = [&](bool negative, bool propagatesNaN) -> TypedAttr {
+        if (!noNaNs && !propagatesNaN)
+          return builder.getFloatAttr(floatType,
+                                      APFloat::getQNaN(semantics, negative));
+        if (!noInfs)
+          return builder.getFloatAttr(floatType,
+                                      APFloat::getInf(semantics, negative));
+        return builder.getFloatAttr(floatType,
+                                    APFloat::getLargest(semantics, negative));
+      };
+      switch (kind) {
+      case CombiningKind::ADD:
+        return builder.getFloatAttr(
+            floatType, APFloat::getZero(semantics, /*Negative=*/true));
+      case CombiningKind::MUL:
+        return builder.getFloatAttr(floatType, 1.0);
+      case CombiningKind::MAXNUMF:
+        return extreme(/*negative=*/true, /*propagatesNaN=*/false);
+      case CombiningKind::MINNUMF:
+        return extreme(/*negative=*/false, /*propagatesNaN=*/false);
+      case CombiningKind::MAXIMUMF:
+        return extreme(/*negative=*/true, /*propagatesNaN=*/true);
+      case CombiningKind::MINIMUMF:
+        return extreme(/*negative=*/false, /*propagatesNaN=*/true);
+      default:
+        return {};
+      }
+    }
+    auto intType = dyn_cast<IntegerType>(elementType);
+    if (!intType)
+      return {};
+    unsigned width = intType.getWidth();
     switch (kind) {
-    case vector::CombiningKind::ADD:
-      return isFloat ? arith::AtomicRMWKind::addf : arith::AtomicRMWKind::addi;
-    case vector::CombiningKind::MUL:
-      return isFloat ? arith::AtomicRMWKind::mulf : arith::AtomicRMWKind::muli;
-    case vector::CombiningKind::MAXIMUMF:
-      return arith::AtomicRMWKind::maximumf;
-    case vector::CombiningKind::MINIMUMF:
-      return arith::AtomicRMWKind::minimumf;
-    case vector::CombiningKind::MAXNUMF:
-      return arith::AtomicRMWKind::maxnumf;
-    case vector::CombiningKind::MINNUMF:
-      return arith::AtomicRMWKind::minnumf;
-    case vector::CombiningKind::MAXSI:
-      return arith::AtomicRMWKind::maxs;
-    case vector::CombiningKind::MINSI:
-      return arith::AtomicRMWKind::mins;
-    case vector::CombiningKind::MAXUI:
-      return arith::AtomicRMWKind::maxu;
-    case vector::CombiningKind::MINUI:
-      return arith::AtomicRMWKind::minu;
-    case vector::CombiningKind::AND:
-      return arith::AtomicRMWKind::andi;
-    case vector::CombiningKind::OR:
-      return arith::AtomicRMWKind::ori;
-    case vector::CombiningKind::XOR:
-      return arith::AtomicRMWKind::xori;
+    case CombiningKind::ADD:
+    case CombiningKind::OR:
+    case CombiningKind::XOR:
+    case CombiningKind::MAXUI:
+      return builder.getIntegerAttr(intType, APInt::getZero(width));
+    case CombiningKind::MUL:
+      return builder.getIntegerAttr(intType, APInt(width, 1));
+    case CombiningKind::AND:
+    case CombiningKind::MINUI:
+      return builder.getIntegerAttr(intType, APInt::getAllOnes(width));
+    case CombiningKind::MAXSI:
+      return builder.getIntegerAttr(intType, APInt::getSignedMinValue(width));
+    case CombiningKind::MINSI:
+      return builder.getIntegerAttr(intType, APInt::getSignedMaxValue(width));
     default:
-      return std::nullopt;
+      return {};
     }
   }
 
@@ -311,16 +347,15 @@ struct MaskedReductionToSelect final : OpRewritePattern<vector::MaskOp> {
     VectorType vectorType = reduction.getSourceVectorType();
     if (vectorType.getRank() != 1 || vectorType.isScalable())
       return rewriter.notifyMatchFailure(maskOp, "not a fixed 1-D reduction");
-    std::optional<arith::AtomicRMWKind> identityKind =
-        getIdentityKind(reduction.getKind(), vectorType.getElementType());
-    if (!identityKind)
-      return rewriter.notifyMatchFailure(maskOp, "no identity for the kind");
+    TypedAttr padding =
+        getPadding(reduction.getKind(), vectorType.getElementType(),
+                   reduction.getFastmath(), rewriter);
+    if (!padding)
+      return rewriter.notifyMatchFailure(maskOp, "no padding for the kind");
     Location loc = reduction.getLoc();
     rewriter.setInsertionPoint(maskOp);
-    Value identity = arith::getIdentityValue(
-        *identityKind, vectorType.getElementType(), rewriter, loc);
-    Value splat =
-        vector::BroadcastOp::create(rewriter, loc, vectorType, identity);
+    Value splat = arith::ConstantOp::create(
+        rewriter, loc, DenseElementsAttr::get(vectorType, padding));
     Value selected = arith::SelectOp::create(rewriter, loc, maskOp.getMask(),
                                              reduction.getVector(), splat);
     rewriter.replaceOpWithNewOp<vector::ReductionOp>(

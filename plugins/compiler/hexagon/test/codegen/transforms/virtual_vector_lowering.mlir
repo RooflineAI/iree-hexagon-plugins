@@ -222,7 +222,7 @@ func.func @masked_reduction(%v: vector<32xf32>, %acc: f32, %n: index) -> f32 {
 
 // CHECK-LABEL: func.func @masked_reduction(
 //  CHECK-SAME:     %[[V:.+]]: vector<32xf32>, %[[ACC:.+]]: f32, %[[N:.+]]: index)
-//   CHECK-DAG:   %[[ZERO:.+]] = arith.constant dense<0.000000e+00> : vector<32xf32>
+//   CHECK-DAG:   %[[ZERO:.+]] = arith.constant dense<-0.000000e+00> : vector<32xf32>
 //   CHECK-DAG:   %[[MASK:.+]] = vector.create_mask %[[N]] : vector<32xi1>
 //       CHECK:   %[[SEL:.+]] = arith.select %[[MASK]], %[[V]], %[[ZERO]] : vector<32xi1>, vector<32xf32>
 //       CHECK:   %[[RED:.+]] = vector.reduction <add>, %[[SEL]], %[[ACC]] fastmath<reassoc> : vector<32xf32> into f32
@@ -240,3 +240,46 @@ func.func @masked_max_reduction(%v: vector<64xf16>, %n: index) -> f16 {
 //       CHECK:   %[[NEGINF:.+]] = arith.constant dense<0xFC00> : vector<64xf16>
 //       CHECK:   %[[SEL:.+]] = arith.select %{{.+}}, %{{.+}}, %[[NEGINF]] : vector<64xi1>, vector<64xf16>
 //       CHECK:   vector.reduction <maximumf>, %[[SEL]] : vector<64xf16> into f16
+
+// -----
+
+// The padding must not be a value the kept fast-math flags rule out: NaN under
+// `nnan`, infinity under `ninf`.
+func.func @masked_maxnum_reduction_flags(%v: vector<32xf32>, %acc: f32, %n: index) -> (f32, f32, f32, f32) {
+  %mask = vector.create_mask %n : vector<32xi1>
+  %0 = vector.mask %mask { vector.reduction <maxnumf>, %v, %acc : vector<32xf32> into f32 } : vector<32xi1> -> f32
+  %1 = vector.mask %mask { vector.reduction <maxnumf>, %v, %acc fastmath<nnan> : vector<32xf32> into f32 } : vector<32xi1> -> f32
+  %2 = vector.mask %mask { vector.reduction <maxnumf>, %v, %acc fastmath<nnan,ninf> : vector<32xf32> into f32 } : vector<32xi1> -> f32
+  %3 = vector.mask %mask { vector.reduction <maximumf>, %v, %acc fastmath<ninf> : vector<32xf32> into f32 } : vector<32xi1> -> f32
+  return %0, %1, %2, %3 : f32, f32, f32, f32
+}
+
+// CHECK-LABEL: func.func @masked_maxnum_reduction_flags(
+//   CHECK-DAG:   %[[NAN:.+]] = arith.constant dense<0xFFC00000> : vector<32xf32>
+//   CHECK-DAG:   %[[NEGINF:.+]] = arith.constant dense<0xFF800000> : vector<32xf32>
+//   CHECK-DAG:   %[[LOWEST:.+]] = arith.constant dense<-3.40282347E+38> : vector<32xf32>
+//       CHECK:   %[[S0:.+]] = arith.select %{{.+}}, %{{.+}}, %[[NAN]]
+//       CHECK:   vector.reduction <maxnumf>, %[[S0]], %{{.+}} : vector<32xf32> into f32
+//       CHECK:   %[[S1:.+]] = arith.select %{{.+}}, %{{.+}}, %[[NEGINF]]
+//       CHECK:   vector.reduction <maxnumf>, %[[S1]], %{{.+}} fastmath<nnan>
+//       CHECK:   %[[S2:.+]] = arith.select %{{.+}}, %{{.+}}, %[[LOWEST]]
+//       CHECK:   vector.reduction <maxnumf>, %[[S2]], %{{.+}} fastmath<nnan,ninf>
+//       CHECK:   %[[S3:.+]] = arith.select %{{.+}}, %{{.+}}, %[[LOWEST]]
+//       CHECK:   vector.reduction <maximumf>, %[[S3]], %{{.+}} fastmath<ninf>
+
+// -----
+
+// Integer identities are exact; `index` is left masked because its width
+// depends on the target.
+func.func @masked_int_reductions(%v: vector<32xi32>, %w: vector<32xindex>, %n: index) -> (i32, index) {
+  %mask = vector.create_mask %n : vector<32xi1>
+  %0 = vector.mask %mask { vector.reduction <minsi>, %v : vector<32xi32> into i32 } : vector<32xi1> -> i32
+  %1 = vector.mask %mask { vector.reduction <minsi>, %w : vector<32xindex> into index } : vector<32xi1> -> index
+  return %0, %1 : i32, index
+}
+
+// CHECK-LABEL: func.func @masked_int_reductions(
+//       CHECK:   %[[MAX:.+]] = arith.constant dense<2147483647> : vector<32xi32>
+//       CHECK:   %[[SEL:.+]] = arith.select %{{.+}}, %{{.+}}, %[[MAX]] : vector<32xi1>, vector<32xi32>
+//       CHECK:   vector.reduction <minsi>, %[[SEL]] : vector<32xi32> into i32
+//       CHECK:   vector.mask %{{.+}} { vector.reduction <minsi>, %{{.+}} : vector<32xindex> into index }

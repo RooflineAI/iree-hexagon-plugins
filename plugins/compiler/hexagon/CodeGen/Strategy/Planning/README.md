@@ -169,13 +169,16 @@ scalarized again:
 - `HexagonVirtualVectorLowering` lowers a masked `vector.reduction` to a select
   of the identity and a plain reduction. The LLVM conversion would otherwise
   emit an `llvm.vp.reduce`, which has no fast-math flags and is expanded one
-  lane at a time.
+  lane at a time. The identity follows LLVM's `getReductionIdentity`, because
+  the plain reduction keeps the original fast-math flags: -0.0 for float
+  addition, and no NaN under `nnan` or infinity under `ninf`.
 - It lowers a contraction whose reduction dimensions all have size 1, as a
   split sum of products produces, to a vector multiply and add. Upstream does
   that only under the `ParallelArith` lowering.
 - The LLVM conversion gets the flag that lets float reductions be
   reassociated, as in LLVMCPU, so the final horizontal reduction is a tree of
-  vector adds.
+  vector adds. This applies to every float `vector.reduction` in the backend,
+  not only to masked ones.
 
 **Memory.** LLVM lowers an HVX masked load to a full-register unaligned load
 and a select, so the masked remainder reads up to the end of its 128-byte

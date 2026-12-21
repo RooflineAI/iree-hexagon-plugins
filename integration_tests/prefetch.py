@@ -66,6 +66,11 @@ from integration_tests.stages.encoding import encoder_output_flags, parameter_ar
 _RECYCLE_RSS_BYTES = 4 << 30
 # having a fresh import process for every import would need high setup costs e.g. loading torch
 
+# Every compile dumps its executables (Compiled.executables): one small text
+# file each, after iree-compile picked their lowering strategies.
+# test_dispatch_set compares them.
+_DUMP_EXECUTABLES_FLAG = "--iree-hal-dump-executable-configurations-to"
+
 
 def new_import_pool() -> ProcessPoolExecutor:
     """A one-process pool for imports, which always export the same IR.
@@ -110,6 +115,9 @@ class Compiled:
     seconds: float
     # What iree-compile printed (iree-compile.log).
     log: str
+    # iree-compile's dump of the module's executables
+    # (--iree-hal-dump-executable-configurations-to)
+    executables: pathlib.Path
     # The weights the module loads at runtime, for the `external` weights
     # mode; None otherwise, or when the model has no weights.
     parameters: ParameterArchive | None = None
@@ -222,15 +230,13 @@ class Prefetcher:
         self._keep_outputs = keep_outputs
         # collect the users of each compile and import
         for item in items:
-            compile_config = self._get_used_compile_config(item)
-            if compile_config is None:
-                continue
-            key = _compile_key(*compile_config)
-            job = self._compiles.get(key)
-            if job is None:
-                job = self._compiles[key] = _Job(compile_config=compile_config)
-                self._imports.setdefault(_import_key(key), _Job()).users += 1
-            job.users += 1
+            for compile_config in self._get_used_compile_configs(item):
+                key = _compile_key(*compile_config)
+                job = self._compiles.get(key)
+                if job is None:
+                    job = self._compiles[key] = _Job(compile_config=compile_config)
+                    self._imports.setdefault(_import_key(key), _Job()).users += 1
+                job.users += 1
         # Queue the first compiles, in test order. The first import overlaps
         # with the session setup (deploying RT to the device). Queue is worked
         # sequentially.
@@ -285,22 +291,22 @@ class Prefetcher:
         and once every compile of an import is, the import's; unless a failed
         test used them, or the outputs are kept (--keep-outputs).
         """
-        compile_config = self._get_used_compile_config(item)
         # Not released, the counts never reach 0, so nothing it used is deleted.
-        if compile_config is None or failed or self._keep_outputs:
+        if failed or self._keep_outputs:
             return
-        key = _compile_key(*compile_config)
-        job = self._compiles[key]
-        job.users -= 1
-        if job.users > 0:
-            return
-        self._delete(job)
-        # and reduce refcount on import used by this compile
-        import_job = self._imports[_import_key(key)]
-        import_job.users -= 1
-        if import_job.users > 0:
-            return
-        self._delete(import_job)
+        for compile_config in self._get_used_compile_configs(item):
+            key = _compile_key(*compile_config)
+            job = self._compiles[key]
+            job.users -= 1
+            if job.users > 0:
+                continue
+            self._delete(job)
+            # and reduce refcount on import used by this compile
+            import_job = self._imports[_import_key(key)]
+            import_job.users -= 1
+            if import_job.users > 0:
+                continue
+            self._delete(import_job)
 
     @staticmethod
     def _delete(job: _Job) -> None:
@@ -317,18 +323,22 @@ class Prefetcher:
             self._import_pool.shutdown(wait=True)
 
     @staticmethod
-    def _get_used_compile_config(
+    def _get_used_compile_configs(
         item: pytest.Item,
-    ) -> tuple[ModelSpec, str] | None:
-        """The compile a test uses; None if it uses none or is skipped."""
+    ) -> list[tuple[ModelSpec, str]]:
+        """The compiles a test uses, as (model, weights mode); none if it is
+        skipped.
+        """
         callspec = getattr(item, "callspec", None)
         if callspec is None or item.get_closest_marker("skip") is not None:
-            return None
+            return []
+        if "compiles" in callspec.params:
+            return list(callspec.params["compiles"])
         spec = callspec.params.get("model_spec")
         weights = callspec.params.get("weights", "embedded")
         if spec is None:
-            return None
-        return spec, weights
+            return []
+        return [(spec, weights)]
 
     def _top_up(self, key: CompileKey) -> None:
         """Queue this compile and the next `depth` ones, unless queued already."""
@@ -437,6 +447,9 @@ class Prefetcher:
         # otherwise pass for this compile's.
         encoder_mlir.unlink(missing_ok=True)
         external = weights == "external"
+        executables = work_dir / "executables"
+        # Likewise stale dumps: they would count as this compile's executables.
+        shutil.rmtree(executables, ignore_errors=True)
         start = time.time()
         with timeline.span(timeline.HOST, "compile", spec.name):
             vmfb = compile_model(
@@ -447,13 +460,14 @@ class Prefetcher:
                 linker=self._lld,
                 model_flags=spec.extra_compile_flags,
                 extra_flags=(
-                    tuple(encoder_output_flags(encoder_mlir)) if external else ()
+                    f"{_DUMP_EXECUTABLES_FLAG}={executables}",
+                    *(encoder_output_flags(encoder_mlir) if external else ()),
                 ),
             )
         seconds = time.time() - start
         log = (work_dir / "iree-compile.log").read_text(errors="replace")
         if not external:
-            return Compiled(model, vmfb, seconds, log)
+            return Compiled(model, vmfb, seconds, log, executables)
 
         start = time.time()
         if model.weights_archive is None:
@@ -472,7 +486,9 @@ class Prefetcher:
                     output_archive=work_dir / "model.irpa",
                     linker=self._lld,
                 )
-        return Compiled(model, vmfb, seconds, log, parameters, time.time() - start)
+        return Compiled(
+            model, vmfb, seconds, log, executables, parameters, time.time() - start
+        )
 
 
 def _compile_key(spec: ModelSpec, weights: str) -> CompileKey:

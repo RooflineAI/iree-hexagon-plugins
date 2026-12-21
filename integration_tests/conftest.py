@@ -27,7 +27,7 @@ from integration_tests.device.deploy import (
 )
 from integration_tests.modeltree import discover
 from integration_tests.modeltree.spec import DERIVED_MARKS, MARKS, ModelSpec
-from integration_tests.prefetch import TEST_FAILED
+from integration_tests.prefetch import TEST_FAILED, Prefetcher
 from integration_tests.stages.compiling import WEIGHTS_MODES
 from integration_tests.stages.running import (
     RUN_CASE_NAMES,
@@ -278,6 +278,40 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     )
 
 
+@pytest.fixture(scope="session")
+def prefetcher(
+    request: pytest.FixtureRequest,
+    iree_compile: Path,
+    iree_encode_parameters: Path,
+    lld: Path | None,
+    iree_run_vlm: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[Prefetcher]:
+    """Imports and compiles all tests' models in the background, in test order."""
+    active = Prefetcher(
+        request.session.items,
+        iree_compile,
+        iree_encode_parameters,
+        lld,
+        iree_run_vlm,
+        tmp_path_factory,
+        depth=request.config.getoption("--prefetch-depth"),
+        keep_outputs=request.config.getoption("--keep-outputs"),
+    )
+    yield active
+    active.close()  # cleanup
+
+
+@pytest.fixture
+def release_compile(
+    request: pytest.FixtureRequest, prefetcher: Prefetcher
+) -> Iterator[None]:
+    """Tells the prefetcher when the test is done with its compile, so it can
+    delete outputs no remaining test needs."""
+    yield
+    prefetcher.release(request.node, failed=request.node.stash.get(TEST_FAILED, False))
+
+
 def _run_order(item: pytest.Item) -> int:
     """micro/ models first"""
     callspec = getattr(item, "callspec", None)
@@ -363,6 +397,37 @@ def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
 @pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     items.sort(key=_run_order)
+    _next_to_their_models(items)
+
+
+def _next_to_their_models(items: list[pytest.Item]) -> None:
+    """Re-order tests: Move each test of several models' compiles
+    next to the tests of those models, to save disk space.
+    """
+
+    def params(item: pytest.Item) -> dict:
+        callspec = getattr(item, "callspec", None)
+        return callspec.params if callspec is not None else {}
+
+    several = [item for item in items if "compiles" in params(item)]
+    if not several:
+        return
+    moved = {id(item) for item in several}
+    ordered = [item for item in items if id(item) not in moved]
+    for item in several:
+        # Before the first test of its last model (for test_dispatch_set, the
+        # smoke entry, which sorts right after its parent).
+        spec, _ = params(item)["compiles"][-1]
+        at = next(
+            (
+                index
+                for index, other in enumerate(ordered)
+                if params(other).get("model_spec") == spec
+            ),
+            len(ordered),
+        )
+        ordered.insert(at, item)
+    items[:] = ordered
 
 
 def pytest_itemcollected(item: pytest.Item) -> None:

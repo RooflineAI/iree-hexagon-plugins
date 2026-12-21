@@ -48,6 +48,8 @@ DERIVED_MARKS = {
     "micro": "a micro test case under micro/, not from a real model",
     "host": "a host test, which needs no device",
     "smoke": "the set PRs run: the micro and reduced models and the host tests",
+    "dispatch_set": "a host test that a smoke entry compiles every executable "
+    "of its parent; not in the smoke set, as it compiles the full model",
 }
 
 _GENERATORS = ("normal", "uniform", "ones", "zeros", "image")

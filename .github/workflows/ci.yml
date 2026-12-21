@@ -471,7 +471,10 @@ jobs:
           # HTML report, with genhtml from lcov.
           sudo apt-get update -q
           sudo apt-get install -y -q lcov
-          genhtml --output-directory compiler-coverage-html "${report}"
+          # clang marks a lambda's line as hit even when the lambda never ran;
+          # lcov 2.x treats that as a fatal inconsistency.
+          genhtml --ignore-errors inconsistent,unsupported \
+            --output-directory compiler-coverage-html "${report}"
       - name: Upload the compiler coverage report
         if: ${{ !cancelled() && hashFiles('compiler-coverage-html/index.html') != '' }}
         uses: actions/upload-artifact@v4

@@ -332,3 +332,32 @@ def test_shared_assume_keeps_only_the_dimension() -> None:
     assert normalize(_SHARED_ASSUME) == normalize(_DIMENSION_ONLY)
     assert "umax = 127" in normalize(_SHARED_ASSUME)
     assert "61440" not in normalize(_SHARED_ASSUME)
+
+
+_DIMENSION_RANGES = """\
+      func.func @main$async_dispatch_22_elementwise_D_f16xf32() {{
+        %c0 = arith.constant 0 : index
+        %0 = hal.interface.constant.load layout(<constants = 1, bindings = [#b]>) ordinal(0) : i32
+        %1 = arith.index_castui %0 : i32 to index
+        %2 = util.assume.int
+            %1{ranges}
+          : index
+        %3 = hal.interface.binding.subspan layout(<constants = 1, bindings = [#b]>) binding(0) alignment(128) offset(%c0) : !t
+        %4 = iree_tensor_ext.dispatch.workload.ordinal %2, 0 : index
+        return
+      }}
+"""
+
+
+def test_dimension_ranges_per_call_site_count_once() -> None:
+    # The parent has more call sites with the same ranges than the reduced
+    # entry; which ranges there are still counts.
+    short, long = "<umin = 1, umax = 64>", "<umin = 1, umax = 128, udiv = 16>"
+
+    def ranges(*entries: str) -> str:
+        return normalize(_DIMENSION_RANGES.format(ranges=f"[{', '.join(entries)}]"))
+
+    single = normalize(_DIMENSION_RANGES.format(ranges=short))
+    assert ranges(short, short, short) == single
+    assert ranges(short, long, short, long) == ranges(long, short)
+    assert ranges(short, long) != single

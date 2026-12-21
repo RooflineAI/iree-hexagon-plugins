@@ -51,6 +51,11 @@ _MULTI_ASSUME = re.compile(r"^(\s*)(%\w+)(?::(\d+))? = util\.assume\.int\s*$")
 # Which push constant a load reads. Offsets passed in come first, so a
 # dimension's ordinal shifts when an offset becomes a constant.
 _ORDINAL = re.compile(r"ordinal\(\d+\)")
+# An assumed value's ranges, one per call site, e.g. `%3[<umin = 1, ...>, <...>]`.
+# A dimension can have the same range at many call sites: how many differs
+# with the number of layers, which ranges there are doesn't.
+_RANGE_LIST = re.compile(r"(%[\w#]+)\[((?:<[^<>]*>(?:,\s*)?)+)\]")
+_RANGE = re.compile(r"<[^<>]*>")
 # A numbered SSA value, or one result of a multi-result op as a value of
 # its own: which result a dimension is shifts like its ordinal.
 _SSA_NUMBER = re.compile(r"%(\d+(?:#\d+)?)\b")
@@ -135,6 +140,22 @@ def _split_assume(op: str) -> list[str]:
     ]
 
 
+def _distinct_ranges(op: str) -> str:
+    """`op` with each range list of a `util.assume.int` reduced to its distinct
+    ranges, sorted, e.g. `%3[<a>, <b>, <a>]` to `%3[<a>, <b>]`, and one range
+    written without brackets, `%3<a>`, as for a single call site."""
+
+    def distinct(match: re.Match[str]) -> str:
+        ranges = sorted(set(_RANGE.findall(match[2])))
+        if len(ranges) == 1:
+            return match[1] + ranges[0]
+        return f"{match[1]}[{', '.join(ranges)}]"
+
+    if "util.assume.int" not in op:
+        return op
+    return _RANGE_LIST.sub(distinct, op)
+
+
 def _without_unused(ops: list[str], rest: list[str]) -> list[str]:
     """`ops` without those whose results nothing in `ops` or `rest` uses,
     repeated until none is left: dropping an op can leave the ops that
@@ -179,7 +200,7 @@ def _function_without_placement(function: list[str]) -> list[str]:
         *(_OFFSET_OPERAND.sub("offset(?)", line) for line in function[prologue_end:]),
     ]
     prologue = [
-        _ORDINAL.sub("ordinal(?)", op)
+        _distinct_ranges(_ORDINAL.sub("ordinal(?)", op))
         # remove ops from prolouge that where only used to calculate the offsets
         for op in _without_unused(_ops(function[1:prologue_end]), rest)
     ]

@@ -713,9 +713,9 @@ void addHexagonConvertToLLVMPasses(OpPassManager &modulePassManager) {
     modulePassManager.addPass(createConvertAsyncToLLVMPass());
   modulePassManager.addPass(createHexagonVerifyHmxRuntimeABIPass());
 
-  // As in LLVMCPU, the flag that lets the split reduction reorder float
-  // reductions also lets the final horizontal reduction of a vector use a
-  // tree of vector adds rather than one scalar add per lane.
+  // The flag that lets the split reduction reorder float reductions also lets
+  // the final horizontal reduction of a vector use a tree of vector adds
+  // rather than one scalar add per lane.
   modulePassManager.addPass(
       createHexagonConvertToLLVMPass(clHexagonEnableReassociateFpReductions));
   modulePassManager.addPass(createCanonicalizerPass());

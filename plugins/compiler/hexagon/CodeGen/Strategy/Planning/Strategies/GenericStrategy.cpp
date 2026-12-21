@@ -166,9 +166,7 @@ bool mayHaveUndefinedBehaviorInMasking(linalg::GenericOp op) {
 // not divide the extent: the vectorizer masks the last, partial tile. That
 // only applies when the vectorizer can mask the reduction, masking is safe for
 // the body, every lane is native (at most 32 bits) and the extent spans more
-// than one register. See
-// "Dimensions that are not a multiple of the vector width" in
-// Planning/README.md.
+// than one register.
 int64_t chooseReductionVectorTile(const PlanningContext &context,
                                   linalg::GenericOp op, int64_t extent,
                                   int64_t vectorWidth) {

@@ -8,8 +8,7 @@ to the entry point and lowering configurations to the compute operations.
 ## Planning flow
 
 [`configureDispatch`](DispatchPlanner.cpp) leaves an entry point with existing
-translation information alone. Otherwise it expects unconfigured compute
-operations in a single block. The planner selects `Default` for
+translation information alone. The planner selects `Default` for
 empty or multi-block bodies and for dispatches without compute operations
 or an identifiable root.
 

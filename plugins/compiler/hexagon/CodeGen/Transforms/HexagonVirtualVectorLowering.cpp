@@ -147,11 +147,7 @@ struct ContiguousMemrefGather1DToConditionalLoads
 /// Lowers an add-contraction whose reduction dimensions all have size 1, such
 /// as the one a split reduction produces for a sum of products
 /// (`vector<1x32xf32>, vector<1x32xf32> into vector<32xf32>`), to an
-/// elementwise multiply and add. Upstream only does that with the
-/// `ParallelArith` lowering, and only drops unit parallel dimensions, so with
-/// `OuterProduct` such a contraction is unrolled into one scalar multiply-add
-/// per lane. Under a `vector.mask`, the lanes outside the mask keep the
-/// accumulator.
+/// elementwise multiply and add.
 struct UnitReductionContractToElementwise final
     : OpRewritePattern<vector::ContractionOp> {
   using Base::Base;

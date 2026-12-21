@@ -71,17 +71,18 @@ hal.executable public @softmax_16x1024x4096 {
 
 // -----
 
-// A transpose of the outer dimensions. The DDR side of the store is strided
-// in two dimensions; only the pipelined path takes it as a single DMA.
-// Without it, every tile that fits the budget has a slice strided in an
-// outer dimension, which falls back to the scalar copy.
+// A transpose of the outer dimensions. Double-buffered, the [1024, 4, 72]
+// load slice is a single 2-D DMA of 1024 rows. Without double buffering,
+// hexmem-cpy-to-dma copies a static strided slice as one 2-D DMA per slab of
+// its two innermost dimensions: that load would take 1024 descriptors, so the
+// search takes whole rows of 16 and a store split into 16 slabs instead.
 // CHECK-LABEL: VTCM plan @transpose_1024x16x72 tile={{\[}}1024, 4, 72]
 // CHECK: estimated VTCM bytes: [[CHECK_TRANSPOSE_1024X16X72:[0-9]+]]
 // CHECK: hal.executable.export public @transpose_1024x16x72
 // CHECK: vtcm_bytes = [[CHECK_TRANSPOSE_1024X16X72]]>
-// SINGLE-LABEL: VTCM plan @transpose_1024x16x72 tile={{\[}}1024, 8, 72]
+// SINGLE-LABEL: VTCM plan @transpose_1024x16x72 tile={{\[}}512, 16, 72]
 // SINGLE: estimated VTCM bytes: [[SINGLE_TRANSPOSE_1024X16X72:[0-9]+]]
-// SINGLE: warning: no all-DMA VTCM staging tile; selected [1024, 8, 72]
+// SINGLE-NOT: warning: no all-DMA VTCM staging tile
 // SINGLE: hal.executable.export public @transpose_1024x16x72
 // SINGLE: vtcm_bytes = [[SINGLE_TRANSPOSE_1024X16X72]]>
 // TIGHT-LABEL: VTCM plan @transpose_1024x16x72 tile={{\[}}512, 1, 72]

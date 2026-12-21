@@ -64,35 +64,52 @@ IREE::TensorExt::DispatchTensorStoreOp getDirectStore(Value result) {
 }
 
 bool StagingTransfer::supportsDMA() const {
+  // A copy is a DMA only if the types prove it. A copy whose DDR view
+  // hexmem-cpy-to-dma must check at run time is counted as a scalar copy.
   using ::mlir::hexagon::classifyCopyToDMA;
   return (isOutput ? classifyCopyToDMA(vtcm, ddr)
-                   : classifyCopyToDMA(ddr, vtcm)) !=
-         ::mlir::hexagon::CopyToDMA::Never;
+                   : classifyCopyToDMA(ddr, vtcm)) ==
+         ::mlir::hexagon::CopyToDMA::Always;
 }
 
 int64_t StagingTransfer::getDescriptors() const {
-  if (!ddr.hasStaticShape() || ::mlir::hexagon::isContiguousMemrefType(ddr))
+  if (::mlir::hexagon::isContiguousMemrefType(ddr))
     return 1;
-  int64_t stride, width;
-  if (!::mlir::hexagon::isStridedMultiDimMemrefType(ddr, stride, width))
+  SmallVector<int64_t> strides;
+  int64_t offset;
+  int64_t rank = ddr.getRank();
+  if (rank < 2 || failed(ddr.getStridesAndOffset(strides, offset)) ||
+      ShapedType::isDynamic(strides[rank - 2]))
     return 1;
+  // A dynamic extent is at most the buffer's, the tile size.
+  SmallVector<int64_t> shape(ddr.getShape());
+  for (auto [index, size] : llvm::enumerate(shape)) {
+    if (!ShapedType::isDynamic(size))
+      continue;
+    if (buffer.getRank() != rank || buffer.isDynamicDim(index))
+      return 1;
+    size = buffer.getDimSize(index);
+  }
+  // hexmem-cpy-to-dma issues one 2-D DMA per slab of the two innermost
+  // dimensions. The runtime splits a slab whose row width or stride exceeds
+  // the 16-bit descriptor fields into one transfer per row, and one with more
+  // rows than that field into blocks of at most 65535 rows.
   const int64_t elementBytes =
       llvm::divideCeil(ddr.getElementTypeBitWidth(), 8);
-  ArrayRef<int64_t> shape = ddr.getShape();
   int64_t outer = 1;
-  for (int64_t size : shape.drop_back(2))
-    outer *= size;
-  int64_t rows = shape[shape.size() - 2];
-  bool oversize = width > UINT16_MAX / elementBytes ||
-                  stride > UINT16_MAX / elementBytes || rows > UINT16_MAX;
-  return oversize ? outer * rows : outer;
+  for (int64_t size : ArrayRef(shape).drop_back(2))
+    outer = saturatingMul(outer, size);
+  int64_t rows = shape[rank - 2];
+  int64_t width = shape[rank - 1];
+  int64_t stride = strides[rank - 2];
+  bool rowFits =
+      width <= UINT16_MAX / elementBytes && stride <= UINT16_MAX / elementBytes;
+  int64_t perSlab = rowFits ? llvm::divideCeil(rows, UINT16_MAX) : rows;
+  return saturatingMul(outer, perSlab);
 }
 
 bool StagingTransfer::isStrided() const {
-  if (ddr.hasStaticShape())
-    return !::mlir::hexagon::isContiguousMemrefType(ddr);
-  std::optional<DMAShape> shape = getSingleDMAShape(ddr, vtcm, buffer);
-  return shape && shape->stride;
+  return !::mlir::hexagon::isContiguousMemrefType(ddr);
 }
 
 bool StagingTransfer::isSingleDMA() const {
@@ -465,13 +482,15 @@ void StagingModel::estimateRegion(const Region &region,
     CopyKind kind = CopyKind::Scalar;
     if (slots == 2)
       kind = CopyKind::AsyncDMA;
-    else if (t.transfer.ddr.hasStaticShape() ? t.transfer.supportsDMA()
-                                             : t.transfer.isSingleDMA())
+    else if (t.transfer.supportsDMA())
       kind = CopyKind::DMA;
     int64_t descriptors = 0;
     bool strided = false;
     if (kind != CopyKind::Scalar) {
-      descriptors = t.transfer.getDescriptors();
+      // A double-buffered copy is a single DMA; a synchronous one is what
+      // hexmem-cpy-to-dma issues.
+      descriptors =
+          kind == CopyKind::AsyncDMA ? 1 : t.transfer.getDescriptors();
       strided = t.transfer.isStrided();
     }
     int64_t executions = 1;
@@ -498,9 +517,9 @@ void warnScalarCopies(linalg::LinalgOp root, ArrayRef<int64_t> tiles,
   diag << "] with budget " << budget << " bytes";
   for (const StagedCopy &copy : scalar)
     diag << "; " << model.getUse(copy.use).label << " DDR slab " << copy.ddr;
-  diag << "; DMA requires contiguous or 2-D strided transfers; native 2-D "
-          "stride and width are limited to 65535 bytes; other copies are "
-          "scalar copies on the DSP";
+  diag << "; a copy is a DMA if its types prove that its DDR side is rows "
+          "with unit innermost stride; other copies are scalar copies on the "
+          "DSP, or DMAs after a run-time check";
 }
 
 } // namespace mlir::iree_compiler::hexagon::codegen::planning

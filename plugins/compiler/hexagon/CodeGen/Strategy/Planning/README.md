@@ -140,12 +140,12 @@ The model follows the loop nest the lowering builds from a tile:
 - `HexagonPipelineVTCMTransfers` double-buffers a loop with constant bounds and
   at least two iterations when every copy in it is a single DMA. The second
   buffer counts against the budget.
-- Another static copy is a DMA if it is contiguous or strided in two
-  dimensions, and a dynamic one if it is a single DMA (`getSingleDMAShape`,
-  which needs a static row width). The rest fall back to scalar copies on the
-  DSP: `hexagon_runtime_memref_copy` when static, a loop when dynamic. A copy
-  strided in an outer dimension, such as a `[4, 16, 4096]` tile of a
-  `[16, 1024, 4096]` tensor, is not split into several DMAs.
+- Another copy is a DMA if its types prove that its DDR side can be copied as
+  rows (`classifyCopyToDMA`): `hexmem-cpy-to-dma` issues one 2-D DMA per slab
+  of the two innermost dimensions, so a `[4, 16, 4096]` tile of a
+  `[16, 1024, 4096]` tensor takes 4 descriptors. The rest are counted as
+  scalar copies on the DSP. `hexmem-cpy-to-dma` may still lower some of them
+  after a run-time check, which the model does not count on.
 
 The search keeps the tiles within `--iree-hexagon-vtcm-tile-budget-bytes`
 (default 4 MiB). Only when none fits does it accept tiles up to twice the

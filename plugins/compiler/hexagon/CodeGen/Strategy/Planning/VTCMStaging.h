@@ -51,9 +51,10 @@ inline int64_t saturatingAdd(int64_t a, int64_t b) {
 //   - In the MultiTilingExpert pipeline, HexagonPeelPass peels a tile loop
 //     whose last tile is partial; its remainder loop allocates buffers of its
 //     own, at the size of the remainder. Full tiles then stage static slices.
-//   - A synchronous copy becomes a DMA if hexmem-cpy-to-dma lowers it (static
-//     shape) or if it is a single DMA of a dynamic number of rows (see
-//     HexagonPipelineVTCMTransfers). Any other is a scalar copy.
+//   - hexmem-cpy-to-dma lowers a synchronous copy to one 2-D DMA per slab of
+//     its two innermost dimensions if the types prove that it can. Any other
+//     is counted as a scalar copy: hexmem-cpy-to-dma may lower some of them
+//     after a run-time check, which the model does not count on.
 
 /// The physical DDR strides of a tensor tile, derived from the dispatch tensor
 /// it is loaded from or, with `store`, stored to.
@@ -66,13 +67,11 @@ IREE::TensorExt::DispatchTensorStoreOp getDirectStore(Value result);
 
 /// One DDR <-> VTCM copy of a candidate tile.
 ///
-/// Only two copy shapes of static size become DMAs: a contiguous one, and one
-/// whose two innermost dimensions are strided (see canLowerCopyToDMA and
-/// getSingleDMAShape). A copy strided only in an outer dimension, such as
-/// a [4, 16, 4096] tile of a [16, 1024, 4096] tensor, is neither: it is
-/// lowered to the scalar hexagon_runtime_memref_copy, one memcpy per row on
-/// the calling thread. Splitting it into one DMA per outer index is not
-/// implemented, so the search avoids such tiles instead.
+/// A synchronous copy is a DMA if its types prove that its DDR side can be
+/// copied as rows (see classifyCopyToDMA and supportsDMA): one DMA if it is
+/// contiguous, else one 2-D DMA per slab of its two innermost dimensions. A
+/// copy strided only in an outer dimension, such as a [4, 16, 4096] tile of a
+/// [16, 1024, 4096] tensor, thus takes 4 descriptors.
 struct StagingTransfer {
   /// The slice in DDR and in VTCM. Its extent along a tile loop is dynamic
   /// when the loop's last tile is partial and not peeled.
@@ -81,17 +80,16 @@ struct StagingTransfer {
   bool isOutput;
   /// The VTCM buffer the slice is a view of: static, at the tile sizes.
   MemRefType buffer;
-  /// Whether a synchronous copy of the static slice is lowered to DMAs.
+  /// Whether a synchronous copy of the slice is lowered to DMAs.
   bool supportsDMA() const;
-  /// The descriptors of the DMA. The lowering loops over the outer
-  /// dimensions when the innermost two dimensions need a strided DMA, and
-  /// splits an oversize 2-D descriptor into one 1-D transfer per row.
+  /// The descriptors of the DMA, at the largest size of a dynamic slice. The
+  /// lowering loops over the outer dimensions when the DDR side is not
+  /// contiguous, and the runtime splits an oversize 2-D descriptor.
   int64_t getDescriptors() const;
   /// Whether the DMA is strided rather than one contiguous block.
   bool isStrided() const;
-  /// Whether the copy can be a single DMA, as the tile loop pipeliner and the
-  /// lowering of dynamic synchronous copies require. Unlike the static
-  /// lowering, it takes slices with a dynamic number of rows.
+  /// Whether the copy can be a single DMA, as the tile loop pipeliner
+  /// requires. It takes slices with a dynamic number of rows.
   bool isSingleDMA() const;
 };
 

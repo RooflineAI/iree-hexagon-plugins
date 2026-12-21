@@ -18,8 +18,9 @@
 // CHECK-NOT: VTCM plan @empty
 
 // Four unbounded extents: products of their trips saturate instead of
-// overflowing, and the tile keeps every slice a single DMA.
-// CHECK: VTCM plan @dyn4 tile={{\[}}1, 1, 1, 16384]
+// overflowing. With dynamic strides, no slice is provably rows, so every copy
+// counts as a scalar copy.
+// CHECK: VTCM plan @dyn4 tile={{\[}}1, 1, 1, 1024]
 // CHECK-NOT: estimated VTCM bytes: -
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", max_stack_allocation_size = 16384 : i64, target_triple = "hexagon-unknown-unknown-elf"}>

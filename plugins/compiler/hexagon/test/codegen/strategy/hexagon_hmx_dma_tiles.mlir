@@ -5,7 +5,9 @@
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", target_triple = "hexagon-unknown-unknown-elf"}>
 
-// CHECK: vtcm = [1, 256, 1024, 128]
+// A slice of several batches is one 2-D DMA per batch, so the tile can span
+// the batch.
+// CHECK: vtcm = [4, 64, 1024, 128]
 // CHECK: func.func @batch_strided(
 func.func @batch_strided(%a: tensor<4x1024x128xf16>, %b: tensor<4x128x1024xf16>, %init: tensor<4x1024x1024xf32>) -> tensor<4x1024x1024xf32> attributes {hal.executable.target = #target} {
   %result = linalg.batch_matmul ins(%a, %b : tensor<4x1024x128xf16>, tensor<4x128x1024xf16>) outs(%init : tensor<4x1024x1024xf32>) -> tensor<4x1024x1024xf32>

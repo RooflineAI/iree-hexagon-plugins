@@ -14,7 +14,7 @@
   whose KV cache is then built again with one buffer pair per kept layer
   (same context size).
 
-The smoke entries (`<name>-smoke`) use these; see the README, "Smoke entries".
+The reduced entries (`<name>-reduced`) use these; see the README, "Reduced entries".
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ def keep_layers(
     new `num_hidden_layers`, and the kept entries of `layer_types`.
 
     Attributes a layer computed from its index when it was built (e.g.
-    gemma-4's KV sharing) are left alone; the smoke entry's `model.py` handles
+    gemma-4's KV sharing) are left alone; the reduced entry's `model.py` handles
     those. Returns `model`, changed in place.
     """
     owner_path, _, name = layers.rpartition(".")

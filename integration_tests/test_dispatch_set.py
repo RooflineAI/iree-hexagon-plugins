@@ -4,12 +4,12 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Each smoke entry compiles every executable its parent compiles.
+"""Each reduced entry compiles every executable its parent compiles.
 
 One test per entry whose `model.py` sets `PARENT`, e.g.
-`test_dispatch_set[HuggingFaceTB/SmolLM2-135M-smoke]`. It takes both
+`test_dispatch_set[HuggingFaceTB/SmolLM2-135M-reduced]`. It takes both
 models' compiles from the prefetcher, which dumps every compile's
-executables, and fails if the smoke entry lacks any of the parent's
+executables, and fails if the reduced entry lacks any of the parent's
 (`tools/compare_dispatches.py`). In a run with both models' device tests it
 reuses their imports and compiles, and runs between them.
 No device is needed, but it compiles the full parent, so it is not in the
@@ -29,12 +29,12 @@ pytestmark = pytest.mark.dispatch_set
 
 
 def _parent_of(spec: ModelSpec) -> str | None:
-    """The `PARENT` a smoke entry's `model.py` names, if any."""
+    """The `PARENT` a reduced entry's `model.py` names, if any."""
     return getattr(load_model_source(spec), "PARENT", None)
 
 
 def _pairs(config: pytest.Config) -> list[tuple[ModelSpec, ModelSpec]]:
-    """(parent, smoke entry) for every entry that sets `PARENT`.
+    """(parent, reduced entry) for every entry that sets `PARENT`.
 
     With `--model`, only the pairs that one of the named entries is part of.
     """
@@ -56,23 +56,23 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         return
     run_skipped = metafunc.config.getoption("--run-skipped")
     params = []
-    for parent, smoke in _pairs(metafunc.config):
-        skip = [s for s in (parent, smoke) if s.skip is not None]
+    for parent, reduced in _pairs(metafunc.config):
+        skip = [s for s in (parent, reduced) if s.skip is not None]
         marks = (
             [pytest.mark.skip(reason=f"{skip[0].name}: model.yaml skip")]
             if skip and not run_skipped
             else []
         )
         # The prefetcher counts this test as a user of both compiles, and
-        # conftest's _next_to_their_models runs it right before the smoke
+        # conftest's _next_to_their_models runs it right before the reduced
         # entry's tests, so the parent's compile can be deleted soon. The two
         # models are close in test order: the tree is sorted by path and the
-        # smoke entry is named `<parent>-smoke`, so at most the parent's other
+        # reduced entry is named `<parent>-reduced`, so at most the parent's other
         # siblings (e.g. `-kv-cache`) come in between.
         # Both need to be in the same weights mode (usually external).
         weights = parent.weights[0]
-        compiles = ((parent, weights), (smoke, weights))
-        params.append(pytest.param(compiles, marks=marks, id=smoke.name))
+        compiles = ((parent, weights), (reduced, weights))
+        params.append(pytest.param(compiles, marks=marks, id=reduced.name))
     metafunc.parametrize("compiles", params)
 
 
@@ -81,13 +81,13 @@ def test_dispatch_set(
     prefetcher: Prefetcher,
     release_compile: None,
 ) -> None:
-    (parent, weights), (smoke, _) = compiles
+    (parent, weights), (reduced, _) = compiles
     comparison = Comparison(
         parent.name,
-        smoke.name,
+        reduced.name,
         read_executables(prefetcher.compiled(parent, weights).executables),
-        read_executables(prefetcher.compiled(smoke, weights).executables),
+        read_executables(prefetcher.compiled(reduced, weights).executables),
     )
     assert not comparison.missing, (
-        f"{smoke.name} lacks executables of {parent.name}:\n{comparison}"
+        f"{reduced.name} lacks executables of {parent.name}:\n{comparison}"
     )

@@ -43,15 +43,15 @@ def _write(directory: Path, name: str, **fields: str) -> None:
 
 
 def test_names_and_locations_do_not_count(tmp_path: Path) -> None:
-    full, smoke = tmp_path / "full", tmp_path / "smoke"
+    full, reduced = tmp_path / "full", tmp_path / "reduced"
     _write(full, "a", fn="main", n="3", shape="128x64x64", loc='"model.py":10:2')
     _write(full, "b", fn="main", n="7", shape="128x64x256", loc='"model.py":12:2')
     # The same two executables, numbered and located differently.
-    _write(smoke, "x", fn="main", n="0", shape="128x64x256", loc='"model.py":99:1')
-    _write(smoke, "y", fn="prefill", n="12", shape="128x64x64", loc="unknown")
+    _write(reduced, "x", fn="main", n="0", shape="128x64x256", loc='"model.py":99:1')
+    _write(reduced, "y", fn="prefill", n="12", shape="128x64x64", loc="unknown")
 
     comparison = Comparison(
-        "full", "smoke", read_executables(full), read_executables(smoke)
+        "full", "reduced", read_executables(full), read_executables(reduced)
     )
 
     assert len(comparison.full_executables) == 2
@@ -60,14 +60,14 @@ def test_names_and_locations_do_not_count(tmp_path: Path) -> None:
 
 
 def test_reports_missing_executable_by_label(tmp_path: Path) -> None:
-    full, smoke = tmp_path / "full", tmp_path / "smoke"
+    full, reduced = tmp_path / "full", tmp_path / "reduced"
     _write(full, "a", fn="main", n="3", shape="128x64x64", loc="unknown")
     _write(full, "b", fn="main", n="7", shape="128x64x256", loc="unknown")
-    _write(smoke, "x", fn="main", n="0", shape="128x64x64", loc="unknown")
+    _write(reduced, "x", fn="main", n="0", shape="128x64x64", loc="unknown")
     #  missing what is b in full
 
     comparison = Comparison(
-        "full", "smoke", read_executables(full), read_executables(smoke)
+        "full", "reduced", read_executables(full), read_executables(reduced)
     )
 
     assert [e.label for e in comparison.missing] == [
@@ -76,18 +76,18 @@ def test_reports_missing_executable_by_label(tmp_path: Path) -> None:
 
 
 def test_same_count_different_executables(tmp_path: Path) -> None:
-    full, smoke = tmp_path / "full", tmp_path / "smoke"
+    full, reduced = tmp_path / "full", tmp_path / "reduced"
     _write(full, "a", fn="main", n="3", shape="128x64x64", loc="unknown")
     _write(full, "b", fn="main", n="7", shape="128x64x256", loc="unknown")
     # missing b add y
-    _write(smoke, "x", fn="main", n="0", shape="128x64x64", loc="unknown")
-    _write(smoke, "y", fn="main", n="1", shape="128x64x512", loc="unknown")
+    _write(reduced, "x", fn="main", n="0", shape="128x64x64", loc="unknown")
+    _write(reduced, "y", fn="main", n="1", shape="128x64x512", loc="unknown")
 
     comparison = Comparison(
-        "full", "smoke", read_executables(full), read_executables(smoke)
+        "full", "reduced", read_executables(full), read_executables(reduced)
     )
 
-    assert len(comparison.full_executables) == len(comparison.smoke_executables)
+    assert len(comparison.full_executables) == len(comparison.reduced_executables)
     assert [e.label for e in comparison.missing] == [
         "matmul_like_128x64x256_f16xf16xf32"
     ]
@@ -120,14 +120,14 @@ def test_offsets_passed_in_or_constant_match(tmp_path: Path) -> None:
     # The parent calls the executable at two offsets and passes them in; the
     # reduced entry calls it at one, which the compiler folds into a constant.
     # do difference except for this offset
-    full, smoke = tmp_path / "full", tmp_path / "smoke"
+    full, reduced = tmp_path / "full", tmp_path / "reduced"
     full.mkdir()
-    smoke.mkdir()
+    reduced.mkdir()
     (full / "a.mlir").write_text(_OFFSETS_PASSED_IN)
-    (smoke / "a.mlir").write_text(_OFFSETS_AS_CONSTANTS)
+    (reduced / "a.mlir").write_text(_OFFSETS_AS_CONSTANTS)
 
     comparison = Comparison(
-        "full", "smoke", read_executables(full), read_executables(smoke)
+        "full", "reduced", read_executables(full), read_executables(reduced)
     )
 
     assert comparison.missing == []
@@ -147,14 +147,14 @@ _SHARED_CONSTANT = """\
 def test_constant_used_as_offset_and_value_counts(tmp_path: Path) -> None:
     # The constant is an offset, but also where the executable reads: two
     # executables that differ in it compute differently.
-    full, smoke = tmp_path / "full", tmp_path / "smoke"
+    full, reduced = tmp_path / "full", tmp_path / "reduced"
     full.mkdir()
-    smoke.mkdir()
+    reduced.mkdir()
     (full / "a.mlir").write_text(_SHARED_CONSTANT.format(n=64))
-    (smoke / "a.mlir").write_text(_SHARED_CONSTANT.format(n=128))
+    (reduced / "a.mlir").write_text(_SHARED_CONSTANT.format(n=128))
 
     comparison = Comparison(
-        "full", "smoke", read_executables(full), read_executables(smoke)
+        "full", "reduced", read_executables(full), read_executables(reduced)
     )
 
     assert len(comparison.missing) == 1
@@ -167,14 +167,14 @@ def test_constant_used_as_offset_and_value_counts(tmp_path: Path) -> None:
 
 def test_same_constant_used_as_offset_and_value_matches(tmp_path: Path) -> None:
     # The same executable, with the same shared constant, in both.
-    full, smoke = tmp_path / "full", tmp_path / "smoke"
+    full, reduced = tmp_path / "full", tmp_path / "reduced"
     full.mkdir()
-    smoke.mkdir()
+    reduced.mkdir()
     (full / "a.mlir").write_text(_SHARED_CONSTANT.format(n=64))
-    (smoke / "a.mlir").write_text(_SHARED_CONSTANT.format(n=64))
+    (reduced / "a.mlir").write_text(_SHARED_CONSTANT.format(n=64))
 
     comparison = Comparison(
-        "full", "smoke", read_executables(full), read_executables(smoke)
+        "full", "reduced", read_executables(full), read_executables(reduced)
     )
     normalized = normalize(_SHARED_CONSTANT.format(n=64))
     # constant stays as its used in kernel
@@ -313,7 +313,7 @@ _SHARED_ASSUME = """\
         return
       }
 """
-# The smoke entry has one call site: the offset is a constant, and the
+# The reduced entry has one call site: the offset is a constant, and the
 # dimension is the only push constant.
 _DIMENSION_ONLY = """\
       func.func @main$async_dispatch_2_slow_memcpy() {

@@ -4,9 +4,9 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""Check that a smoke entry compiles every executable its parent compiles.
+"""Check that a reduced entry compiles every executable its parent compiles.
 
-`test_dispatch_set.py` runs the check, one test per smoke entry, on the
+`test_dispatch_set.py` runs the check, one test per reduced entry, on the
 dumps the prefetcher writes with every compile
 (`--iree-hal-dump-executable-configurations-to`): one file per executable of
 the module, after the compiler picked its lowering strategy. iree-compile
@@ -14,7 +14,7 @@ already merges identical executables, so these files are the model's distinct
 kernels. Each is reduced to a fingerprint, its text without the symbol names
 that number the dispatches and without how it gets the byte offsets of the
 buffers it reads: offsets and call sites change with the number of layers.
-A smoke entry covers its parent when it has every executable of the parent.
+A reduced entry covers its parent when it has every executable of the parent.
 No device is needed.
 """
 
@@ -252,25 +252,25 @@ def read_executables(dump_dir: Path) -> dict[str, Executable]:
 @dataclasses.dataclass
 class Comparison:
     full: str
-    smoke: str
+    reduced: str
     full_executables: dict[str, Executable]
-    smoke_executables: dict[str, Executable]
+    reduced_executables: dict[str, Executable]
 
     @property
     def missing(self) -> list[Executable]:
-        """The parent's executables the smoke entry lacks."""
+        """The parent's executables the reduced entry lacks."""
         return [
             executable
             for fingerprint, executable in sorted(self.full_executables.items())
-            if fingerprint not in self.smoke_executables
+            if fingerprint not in self.reduced_executables
         ]
 
     @property
     def extra(self) -> list[Executable]:
-        """The smoke entry's executables the parent lacks."""
+        """The reduced entry's executables the parent lacks."""
         return [
             executable
-            for fingerprint, executable in sorted(self.smoke_executables.items())
+            for fingerprint, executable in sorted(self.reduced_executables.items())
             if fingerprint not in self.full_executables
         ]
 
@@ -278,13 +278,13 @@ class Comparison:
         """The executable counts, then the missing and extra executables."""
         lines = [
             f"{self.full}: {len(self.full_executables)} executables, "
-            f"{self.smoke}: {len(self.smoke_executables)}"
+            f"{self.reduced}: {len(self.reduced_executables)}"
         ]
         for title, executables in (
             ("missing from", self.missing),
             ("only in", self.extra),
         ):
             if executables:
-                lines += ["", f"{title} {self.smoke}:"]
+                lines += ["", f"{title} {self.reduced}:"]
                 lines += [f"  {e.label or '?'}  ({e.file})" for e in executables]
         return "\n".join(lines)

@@ -416,7 +416,7 @@ def _next_to_their_models(items: list[pytest.Item]) -> None:
     ordered = [item for item in items if id(item) not in moved]
     for item in several:
         # Before the first test of its last model (for test_dispatch_set, the
-        # smoke entry, which sorts right after its parent).
+        # reduced entry, which sorts right after its parent).
         spec, _ = params(item)["compiles"][-1]
         at = next(
             (

@@ -200,6 +200,10 @@ getCandidates(linalg::LinalgOp root, ArrayRef<int64_t> bounds,
           kept.push_back(tile);
       }
     }
+    // Every round must drop a candidate: with two left, keep the whole
+    // extent.
+    if (kept.size() == widest->size())
+      kept.resize(1);
     *widest = std::move(kept);
   }
   return candidates;

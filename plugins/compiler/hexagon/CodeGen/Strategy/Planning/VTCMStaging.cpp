@@ -76,7 +76,8 @@ int64_t StagingTransfer::getDescriptors() const {
   int64_t stride, width;
   if (!::mlir::hexagon::isStridedMultiDimMemrefType(ddr, stride, width))
     return 1;
-  const int64_t elementBytes = ddr.getElementTypeBitWidth() / 8;
+  const int64_t elementBytes =
+      llvm::divideCeil(ddr.getElementTypeBitWidth(), 8);
   ArrayRef<int64_t> shape = ddr.getShape();
   int64_t outer = 1;
   for (int64_t size : shape.drop_back(2))
@@ -254,14 +255,17 @@ collectStagedUses(const DispatchShape &shape) {
 }
 
 int64_t StagedBuffer::getBytes() const {
-  return llvm::alignTo(bytesPerBuffer * buffers,
-                       HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES);
+  int64_t bytes = saturatingMul(bytesPerBuffer, buffers);
+  if (bytes > std::numeric_limits<int64_t>::max() -
+                  HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES)
+    return bytes;
+  return llvm::alignTo(bytes, HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES);
 }
 
 int64_t StagingEstimate::totalBytes() const {
   int64_t total = 0;
   for (const StagedBuffer &buffer : buffers)
-    total += buffer.getBytes();
+    total = saturatingAdd(total, buffer.getBytes());
   return total;
 }
 
@@ -359,12 +363,14 @@ void StagingModel::estimateRegion(const Region &region,
   };
   SmallVector<Transfer> transfers;
   StagingLoops loops;
-  llvm::DenseSet<std::pair<Value, MemRefType>> loaded;
+  // Loads staged so far: the value, the VTCM type and, per slice
+  // dimension, the tile loop that offsets it (-1 for none).
+  SmallVector<std::tuple<Value, MemRefType, SmallVector<int>>> loaded;
 
   int64_t tiles = 1;
   for (int64_t trips : region.trips)
-    tiles *= trips;
-  estimate.numTiles += tiles;
+    tiles = saturatingMul(tiles, trips);
+  estimate.numTiles = saturatingAdd(estimate.numTiles, tiles);
 
   for (auto [index, use] : llvm::enumerate(uses)) {
     if (use.dropped)
@@ -393,15 +399,20 @@ void StagingModel::estimateRegion(const Region &region,
     }
     auto type = cast<RankedTensorType>(use.operand->get().getType());
     SmallVector<int64_t> sliceShape;
+    SmallVector<int> access;
     int loop = -1;
     for (auto [result, expr] : llvm::enumerate(use.map.getResults())) {
       auto dim = dyn_cast<AffineDimExpr>(expr);
       int64_t size =
           dim ? localTiles[dim.getPosition()] : type.getDimSize(result);
       sliceShape.push_back(ShapedType::isDynamic(size) ? 1 : size);
-      if (!dim)
+      if (!dim) {
+        access.push_back(-1);
         continue;
+      }
       int position = localPosition[dim.getPosition()];
+      access.push_back(position >= 0 && region.loops.test(position) ? position
+                                                                    : -1);
       if (position >= 0 && region.loops.test(position))
         loop = std::max(loop, position);
     }
@@ -419,9 +430,12 @@ void StagingModel::estimateRegion(const Region &region,
       continue;
     int64_t elements = 1;
     for (int64_t size : sliceShape)
-      elements *= size;
-    int64_t rows = sliceShape.empty() ? 1 : elements / sliceShape.back();
-    int64_t bytes = elements * *::mlir::hexagon::getElementSizeInBytes(type);
+      elements = saturatingMul(elements, size);
+    int64_t rows = sliceShape.empty() || sliceShape.back() == 0
+                       ? 1
+                       : elements / sliceShape.back();
+    int64_t bytes =
+        saturatingMul(elements, *::mlir::hexagon::getElementSizeInBytes(type));
     if (use.kind == StagedUseKind::Scratch) {
       estimate.buffers.push_back({static_cast<int>(index), use.label, bytes,
                                   use.fixedBuffers.value_or(1), loop,
@@ -431,10 +445,14 @@ void StagingModel::estimateRegion(const Region &region,
     StagingTransfer transfer =
         getStagingTransfer(*use.operand, use.map, use.strides, localTiles,
                            localDynamic, use.kind == StagedUseKind::Store);
-    // Slices of one input that the ops read alike are staged once.
-    if (use.kind == StagedUseKind::Load &&
-        !loaded.insert({use.operand->get(), transfer.vtcm}).second)
-      continue;
+    // Slices of one input that the ops read alike are staged once: the same
+    // value along the same root loops, not just slices of the same shape.
+    if (use.kind == StagedUseKind::Load) {
+      auto key = std::make_tuple(use.operand->get(), transfer.vtcm, access);
+      if (llvm::is_contained(loaded, key))
+        continue;
+      loaded.push_back(std::move(key));
+    }
     if (loop >= 0)
       loops.record(loop, transfer, region.pipelinable.test(loop));
     transfers.push_back(
@@ -458,7 +476,7 @@ void StagingModel::estimateRegion(const Region &region,
     }
     int64_t executions = 1;
     for (int position = 0; position <= t.loop; ++position)
-      executions *= region.trips[position];
+      executions = saturatingMul(executions, region.trips[position]);
     estimate.copies.push_back({t.use, kind, t.bytes, t.rows, strided,
                                descriptors, executions, t.transfer.ddr});
     estimate.buffers.push_back({static_cast<int>(t.use), use.label, t.bytes,

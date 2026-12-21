@@ -176,7 +176,8 @@ HmxStaging::getPlacements(ArrayRef<int64_t> tiles, const StagingModel &model,
   const int64_t mTiles = llvm::divideCeil(tiles[m], target.hmxM);
   const int64_t nTiles = llvm::divideCeil(tiles[n], target.hmxN);
   const bool wholeBatch = !batch || batchTile >= bounds[*batch];
-  const int64_t innerPacks = estimate.numTiles * batchTile * mTiles * nTiles;
+  const int64_t innerPacks = saturatingMul(
+      saturatingMul(estimate.numTiles, batchTile), mTiles * nTiles);
   const int64_t aGridUses =
       wholeBatch && tiles[m] >= bounds[m] ? 1 : estimate.numTiles;
   const int64_t bGridUses =
@@ -252,9 +253,10 @@ HmxStaging::getPlacements(ArrayRef<int64_t> tiles, const StagingModel &model,
       // An inner pack runs per output tile. An outer pack reuses its grid
       // across the other output dimension, and across VTCM tiles if
       // invariant.
-      int64_t aPacks = innerA ? innerPacks : aGrid * aGridUses;
-      int64_t bPacks = innerB ? innerPacks : bGrid * bGridUses;
-      placement.packBytes = (aPacks + bPacks) * stripBytes;
+      int64_t aPacks = innerA ? innerPacks : saturatingMul(aGrid, aGridUses);
+      int64_t bPacks = innerB ? innerPacks : saturatingMul(bGrid, bGridUses);
+      placement.packBytes =
+          saturatingMul(saturatingAdd(aPacks, bPacks), stripBytes);
       placements.push_back(std::move(placement));
     }
   }

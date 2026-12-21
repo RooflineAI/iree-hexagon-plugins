@@ -115,6 +115,14 @@ LogicalResult planVTCMTiling(const PlanningContext &context,
   if (contract.hmx != LoopTilingScope::Unused &&
       llvm::is_contained(loopUpperBounds, 0))
     return linalgOp.emitError("HMX matmul requires positive iteration bounds");
+  // An empty iteration domain moves nothing: there is no tile to stage.
+  if (llvm::is_contained(loopUpperBounds, 0)) {
+    return handleUnavailableVTCM(
+        context, dispatchShape, contract,
+        "failed to derive required VTCM tile sizes: the root has an empty "
+        "iteration domain",
+        "root has an empty iteration domain");
+  }
   if (std::optional<StringRef> reason =
           getUnboundedFootprintReason(linalgOp, loopUpperBounds)) {
     return handleUnavailableVTCM(

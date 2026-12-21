@@ -15,9 +15,26 @@
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <limits>
 #include <string>
 
 namespace mlir::iree_compiler::hexagon::codegen::planning {
+
+/// Products and sums of extents, trips and bytes saturate at INT64_MAX: an
+/// unbounded dynamic extent counts as StagingModel::kUnboundedExtent, and a
+/// few of them overflow int64_t. A saturated size exceeds every budget.
+inline int64_t saturatingMul(int64_t a, int64_t b) {
+  int64_t product;
+  if (__builtin_mul_overflow(a, b, &product))
+    return std::numeric_limits<int64_t>::max();
+  return product;
+}
+inline int64_t saturatingAdd(int64_t a, int64_t b) {
+  int64_t sum;
+  if (__builtin_add_overflow(a, b, &sum))
+    return std::numeric_limits<int64_t>::max();
+  return sum;
+}
 
 // The staging model of the VTCM tile search: for a candidate tile of the
 // root's loops, the VTCM buffers HexagonVTCMTilingPass and bufferization

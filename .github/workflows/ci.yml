@@ -522,6 +522,13 @@ jobs:
       - *clean_old_files_on_phone
       - *install_uv
       - *setup_test_env
+      - name: Install LLVM tools for the coverage report
+        # The report's llvm-profdata must read the raw profile format the
+        # Hexagon tools and NDK 28 write: version 10, read by LLVM 19 to 22.
+        # The image's NDK 27 is too old, LLVM 23 and newer too new.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-19
       - name: Integration tests with coverage
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN_CI }}
@@ -530,6 +537,8 @@ jobs:
           # job summary (integration_tests/coverage_report.py).
           .venv/bin/pytest integration_tests/ -v -rA -m smoke \
           --coverage-dir=coverage \
+          --llvm-profdata=/usr/lib/llvm-19/bin/llvm-profdata \
+          --llvm-cov=/usr/lib/llvm-19/bin/llvm-cov \
           --iree-compile=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-compile \
           --iree-encode-parameters=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-encode-parameters \
           --iree-run-vlm=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-run-vlm \

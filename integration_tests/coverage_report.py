@@ -22,6 +22,7 @@ report reads the binaries from there.
 Needs no Bazel, so it also runs on a machine that only runs the tests: it uses
 the Android NDK's llvm-profdata and llvm-cov and reads the sources from this
 checkout. Code from other repositories isn't reported (see IGNORE_REGEX).
+pytest's --llvm-profdata and --llvm-cov replace the NDK's tools.
 """
 
 from __future__ import annotations
@@ -169,9 +170,10 @@ def _report(side: Side, tools: Tools, tests: list[Path], out: Path) -> Total | N
     )
 
 
-def generate(coverage_dir: Path) -> list[Total]:
+def generate(coverage_dir: Path, tools: Tools | None = None) -> list[Total]:
     """Write the report of the profiles in coverage_dir
-    to coverage_dir/report/, replacing an earlier one."""
+    to coverage_dir/report/, replacing an earlier one.
+    Uses the NDK's llvm-profdata and llvm-cov unless tools is given."""
     runtime_zip = coverage_dir / RUNTIME_ZIP_NAME
     if not runtime_zip.exists():
         raise CoverageReportError(
@@ -183,7 +185,8 @@ def generate(coverage_dir: Path) -> list[Total]:
     if not tests:
         raise CoverageReportError(f"no test profiles in {coverage_dir}")
 
-    tools = _ndk_tools()
+    if tools is None:
+        tools = _ndk_tools()
 
     out = coverage_dir / REPORT_DIR_NAME
     shutil.rmtree(out, ignore_errors=True)

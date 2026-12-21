@@ -357,7 +357,8 @@ jobs:
       # our credentials. Forks still get the full build, just no device steps.
       PHONE_ACCESS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       # On PRs only the smoke set. The nightly runs the full suite.
-      TEST_MARKS: ${{ github.event_name == 'pull_request' && 'smoke' || '' }}
+      # TEMPORARY, revert before merge: also run dispatch_set on this PR.
+      TEST_MARKS: ${{ github.event_name == 'pull_request' && 'smoke or dispatch_set' || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Download build artifacts

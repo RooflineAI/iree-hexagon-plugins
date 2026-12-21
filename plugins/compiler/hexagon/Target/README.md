@@ -68,6 +68,9 @@ the **interface between this folder and `CodeGen/`**.
     and hard float ABI.
   - Function and data sections are on, as in LLVMCPU, so the linker can
     drop unused code.
+  - LLVM's qfloat optimizer is off, because the backend miscompiles
+    spills (see `disableQFloatOptimizer`).
+    `--disable-qfp-opt=false` turns it on again.
 - **Optimization pipeline.**
   - `buildPerModuleDefaultPipeline(O2)`.
   - Loop interleaving, loop vectorization, loop unrolling and SLP

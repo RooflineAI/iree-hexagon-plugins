@@ -361,3 +361,23 @@ def test_dimension_ranges_per_call_site_count_once() -> None:
     assert ranges(short, short, short) == single
     assert ranges(short, long, short, long) == ranges(long, short)
     assert ranges(short, long) != single
+
+
+_WEIGHT_AND_BIAS = """\
+      func.func @main$async_dispatch_12_matmul_256x1024x1024_f16xf16xf32() {{
+        %c0 = arith.constant 0 : index
+        %0 = hal.interface.binding.subspan layout(<bindings = [{layout}]>) binding(0) alignment(128) offset(%c0) flags("ReadOnly|Indirect") : !in
+        %1 = hal.interface.binding.subspan layout(<bindings = [{layout}]>) binding(1) alignment(128) offset(%c0) flags("ReadOnly|Constant") : !weight
+        %2 = hal.interface.binding.subspan layout(<bindings = [{layout}]>) binding({bias}) alignment(128) offset(%c0) flags("ReadOnly|Constant") : !bias
+        return
+      }}
+"""
+
+
+def test_weight_and_bias_in_one_or_two_buffers_match() -> None:
+    # Packed into buffers of a maximum size, a weight and its bias share one
+    # buffer or not depending on where the boundaries fall.
+    one = normalize(_WEIGHT_AND_BIAS.format(layout="#in, #const", bias=1))
+    two = normalize(_WEIGHT_AND_BIAS.format(layout="#in, #const, #const", bias=2))
+    assert one == two
+    assert 'flags("ReadOnly|Constant") : !bias' in one

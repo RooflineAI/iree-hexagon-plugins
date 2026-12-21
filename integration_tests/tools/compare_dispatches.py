@@ -34,6 +34,11 @@ _DISPATCH_SYMBOL = re.compile(r"[\w.-]*?(?:\$async)?_dispatch_\d+(?:\$\d+)?")
 _LOCATION = re.compile(r"\s*loc\((?:[^()]|\([^()]*\))*\)")
 _LOCATION_ALIAS = re.compile(r"^#loc\d*\s*=.*$", re.MULTILINE)
 _PUSH_CONSTANT_COUNT = re.compile(r"constants = \d+, ")
+# Which buffer a binding reads, and the layout's list of buffers. The module
+# packs its constants into buffers of a maximum size: whether a weight and its
+# bias share one depends on where the boundaries fall, not on the kernel.
+_BINDING_INDEX = re.compile(r"\bbinding\(\d+\)")
+_BINDING_LIST = re.compile(r"bindings = \[[^\]]*\]")
 # The end of an op: its result types, e.g. `: index` or `: index, index`.
 _RESULT_TYPES = re.compile(r"(?:^|\s):\s*[\w, ]+$")
 # A binding's byte offset operand, where the compiler placed the buffer it
@@ -219,8 +224,9 @@ def _function_without_placement(function: list[str]) -> list[str]:
 
 def _without_placement(text: str) -> str:
     """`text` with each function without how it gets its buffer offsets, see
-    `_function_without_placement`, and without the push-constant count, which
-    changes with how the offsets arrive."""
+    `_function_without_placement`, without the push-constant count, which
+    changes with how the offsets arrive, and without which buffers the
+    bindings read, see `_BINDING_INDEX`."""
     source = text.splitlines()
     lines: list[str] = []
     i = 0
@@ -232,7 +238,13 @@ def _without_placement(text: str) -> str:
         else:
             lines.append(source[i])
             i += 1
-    return "\n".join(_PUSH_CONSTANT_COUNT.sub("", line) for line in lines)
+    return "\n".join(
+        _BINDING_LIST.sub(
+            "bindings = [?]",
+            _BINDING_INDEX.sub("binding(?)", _PUSH_CONSTANT_COUNT.sub("", line)),
+        )
+        for line in lines
+    )
 
 
 def normalize(text: str) -> str:

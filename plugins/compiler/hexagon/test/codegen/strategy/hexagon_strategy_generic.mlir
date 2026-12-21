@@ -224,3 +224,57 @@ func.func @wide_element_dispatch(%src: tensor<4096xi32>) -> tensor<4096xi8> attr
 // CHECK: func.func @wide_element_dispatch(
 // CHECK: linalg.generic
 // CHECK-SAME: lowering_config = #[[WIDE]]
+
+// -----
+
+// A softmax over the rows of a 2D tensor: one parallel and one reduction
+// dimension. The reduction follows the contiguous axis, so it takes the vector.
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
+func.func @row_softmax_dispatch(%src: tensor<?x?xf32>) -> tensor<?x?xf32> attributes {hal.executable.target = #target} {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %cst = arith.constant 0xFFC00000 : f32
+  %cst_0 = arith.constant 0.000000e+00 : f32
+  %rows = tensor.dim %src, %c0 : tensor<?x?xf32>
+  %cols = tensor.dim %src, %c1 : tensor<?x?xf32>
+  %empty = tensor.empty(%rows, %cols) : tensor<?x?xf32>
+  %red_empty = tensor.empty(%rows) : tensor<?xf32>
+  %max_init = linalg.fill ins(%cst : f32) outs(%red_empty : tensor<?xf32>) -> tensor<?xf32>
+  %max = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>], iterator_types = ["parallel", "reduction"]} ins(%src : tensor<?x?xf32>) outs(%max_init : tensor<?xf32>) {
+  ^bb0(%in: f32, %out0: f32):
+    %m = arith.maxnumf %in, %out0 : f32
+    linalg.yield %m : f32
+  } -> tensor<?xf32>
+  %sum_init = linalg.fill ins(%cst_0 : f32) outs(%red_empty : tensor<?xf32>) -> tensor<?xf32>
+  %sum = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>, affine_map<(d0, d1) -> (d0)>], iterator_types = ["parallel", "reduction"]} ins(%src, %max : tensor<?x?xf32>, tensor<?xf32>) outs(%sum_init : tensor<?xf32>) {
+  ^bb0(%in: f32, %max_in: f32, %out0: f32):
+    %shifted = arith.subf %in, %max_in : f32
+    %exp = math.exp %shifted : f32
+    %s = arith.addf %exp, %out0 : f32
+    linalg.yield %s : f32
+  } -> tensor<?xf32>
+  %result = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>, affine_map<(d0, d1) -> (d0)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]} ins(%src, %max, %sum : tensor<?x?xf32>, tensor<?xf32>, tensor<?xf32>) outs(%empty : tensor<?x?xf32>) {
+  ^bb0(%in: f32, %max_in: f32, %sum_in: f32, %out0: f32):
+    %shifted = arith.subf %in, %max_in : f32
+    %exp = math.exp %shifted : f32
+    %normalized = arith.divf %exp, %sum_in : f32
+    linalg.yield %normalized : f32
+  } -> tensor<?x?xf32>
+  return %result : tensor<?x?xf32>
+}
+// CHECK-DAG: #[[FILL:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1]>
+// CHECK-DAG: #[[MAX:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 0], vector_reduction = [0, 32]>
+// CHECK-DAG: #[[SUM:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0], vector_common_parallel = [1, 0], vector_reduction = [0, 32]>
+// CHECK-DAG: #[[NORM:.+]] = #iree_hexagon.lowering_config<vector_common_parallel = [1, 32]>
+// CHECK: func.func @row_softmax_dispatch(
+// CHECK: linalg.fill {lowering_config = #[[FILL]]}
+// CHECK: linalg.generic
+// CHECK-SAME: iterator_types = ["parallel", "reduction"]
+// CHECK-SAME: lowering_config = #[[MAX]]
+// CHECK: linalg.fill {lowering_config = #[[FILL]]}
+// CHECK: linalg.generic
+// CHECK-SAME: iterator_types = ["parallel", "reduction"]
+// CHECK-SAME: lowering_config = #[[SUM]]
+// CHECK: linalg.generic
+// CHECK-SAME: iterator_types = ["parallel", "parallel"]
+// CHECK-SAME: lowering_config = #[[NORM]]

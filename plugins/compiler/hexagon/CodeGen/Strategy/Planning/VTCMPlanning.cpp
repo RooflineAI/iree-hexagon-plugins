@@ -262,8 +262,8 @@ struct StagingTransfer {
   MemRefType vtcm;
   bool isOutput;
   bool supportsDMA() const {
-    return isOutput ? ::mlir::hexagon::canLowerCopyToDMA(vtcm, ddr)
-                    : ::mlir::hexagon::canLowerCopyToDMA(ddr, vtcm);
+    return isOutput ? ::mlir::hexagon::canPotentiallyLowerCopyToDMA(vtcm, ddr)
+                    : ::mlir::hexagon::canPotentiallyLowerCopyToDMA(ddr, vtcm);
   }
   // The lowering loops over non-unit outer dimensions when the innermost
   // two dimensions need strided DMA. Oversize 2-D descriptors are split

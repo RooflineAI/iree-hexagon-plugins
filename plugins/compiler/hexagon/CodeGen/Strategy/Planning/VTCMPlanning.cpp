@@ -261,26 +261,32 @@ struct StagingTransfer {
   MemRefType ddr;
   MemRefType vtcm;
   bool isOutput;
+  // Whether the copy can become a DMA. With dynamic strides, that can depend on
+  // a check at run time. Copies that never become a DMA rank a tile lower.
   bool supportsDMA() const {
-    return isOutput ? ::mlir::hexagon::canLowerCopyToDMA(vtcm, ddr)
-                    : ::mlir::hexagon::canLowerCopyToDMA(ddr, vtcm);
+    using ::mlir::hexagon::classifyCopyToDMA;
+    return (isOutput ? classifyCopyToDMA(vtcm, ddr)
+                     : classifyCopyToDMA(ddr, vtcm)) !=
+           ::mlir::hexagon::CopyToDMA::Never;
   }
-  // The lowering loops over non-unit outer dimensions when the innermost
-  // two dimensions need strided DMA. Oversize 2-D descriptors are split
-  // into one queued 1-D transfer per row. UserDMA::copy2D returns the last
-  // row's token. Descriptor allocation can wait when the ring is full.
+  // The lowering loops over non-unit outer dimensions when the DDR view is not
+  // contiguous. Oversize 2-D descriptors are split into several queued
+  // transfers. UserDMA::copy2D returns the last one's token. Descriptor
+  // allocation can wait when the ring is full. Dynamic sizes or strides may
+  // need several descriptors, so they count as if they do.
   bool needsMultipleDescriptors() const {
-    if (!ddr.hasStaticShape() || ::mlir::hexagon::isContiguousMemrefType(ddr))
+    if (::mlir::hexagon::isContiguousMemrefType(ddr))
       return false;
-    int64_t stride, width;
-    if (!::mlir::hexagon::isStridedMultiDimMemrefType(ddr, stride, width))
-      return false;
+    SmallVector<int64_t> strides = ddr.getStridesAndOffset().first;
+    if (!ddr.hasStaticShape() || llvm::any_of(strides, ShapedType::isDynamic))
+      return true;
+    const int64_t rank = ddr.getRank();
     const int64_t elementBytes = ddr.getElementTypeBitWidth() / 8;
     return llvm::any_of(ddr.getShape().drop_back(2),
                         [](int64_t dim) { return dim > 1; }) ||
-           width > UINT16_MAX / elementBytes ||
-           stride > UINT16_MAX / elementBytes ||
-           ddr.getShape()[ddr.getRank() - 2] > UINT16_MAX;
+           ddr.getDimSize(rank - 1) > UINT16_MAX / elementBytes ||
+           strides[rank - 2] > UINT16_MAX / elementBytes ||
+           ddr.getDimSize(rank - 2) > UINT16_MAX;
   }
 };
 

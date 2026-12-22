@@ -4,8 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Tests of the int8 kernels: each of them against a scalar reference, and the
-// whole path (pack, multiply, read, unpack) against a scalar matmul.
+// Tests of the int8 kernels: the pack against a scalar reference, and the whole
+// path (pack, multiply, read, unpack) against a scalar matmul.
 
 #include "test_support.h"
 
@@ -16,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define VTCM_BYTES (3u * 1024u * 1024u)
+#define VTCM_BYTES (4u * 1024u * 1024u)
 #define TRANSPOSED IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED
 #define WEIGHT IREE_HEXAGON_HMX_PACK_S8_WEIGHT
 #define ACT_TILE IREE_HEXAGON_HMX_S8_ACTIVATION_TILE_BYTES
@@ -32,12 +32,7 @@ static uint32_t next_random(void) {
 // How the values of a matrix are chosen.
 typedef enum { RANDOM, ALL_MAX, ALL_MIN } fill_t;
 
-static int8_t next_activation(fill_t fill) {
-  if (fill != RANDOM)
-    return fill == ALL_MAX ? 127 : -127;
-  return (int8_t)((int32_t)(next_random() % 255u) - 127);
-}
-static int8_t next_weight(fill_t fill) {
+static int8_t next_value(fill_t fill) {
   if (fill != RANDOM)
     return fill == ALL_MAX ? 127 : -128;
   return (int8_t)((int32_t)(next_random() % 256u) - 128);
@@ -76,7 +71,7 @@ static int run_pack(hmx_test_resource_t *resource, const char *name,
   }
   int8_t *source = base + offset;
   for (uint32_t i = 0; i < source_bytes; ++i)
-    source[i] = next_weight(RANDOM);
+    source[i] = next_value(RANDOM);
   memset(grid, 0xa5, grid_bytes + 128u);
   memset(expected, 0xa5, grid_bytes + 128u);
 
@@ -147,9 +142,9 @@ static int run_matmul(hmx_test_resource_t *resource, const matmul_case_t *c) {
     failures = 1;
   } else {
     for (uint32_t i = 0; i < c->batch * c->m * c->k; ++i)
-      a[i] = next_activation(c->lhs_fill);
+      a[i] = next_value(c->lhs_fill);
     for (uint32_t i = 0; i < c->batch * c->n * c->k; ++i)
-      b[i] = next_weight(c->rhs_fill);
+      b[i] = next_value(c->rhs_fill);
     for (uint32_t i = 0; i < c->batch * dest_size; ++i)
       dest[i] = expected[i] = (int32_t)(next_random() * 7919u) - 100000000;
 
@@ -240,11 +235,17 @@ int main(int argc, char **argv) {
       {"batch", 3, 10, 40, 70, false, true, true, RANDOM, RANDOM},
       {"extremes_same_sign", 1, 2, 3, 12288, false, true, false, ALL_MAX,
        ALL_MAX},
-      // The largest accumulator before the bias: 254 * 128 * 12288 = 4.0e8.
       {"extremes_max_min", 1, 2, 3, 12288, false, true, false, ALL_MAX,
        ALL_MIN},
       {"extremes_min_min", 1, 2, 3, 12288, false, true, false, ALL_MIN,
        ALL_MIN},
+      // The largest K the compiler lowers to HMX. These reach the largest
+      // accumulators before the bias, 255 * 127 * K and -255 * 128 * K, just
+      // below 2^30.
+      {"max_k_max_max", 1, 2, 3, 32768, false, true, false, ALL_MAX, ALL_MAX},
+      {"max_k_max_min", 1, 2, 3, 32768, false, true, false, ALL_MAX, ALL_MIN},
+      {"max_k_min_min", 1, 2, 3, 32768, false, true, false, ALL_MIN, ALL_MIN},
+      {"max_k_random", 1, 3, 2, 32768, false, true, false, RANDOM, RANDOM},
       {"deep_k_random", 1, 3, 2, 12288, false, true, false, RANDOM, RANDOM},
   };
   for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)

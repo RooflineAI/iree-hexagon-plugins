@@ -230,6 +230,9 @@ struct ConsumerStore {
   OpOperand *destination;
   AffineMap rootMap;
   SmallVector<int64_t> strides;
+  // The other inputs of the consumer, e.g. the scales of a quantized result,
+  // with their maps from the root's loops.
+  SmallVector<std::pair<OpOperand *, AffineMap>> otherInputs;
 };
 
 static SmallVector<ConsumerStore> getConsumerStores(linalg::LinalgOp root) {
@@ -237,8 +240,9 @@ static SmallVector<ConsumerStore> getConsumerStores(linalg::LinalgOp root) {
   AffineMap rootOutput = root.getMatchingIndexingMap(root.getDpsInitOperand(0));
   for (OpOperand &use : root->getResult(0).getUses()) {
     auto user = dyn_cast<linalg::LinalgOp>(use.getOwner());
-    if (!user || user.getNumDpsInputs() != 1 || user.getNumDpsInits() != 1 ||
-        user.isDpsInit(&use) ||
+    // TODO: Count the consumers of an f16 root that have several inputs too.
+    if (!user || (user.getNumDpsInputs() != 1 && !isHmxS8Contraction(root)) ||
+        user.getNumDpsInits() != 1 || user.isDpsInit(&use) ||
         user.getNumParallelLoops() != user.getNumLoops())
       continue;
     OpOperand *dest = user.getDpsInitOperand(0);
@@ -246,12 +250,18 @@ static SmallVector<ConsumerStore> getConsumerStores(linalg::LinalgOp root) {
     AffineMap output = user.getMatchingIndexingMap(dest);
     if (!input.isPermutation() || !output.isPermutation())
       continue;
-    AffineMap map =
-        output.compose(inversePermutation(input)).compose(rootOutput);
+    AffineMap toRoot = inversePermutation(input).compose(rootOutput);
+    AffineMap map = output.compose(toRoot);
+    SmallVector<std::pair<OpOperand *, AffineMap>> otherInputs;
+    for (OpOperand *other : user.getDpsInputOperands())
+      if (other != &use)
+        otherInputs.emplace_back(
+            other, user.getMatchingIndexingMap(other).compose(toRoot));
     for (Operation *sink : user->getResult(0).getUsers()) {
       auto store = dyn_cast<IREE::TensorExt::DispatchTensorStoreOp>(sink);
       if (store || sink->hasTrait<OpTrait::ReturnLike>())
-        stores.push_back({dest, map, getStagingStrides(dest->get(), store)});
+        stores.push_back(
+            {dest, map, getStagingStrides(dest->get(), store), otherInputs});
     }
   }
   return stores;
@@ -558,15 +568,19 @@ HmxTileStaging HmxStagingModel::costTile(ArrayRef<int64_t> tiles,
       maps, [&](AffineMap map) { return getStagingLoop(map, tiles, ranges); });
   const int innermostLoop = *llvm::max_element(operandLoops);
   StagingLoops loops = analyzeTransfers(tiles, ranges, operandLoops, cost);
-  for (auto &operand : op->getOpOperands()) {
-    unsigned idx = operand.getOperandNumber();
-    auto map = maps[idx];
-    auto type = operand.get().getType();
+  auto countElements = [&](AffineMap map) {
     int64_t elements = 1;
     for (AffineExpr expr : map.getResults()) {
       if (auto dim = dyn_cast<AffineDimExpr>(expr))
         elements *= tiles[dim.getPosition()];
     }
+    return elements;
+  };
+  for (auto &operand : op->getOpOperands()) {
+    unsigned idx = operand.getOperandNumber();
+    auto map = maps[idx];
+    auto type = operand.get().getType();
+    int64_t elements = countElements(map);
     int64_t bytes = elements * *::mlir::hexagon::getElementSizeInBytes(type);
     int loop = operandLoops[idx];
     // For a fused producer the indexing map alone does not establish where
@@ -590,6 +604,16 @@ HmxTileStaging HmxStagingModel::costTile(ArrayRef<int64_t> tiles,
       cost.invariantInputBytes[idx] = slotBytes;
     cost.trafficBytes += loop < 0 ? bytes : bytes * cost.numTiles;
   }
+  for (const ConsumerStore &store : consumerStores) {
+    for (auto [input, map] : store.otherInputs) {
+      int64_t bytes = llvm::alignTo(
+          countElements(map) *
+              *::mlir::hexagon::getElementSizeInBytes(input->get().getType()),
+          HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES);
+      cost.estimate.staged.push_back(
+          {bytes, loops.slots(getStagingLoop(map, tiles, ranges), options)});
+    }
+  }
 
   return cost;
 }
@@ -607,19 +631,22 @@ struct HmxTileChoice {
 };
 
 struct HmxTileSearch {
-  const TargetInfo &target;
   ArrayRef<int64_t> ranges;
   unsigned m, n;
   std::optional<unsigned> batch;
-  int64_t stripBytes;
+  // M and N of one output tile.
+  int64_t hmxM, hmxN;
+  // Bytes of the packed tiles of A and B that one output tile reads.
+  int64_t stripBytesA, stripBytesB;
+  int64_t readoutBytes, configBytes;
   int64_t budgetBytes, maxBytes;
   std::array<InputPackCost, 2> packCosts;
   std::optional<HmxTileChoice> best;
 
   void considerPackPlacements(ArrayRef<int64_t> tiles, HmxTileStaging staging) {
     const int64_t batchTile = batch ? tiles[*batch] : 1;
-    const int64_t mTiles = llvm::divideCeil(tiles[m], target.hmxM);
-    const int64_t nTiles = llvm::divideCeil(tiles[n], target.hmxN);
+    const int64_t mTiles = llvm::divideCeil(tiles[m], hmxM);
+    const int64_t nTiles = llvm::divideCeil(tiles[n], hmxN);
     const bool wholeBatch = !batch || batchTile == ranges[*batch];
     const int64_t innerPacks = staging.numTiles * batchTile * mTiles * nTiles;
     const int64_t aGridUses =
@@ -627,14 +654,14 @@ struct HmxTileSearch {
     const int64_t bGridUses =
         wholeBatch && tiles[n] == ranges[n] ? 1 : staging.numTiles;
     auto &estimate = staging.estimate;
-    estimate.readout = target.hmxTileBytes;
-    estimate.config = target.hmxConfigBytes;
+    estimate.readout = readoutBytes;
+    estimate.config = configBytes;
     for (bool innerA : {false, true}) {
       for (bool innerB : {false, true}) {
         int64_t aGrid = innerA ? 1 : batchTile * mTiles;
         int64_t bGrid = innerB ? 1 : batchTile * nTiles;
-        estimate.packedA = aGrid * stripBytes;
-        estimate.packedB = bGrid * stripBytes;
+        estimate.packedA = aGrid * stripBytesA;
+        estimate.packedB = bGrid * stripBytesB;
         auto storage = selectInputStorage(
             estimate.totalBytes(), budgetBytes, maxBytes, packCosts,
             {innerA ? 0 : staging.invariantInputBytes[0],
@@ -649,7 +676,8 @@ struct HmxTileSearch {
         HmxTileRank rank{!staging.nonDMA.empty(),
                          storage->bytes > budgetBytes,
                          staging.multipleDescriptors,
-                         staging.trafficBytes + (aPacks + bPacks) * stripBytes,
+                         staging.trafficBytes + aPacks * stripBytesA +
+                             bPacks * stripBytesB,
                          staging.numTiles,
                          -tiles[n],
                          storage->generalPacks};
@@ -705,8 +733,14 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
   for (unsigned dim : dimensions->k)
     k *= ranges[dim];
   const auto &target = context.target;
-  const int64_t stripBytes =
-      llvm::divideCeil(k, target.hmxK) * target.hmxTileBytes;
+  const bool isS8 = isHmxS8Contraction(op);
+  const int64_t hmxM = isS8 ? target.hmxS8M : target.hmxM;
+  const int64_t kTiles = llvm::divideCeil(k, target.hmxK);
+  // An i8 weight grid has one more row of tiles, which holds the read-out
+  // configuration, so there is no separate config buffer.
+  const int64_t stripBytesA = kTiles * target.hmxTileBytes;
+  const int64_t stripBytesB = isS8 ? (kTiles + 1) * target.hmxS8WeightTileBytes
+                                   : kTiles * target.hmxTileBytes;
   const int64_t budget = context.options.hmxVTCMTileBudgetBytes;
   // Reserve headroom for concurrent dispatches when possible. A deep K can
   // require an over-budget tile, but the device capacity is a hard limit.
@@ -722,15 +756,28 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
     if (ShapedType::isStatic(staging.staticRanges[*batch]))
       batchTiles = getDivisors(ranges[*batch]);
   }
+  // The in-place pack kernels are f16 only.
+  const bool packInPlace = context.options.enableHmxInPlace && !isS8;
   std::array<InputPackCost, 2> packCosts{
-      classifyInputPack(op->getOperand(0), staging.maps[0], m,
-                        context.options.enableHmxInPlace),
+      classifyInputPack(op->getOperand(0), staging.maps[0], m, packInPlace),
       classifyInputPack(op->getOperand(1), staging.maps[1],
-                        dimensions->k.front(),
-                        context.options.enableHmxInPlace)};
-  HmxTileSearch search{target,     ranges, m,        n,         batch,
-                       stripBytes, budget, maxBytes, packCosts, std::nullopt};
-  auto mCandidates = getHmxTileCandidates(ranges[m], target.hmxM);
+                        dimensions->k.front(), packInPlace)};
+  HmxTileSearch search{ranges,
+                       m,
+                       n,
+                       batch,
+                       hmxM,
+                       target.hmxN,
+                       stripBytesA,
+                       stripBytesB,
+                       isS8 ? target.hmxS32ReadoutTileBytes
+                            : target.hmxTileBytes,
+                       isS8 ? 0 : target.hmxConfigBytes,
+                       budget,
+                       maxBytes,
+                       packCosts,
+                       std::nullopt};
+  auto mCandidates = getHmxTileCandidates(ranges[m], hmxM);
   auto nCandidates = getHmxTileCandidates(ranges[n], target.hmxN);
   SmallVector<int64_t> tiles(ranges);
   for (int64_t batchTile : batchTiles) {

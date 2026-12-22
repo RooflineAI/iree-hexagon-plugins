@@ -27,6 +27,10 @@
 //   }
 //   hmx.acc.read %aK, subview(%acc)[16, 32, 2]
 //
+// An i8 matmul expands the same way, with a 64x32 output tile and no
+// setup_read: its read takes the configuration that the packed weight grid
+// holds in the row of tiles after K.
+//
 // The 2 KB accumulator-read config is the one allocation this pass makes: it
 // is hardware read-out state, not data, and lives for the whole function.
 
@@ -63,15 +67,13 @@ static Value createAccumulatorReadSubview(OpBuilder &builder, Location loc,
   OpFoldResult zero = builder.getIndexAttr(0);
   OpFoldResult one = builder.getIndexAttr(1);
   int64_t rank = IREE::Hexagon::kHmxTileGridRank + batchRank;
+  SmallVector<int64_t> resultShape(
+      gridType.getShape().take_back(IREE::Hexagon::kHmxTileRank));
   SmallVector<OpFoldResult> offsets(rank, zero);
   SmallVector<OpFoldResult> sizes(batchRank + 2, one);
-  sizes.append({builder.getIndexAttr(IREE::Hexagon::kHmxTileRows),
-                builder.getIndexAttr(IREE::Hexagon::kHmxTileColumns),
-                builder.getIndexAttr(IREE::Hexagon::kHmxTileInterleave)});
+  llvm::append_range(sizes,
+                     getAsIndexOpFoldResult(builder.getContext(), resultShape));
   SmallVector<OpFoldResult> strides(rank, one);
-  SmallVector<int64_t> resultShape = {IREE::Hexagon::kHmxTileRows,
-                                      IREE::Hexagon::kHmxTileColumns,
-                                      IREE::Hexagon::kHmxTileInterleave};
   MemRefType resultType = memref::SubViewOp::inferRankReducedResultType(
       resultShape, gridType, offsets, sizes, strides);
   return memref::SubViewOp::create(builder, loc, resultType, grid, offsets,
@@ -137,10 +139,19 @@ struct HexagonExpandHmxMatmulPass final
         MemRefType::get({kHmxAccReadConfigBytes}, rewriter.getI8Type(),
                         MemRefLayoutAttrInterface{},
                         IntegerAttr::get(rewriter.getI32Type(), 1));
-    Value config = createEntryAlloc(configTy, IREE::Hexagon::kHmxAlignment);
+    auto isS8 = [](IREE::Hexagon::HmxMatmulOp op) {
+      return cast<MemRefType>(op.getLhs().getType())
+          .getElementType()
+          .isInteger(8);
+    };
+    // An i8 matmul brings its own configuration, and overwrites the f16 one.
+    bool anyS8 = llvm::any_of(matmuls, isS8);
+    Value config;
+    if (!llvm::all_of(matmuls, isS8))
+      config = createEntryAlloc(configTy, IREE::Hexagon::kHmxAlignment);
     FloatAttr firstBias = matmuls.front().getBiasAttr();
     bool canHoistSetup =
-        !mayClobberReadState &&
+        config && !anyS8 && !mayClobberReadState &&
         llvm::all_of(matmuls, [&](IREE::Hexagon::HmxMatmulOp op) {
           return op.getBiasAttr() == firstBias;
         });
@@ -154,7 +165,7 @@ struct HexagonExpandHmxMatmulPass final
       // A function can interleave differently configured reads across loop
       // iterations or branches. Calls and inline assembly may also reprogram
       // the device. Restore the selected state at each use in these cases.
-      if (!canHoistSetup) {
+      if (!canHoistSetup && !isS8(op)) {
         rewriter.setInsertionPoint(op);
         IREE::Hexagon::HmxAccSetupReadOp::create(rewriter, op.getLoc(), config,
                                                  op.getBiasAttr());
@@ -163,6 +174,9 @@ struct HexagonExpandHmxMatmulPass final
         return signalPassFailure();
       }
     }
+
+    if (!config)
+      return;
 
     // The configuration buffer is introduced after buffer deallocation has
     // already run, so give it an explicit function-scoped lifetime. Keep it
@@ -206,11 +220,12 @@ struct HexagonExpandHmxMatmulPass final
     int64_t kTiles = lhsTy.getShape()[batchRank + 1];
     int64_t k = IREE::Hexagon::getHmxElementCapacity(kTiles);
 
-    auto accType =
-        IREE::Hexagon::HmxAccType::get(rewriter.getContext(),
-                                       {IREE::Hexagon::kHmxLogicalTileSize,
-                                        IREE::Hexagon::kHmxLogicalTileSize},
-                                       rewriter.getF32Type());
+    bool isS8 = lhsTy.getElementType().isInteger(8);
+    auto accType = IREE::Hexagon::HmxAccType::get(
+        rewriter.getContext(),
+        {IREE::Hexagon::getHmxTileRowExtent(lhsTy),
+         IREE::Hexagon::kHmxLogicalTileSize},
+        isS8 ? Type(rewriter.getI32Type()) : Type(rewriter.getF32Type()));
 
     rewriter.setInsertionPoint(op);
     // The read-out goes straight into the accumulator buffer, which exists
@@ -227,6 +242,33 @@ struct HexagonExpandHmxMatmulPass final
     Value cStep = arith::ConstantIndexOp::create(
         rewriter, loc, IREE::Hexagon::kHmxLogicalTileSize);
 
+    // The tile at row or K tile `index` of a grid: lhs is [B?, 1, K, ...], rhs
+    // [B?, K, 1, ...].
+    auto tileAt = [&](OpBuilder &b, Location loc, Value grid, int64_t gridDim,
+                      OpFoldResult index) -> Value {
+      auto gridType = cast<MemRefType>(grid.getType());
+      auto tile = getAsIndexOpFoldResult(
+          b.getContext(),
+          gridType.getShape().take_back(IREE::Hexagon::kHmxTileRank));
+      int64_t rank = batchRank + IREE::Hexagon::kHmxTileGridRank;
+      SmallVector<OpFoldResult> offsets(rank, b.getIndexAttr(0));
+      offsets[gridDim] = index;
+      SmallVector<OpFoldResult> sizes(batchRank + 2, b.getIndexAttr(1));
+      llvm::append_range(sizes, tile);
+      SmallVector<OpFoldResult> strides(rank, b.getIndexAttr(1));
+      if (batchRank == 0) {
+        return memref::SubViewOp::create(b, loc, grid, offsets, sizes, strides);
+      }
+      // Drop the unit batch dim: the MMA takes a [1, 1, tile...] tile.
+      SmallVector<int64_t> tileShape{1, 1};
+      llvm::append_range(tileShape, gridType.getShape().take_back(
+                                        IREE::Hexagon::kHmxTileRank));
+      MemRefType tileType = memref::SubViewOp::inferRankReducedResultType(
+          tileShape, gridType, offsets, sizes, strides);
+      return memref::SubViewOp::create(b, loc, tileType, grid, offsets, sizes,
+                                       strides);
+    };
+
     auto expandOneTile = [&](OpBuilder &builder, Location loc, Value lhsBase,
                              Value rhsBase, Value accTile) {
       Value accZero =
@@ -240,43 +282,20 @@ struct HexagonExpandHmxMatmulPass final
                 arith::ConstantIndexOp::create(
                     b, loc, IREE::Hexagon::kHmxLogicalTileSize));
 
-            // One [16, 32, 2] tile at K tile `kTile` of each grid: lhs is
-            // [B?, 1, K, ...], rhs [B?, K, 1, ...] or [B?, 1, K, ...].
-            auto tileAt = [&](Value grid, int64_t kGridDim) -> Value {
-              int64_t rank = batchRank + IREE::Hexagon::kHmxTileGridRank;
-              SmallVector<OpFoldResult> offsets(rank, b.getIndexAttr(0));
-              offsets[kGridDim] = kTile;
-              SmallVector<OpFoldResult> sizes(batchRank + 2, b.getIndexAttr(1));
-              sizes.append({b.getIndexAttr(IREE::Hexagon::kHmxTileRows),
-                            b.getIndexAttr(IREE::Hexagon::kHmxTileColumns),
-                            b.getIndexAttr(IREE::Hexagon::kHmxTileInterleave)});
-              SmallVector<OpFoldResult> strides(rank, b.getIndexAttr(1));
-              if (batchRank == 0) {
-                return memref::SubViewOp::create(b, loc, grid, offsets, sizes,
-                                                 strides);
-              }
-              // Drop the unit batch dim: the MMA takes a [1, 1, 16, 32, 2]
-              // tile.
-              MemRefType tileType =
-                  memref::SubViewOp::inferRankReducedResultType(
-                      {1, 1, IREE::Hexagon::kHmxTileRows,
-                       IREE::Hexagon::kHmxTileColumns,
-                       IREE::Hexagon::kHmxTileInterleave},
-                      cast<MemRefType>(grid.getType()), offsets, sizes,
-                      strides);
-              return memref::SubViewOp::create(b, loc, tileType, grid, offsets,
-                                               sizes, strides);
-            };
-            Value lhsTile = tileAt(lhsBase, batchRank + 1);
-            Value rhsTile = tileAt(rhsBase, kDim);
+            Value lhsTile = tileAt(b, loc, lhsBase, batchRank + 1, kTile);
+            Value rhsTile = tileAt(b, loc, rhsBase, kDim, kTile);
 
             Value next = IREE::Hexagon::HmxMmaOp::create(
                              b, loc, accType, lhsTile, rhsTile, accIn)
                              .getAccOut();
             scf::YieldOp::create(b, loc, next);
           });
+      Value readConfig;
+      if (isS8)
+        readConfig =
+            tileAt(builder, loc, rhsBase, kDim, builder.getIndexAttr(kTiles));
       IREE::Hexagon::HmxAccReadOp::create(builder, loc, forOp.getResult(0),
-                                          accTile);
+                                          accTile, readConfig);
     };
 
     expandOneTile(rewriter, loc, op.getLhs(), op.getRhs(), acc);

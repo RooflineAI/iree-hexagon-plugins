@@ -39,9 +39,15 @@ Type HmxAccType::parse(AsmParser &parser) {
 
 LogicalResult HmxAccType::verify(function_ref<InFlightDiagnostic()> emitError,
                                  ArrayRef<int64_t> shape, Type elementType) {
-  if (shape != ArrayRef<int64_t>({kHmxLogicalTileSize, kHmxLogicalTileSize}) ||
-      !elementType.isF32()) {
-    return emitError() << "expected the fixed HMX accumulator type 32x32xf32";
+  bool isF32 =
+      shape == ArrayRef<int64_t>({kHmxLogicalTileSize, kHmxLogicalTileSize}) &&
+      elementType.isF32();
+  bool isS32 =
+      shape == ArrayRef<int64_t>({kHmxS8ActivationRows, kHmxLogicalTileSize}) &&
+      elementType.isInteger(32);
+  if (!isF32 && !isS32) {
+    return emitError() << "expected the fixed HMX accumulator type 32x32xf32 "
+                          "or 64x32xi32";
   }
   return success();
 }

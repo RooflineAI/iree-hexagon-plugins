@@ -57,8 +57,10 @@ bool hasContiguousTileSuffixLayout(MemRefType type) {
   if (failed(type.getStridesAndOffset(strides, offset))) {
     return false;
   }
+  // Contiguous strides of the tile; kHmxTileStrides for an f16 one.
+  auto tile = type.getShape().take_back(IREE::Hexagon::kHmxTileRank);
   return ArrayRef<int64_t>(strides).take_back(IREE::Hexagon::kHmxTileRank) ==
-         ArrayRef<int64_t>(IREE::Hexagon::kHmxTileStrides);
+         ArrayRef<int64_t>({tile[1] * tile[2], tile[2], 1});
 }
 
 LogicalResult verifyRuntimeBufferPlacementAndAlignment(
@@ -178,11 +180,15 @@ LogicalResult verifyPackRuntimePreconditions(IREE::Hexagon::HmxPackOp op,
   if (!op.getDest())
     return verifyRuntimeBufferPlacementAndAlignment(
         op, op.getSource(), "tile", IREE::Hexagon::kHmxAlignment, solver);
+  auto sourceType = cast<MemRefType>(op.getSource().getType());
+  auto packedType = cast<MemRefType>(op.getDest().getType());
   if (failed(verifyRuntimeBufferPlacementAndAlignment(
-          op, op.getSource(), "source", /*requiredAlignment=*/2, solver)) ||
+          op, op.getSource(), "source",
+          IREE::Hexagon::getHmxElementSizeBytes(sourceType.getElementType()),
+          solver)) ||
       failed(verifyRuntimeBufferPlacementAndAlignment(
-          op, op.getDest(), "destination", IREE::Hexagon::kHmxAlignment,
-          solver))) {
+          op, op.getDest(), "destination",
+          IREE::Hexagon::getHmxTileAlignment(packedType), solver))) {
     return failure();
   }
   if (!cast<MemRefType>(op.getDest().getType()).getLayout().isIdentity()) {
@@ -248,7 +254,8 @@ LogicalResult verifyMmaRuntimePreconditions(IREE::Hexagon::HmxMmaOp op,
        llvm::zip_equal(ValueRange{op.getLhs(), op.getRhs()}, roles)) {
     auto type = cast<MemRefType>(value.getType());
     if (failed(verifyRuntimeBufferPlacementAndAlignment(
-            op, value, role, IREE::Hexagon::kHmxAlignment, solver))) {
+            op, value, role, IREE::Hexagon::getHmxTileAlignment(type),
+            solver))) {
       return failure();
     }
     if (!hasContiguousTileSuffixLayout(type)) {
@@ -272,6 +279,16 @@ LogicalResult verifyAccReadRuntimePreconditions(IREE::Hexagon::HmxAccReadOp op,
     return op.emitOpError(
                "destination must be a contiguous [16, 32, 2] HMX tile"),
            failure();
+  }
+  if (Value config = op.getConfig()) {
+    auto configType = cast<MemRefType>(config.getType());
+    if (failed(verifyRuntimeBufferPlacementAndAlignment(
+            op, config, "config",
+            IREE::Hexagon::getHmxTileAlignment(configType), solver)))
+      return failure();
+    if (!hasContiguousTileSuffixLayout(configType))
+      return op.emitOpError("config must be one contiguous weight tile"),
+             failure();
   }
   return success();
 }

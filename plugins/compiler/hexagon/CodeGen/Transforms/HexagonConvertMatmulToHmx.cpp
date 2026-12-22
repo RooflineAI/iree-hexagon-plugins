@@ -4,13 +4,16 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Converts eligible f16 linalg.matmul and linalg.batch_matmul operations to
-// tensor-level HMX layout and compute operations. This pass runs after VTCM
+// Converts eligible f16 and i8 linalg.matmul and linalg.batch_matmul operations
+// to tensor-level HMX layout and compute operations. This pass runs after VTCM
 // tiling, inside its loop nest, and before HMX tile-grid tiling.
 //
 // Each operand is packed into a grid of complete 32x32 HMX tiles, one grid per
 // batch. Within a tile, the row dimension is interleaved as:
 //   packed[..., p, c, s] = source[..., 2p + s, c]
+//
+// An i8 matmul uses the i8 tiles described in HmxContracts.h instead, and its
+// i32 read-out is exact.
 //
 // Static upper bounds determine the physical tile grids, so ragged and bounded
 // dynamic shapes are accepted. Runtime pack kernels zero-fill partial tiles;
@@ -60,8 +63,9 @@ static llvm::cl::opt<bool> clEnableHmxReadoutBias(
     llvm::cl::init(true));
 
 // Matches the element types and contraction structure that the HMX path can
-// handle, independent of how many batch dimensions are present: two f16 inputs,
-// an f16 or f32 output, and exactly one M, N, and K iterator.
+// handle, independent of how many batch dimensions are present: two f16 inputs
+// and an f16 or f32 output, or two signed i8 inputs and an i32 output, and
+// exactly one M, N, and K iterator.
 static FailureOr<linalg::ContractionDimensions>
 matchHmxContractionShape(linalg::LinalgOp linalgOp) {
   if (!linalgOp.hasPureTensorSemantics() || linalgOp.getNumDpsInputs() != 2 ||
@@ -165,6 +169,13 @@ static linalg::GenericOp getTruncfCopy(linalg::GenericOp generic) {
 static void selectReadout(HmxMatmulInfo &info) {
   linalg::LinalgOp op = info.op;
   auto fill = op.getDpsInitOperand(0)->get().getDefiningOp<linalg::FillOp>();
+  if (planning::isHmxS8Contraction(op)) {
+    // The i32 read-out is exact, so only the zero init can go.
+    if (fill && fill->hasOneUse() &&
+        matchPattern(fill.getInputs().front(), m_Zero()))
+      info.initFill = fill;
+    return;
+  }
   FloatAttr value;
   if (!fill || !fill->hasOneUse() ||
       !matchPattern(fill.getInputs().front(), m_Constant(&value))) {
@@ -241,16 +252,21 @@ getHmxUnpackLoweringConfig(Operation *matmul, int64_t batchRank) {
   return IREE::Hexagon::LoweringConfigAttr::get(context, items);
 }
 
-// `rows` and `cols` are already whole multiples of the logical tile size, so
-// the tile counts divide exactly. `batchShape` is empty or the batch extent.
+// The grid of `role` for a `rows` x `cols` matrix, which are already whole
+// multiples of the tile extents, so the tile counts divide exactly.
+// `batchShape` is empty or the batch extent.
 static RankedTensorType getHmxTileGridType(ArrayRef<int64_t> batchShape,
                                            int64_t rows, int64_t cols,
-                                           Type elementType) {
+                                           Type elementType, bool isS8,
+                                           IREE::Hexagon::HmxTileRole role) {
+  auto tile = IREE::Hexagon::getHmxTileShape(isS8, role);
+  auto tileType = RankedTensorType::get(tile, elementType);
+  int64_t rowTiles = IREE::Hexagon::getHmxTileCount(
+                         rows, IREE::Hexagon::getHmxTileRowExtent(tileType)) +
+                     IREE::Hexagon::getHmxExtraRowTiles(tileType);
   SmallVector<int64_t> shape(batchShape);
-  shape.append({IREE::Hexagon::getHmxTileCount(rows),
-                IREE::Hexagon::getHmxTileCount(cols),
-                IREE::Hexagon::kHmxTileRows, IREE::Hexagon::kHmxTileColumns,
-                IREE::Hexagon::kHmxTileInterleave});
+  shape.append({rowTiles, IREE::Hexagon::getHmxTileCount(cols)});
+  shape.append(tile.begin(), tile.end());
   return RankedTensorType::get(shape, elementType);
 }
 
@@ -259,6 +275,8 @@ static LogicalResult rewriteMatmulToHmx(IRRewriter &rewriter,
   linalg::LinalgOp matmulOp = info.op;
   Location loc = matmulOp.getLoc();
   rewriter.setInsertionPoint(matmulOp);
+  const bool isS8 = planning::isHmxS8Contraction(matmulOp);
+  using IREE::Hexagon::HmxTileRole;
   SmallVector<int64_t> batchShape;
   if (info.batchRank) {
     batchShape.push_back(info.batch);
@@ -287,8 +305,9 @@ static LogicalResult rewriteMatmulToHmx(IRRewriter &rewriter,
   auto packTiles = [&](int64_t index, Value source, int64_t rows, int64_t cols,
                        int64_t interleaveDim) -> Value {
     auto sourceType = cast<RankedTensorType>(source.getType());
-    auto gridType =
-        getHmxTileGridType(batchShape, rows, cols, sourceType.getElementType());
+    auto gridType = getHmxTileGridType(
+        batchShape, rows, cols, sourceType.getElementType(), isS8,
+        index == 0 ? HmxTileRole::Activation : HmxTileRole::Weight);
     bool stageInPlace =
         shared && llvm::is_contained(shared.asArrayRef(), index);
     if (stageInPlace)
@@ -314,10 +333,12 @@ static LogicalResult rewriteMatmulToHmx(IRRewriter &rewriter,
                               info.rhsInterleaveDim);
 
   // The v79 target intrinsics currently expose only an f16
-  // accumulator conversion/read sequence.
+  // accumulator conversion/read sequence for f16 inputs.
   // TODO: Preserve full accumulator precision for f32 outputs.
   Value accumulatorRead = createVtcmEmpty(getHmxTileGridType(
-      batchShape, info.mUpperBound, info.nUpperBound, rewriter.getF16Type()));
+      batchShape, info.mUpperBound, info.nUpperBound,
+      isS8 ? Type(rewriter.getI32Type()) : Type(rewriter.getF16Type()), isS8,
+      HmxTileRole::Readout));
   auto hmxMatmul = IREE::Hexagon::TensorHmxMatmulOp::create(
       rewriter, loc, accumulatorRead.getType(), packedLhs, packedRhs,
       accumulatorRead, info.bias);

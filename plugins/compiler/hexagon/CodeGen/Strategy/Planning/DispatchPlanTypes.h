@@ -121,11 +121,17 @@ struct TargetInfo {
   int64_t hmxM = 32;
   int64_t hmxN = 32;
   int64_t hmxK = 32;
+  /// M of one i8 multiply; N and K are those of f16.
+  int64_t hmxS8M = 64;
   /// Bytes of one packed f16 HMX tile ([16, 32, 2]), which is also the size of
   /// a read-out tile.
   int64_t hmxTileBytes = 2048;
   /// Bytes of the HMX output config buffer.
   int64_t hmxConfigBytes = 2048;
+  /// Bytes of one packed i8 weight tile and of one i32 read-out tile. An i8
+  /// activation tile has hmxTileBytes.
+  int64_t hmxS8WeightTileBytes = 1024;
+  int64_t hmxS32ReadoutTileBytes = 8192;
 };
 
 /// User-controlled planning behavior.

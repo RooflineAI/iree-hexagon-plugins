@@ -34,6 +34,15 @@ inline constexpr llvm::StringLiteral kHmxMmaFn = "iree_hexagon_hmx_mma_f16";
 inline constexpr llvm::StringLiteral kHmxAccReadFn =
     "iree_hexagon_hmx_acc_read_f16";
 
+inline constexpr llvm::StringLiteral kHmxPackS8Fn = "iree_hexagon_hmx_pack_s8";
+inline constexpr llvm::StringLiteral kHmxUnpackS32Fn =
+    "iree_hexagon_hmx_unpack_s32_to_s32";
+inline constexpr llvm::StringLiteral kHmxAccClearS8Fn =
+    "iree_hexagon_hmx_acc_clear_s8";
+inline constexpr llvm::StringLiteral kHmxMmaS8Fn = "iree_hexagon_hmx_mma_s8";
+inline constexpr llvm::StringLiteral kHmxAccReadS32Fn =
+    "iree_hexagon_hmx_acc_read_s32";
+
 inline constexpr llvm::StringLiteral kHmxPackInPlaceFn =
     "iree_hexagon_hmx_pack_grid_in_place_f16";
 inline constexpr llvm::StringLiteral kHmxUnpackInPlaceFn =

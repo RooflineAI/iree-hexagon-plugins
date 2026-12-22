@@ -83,7 +83,7 @@ struct HmxUnpackKernelCall {
 /// - at least one batch and one tile per grid axis, and the grid covers
 ///   ceil(actual / tile extent) tiles on each axis;
 /// - with several batches, the destination grids are whole tiles apart
-///   (each stays 2048-byte aligned) and do not overlap.
+///   (each stays aligned to its tile size) and do not overlap.
 /// The source has no alignment or stride requirement beyond its element: the
 /// kernel reads rows at any address.
 std::optional<std::string>

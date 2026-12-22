@@ -333,7 +333,7 @@ LogicalResult verifyHmxPackContract(Operation *op, ShapedType sourceType,
   bool isS8 = sourceType.getElementType().isInteger(8);
   if (batchRank < 0 || (!isS8 && !sourceType.getElementType().isF16())) {
     return op->emitOpError(
-        "source must be a rank-2 f16 matrix or a rank-3 batch of them");
+        "source must be a rank-2 f16 or i8 matrix or a rank-3 batch of them");
   }
   HmxTileRole role =
       isHmxS8Weight(destType) ? HmxTileRole::Weight : HmxTileRole::Activation;
@@ -371,7 +371,7 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
                                       bool allowSingleTileAccumulator) {
   int64_t batchRank = getHmxBatchRank(lhsType, kHmxTileGridRank);
   if (batchRank < 0) {
-    return op->emitOpError("lhs must be a rank-5 f16 HMX tile grid or a "
+    return op->emitOpError("lhs must be a rank-5 f16 or i8 HMX tile grid or a "
                            "rank-6 batch of them");
   }
   bool isS8 = lhsType.getElementType().isInteger(8);

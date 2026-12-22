@@ -1430,29 +1430,22 @@ void iree_hexagon_hmx_acc_read_f16(_Float16 *output) {
 #define HMX_READOUT_PLANE_BYTES 2048u
 #define HMX_READOUT_PLANE_VECTORS 16u
 
-// Replaces v by its transpose as a 32 x 32 matrix of words. Each step moves one
-// bit of the vector index to the top of the lane index and the lowest lane bit
-// to the vector index, as in iree_hexagon_hmx_transpose_joined_rows.
+// One step of a transpose of 32 x 32 words, on the vectors `p` and `q`. It
+// moves one bit of the vector index to the top of the lane index and the lowest
+// lane bit to the vector index, as in iree_hexagon_hmx_transpose_joined_rows.
 static inline __attribute__((always_inline)) void
-iree_hexagon_hmx_transpose_words(HVX_Vector v[HMX_TILE]) {
-#pragma clang loop unroll(full)
-  for (uint32_t d = 1; d < HMX_TILE; d *= 2u) {
-#pragma clang loop unroll(full)
-    for (uint32_t p = 0; p < HMX_TILE; ++p) {
-      if (p & d)
-        continue;
-      HVX_VectorPair pair = Q6_W_vdeal_VVR(v[p + d], v[p], -4);
-      v[p] = Q6_V_lo_W(pair);
-      v[p + d] = Q6_V_hi_W(pair);
-    }
-  }
+iree_hexagon_hmx_transpose_step(HVX_Vector *p, HVX_Vector *q) {
+  HVX_VectorPair pair = Q6_W_vdeal_VVR(*q, *p, -4);
+  *p = Q6_V_lo_W(pair);
+  *q = Q6_V_hi_W(pair);
 }
 
 // Where the vectors of one packed grid go.
 typedef struct {
   uint8_t *base;
-  uint32_t tile_vectors; // Row groups per tile.
-  uint32_t groups;       // Row groups of all tile rows.
+  // Log2 of the row groups per tile, as Hexagon has no divide instruction.
+  uint32_t tile_shift;
+  uint32_t groups; // Row groups of all tile rows.
   uint32_t col_tiles;
   HVX_Vector flip; // XORed into every vector.
 } hmx_s8_grid_t;
@@ -1461,15 +1454,17 @@ typedef struct {
 static inline __attribute__((always_inline)) HVX_Vector *
 iree_hexagon_hmx_s8_grid_vector(const hmx_s8_grid_t *grid, uint32_t group,
                                 uint32_t col) {
-  uint32_t row = group / grid->tile_vectors;
-  uint32_t vector = group % grid->tile_vectors;
+  uint32_t row = group >> grid->tile_shift;
+  uint32_t vector = group & ((1u << grid->tile_shift) - 1u);
   return (HVX_Vector *)grid->base +
-         (row * grid->col_tiles + col) * grid->tile_vectors + vector;
+         ((row * grid->col_tiles + col) << grid->tile_shift) + vector;
 }
 
 // Loads `bytes` (0 to 128) at `p`, then zeros. Reads nothing for 0 bytes.
 static inline __attribute__((always_inline)) HVX_Vector
 iree_hexagon_hmx_load_s8_row(const int8_t *p, uint32_t bytes) {
+  if (bytes == HMX_VECTOR_BYTES)
+    return *(const HVX_UVector *)p;
   if (bytes == 0u)
     return Q6_V_vzero();
   return iree_hexagon_hmx_load_padded_row((const uint8_t *)p, bytes,
@@ -1482,41 +1477,118 @@ iree_hexagon_hmx_remaining(uint32_t extent, uint32_t start, uint32_t most) {
   return left < most ? left : most;
 }
 
+// Packs `groups` row groups of up to four tiles, which start at `dest`. With
+// `whole`, the source has all their rows and 128 columns.
+static inline __attribute__((always_inline)) void
+iree_hexagon_hmx_pack_s8_row_tiles(HVX_Vector *dest, uint32_t tile_vectors,
+                                   uint32_t tiles, const int8_t *source,
+                                   uint32_t stride, uint32_t rows,
+                                   uint32_t bytes, HVX_Vector flip,
+                                   bool whole) {
+  for (uint32_t group = 0; group < tile_vectors; ++group) {
+    HVX_Vector r[HMX_S8_GROUP];
+#pragma clang loop unroll(full)
+    for (uint32_t s = 0; s < HMX_S8_GROUP; ++s) {
+      // Do not form addresses of rows and columns that are not there.
+      const uint32_t row = group * HMX_S8_GROUP + s;
+      bool valid = whole || (row < rows && bytes != 0u);
+      r[s] = valid ? iree_hexagon_hmx_load_s8_row(source + (size_t)row * stride,
+                                                  whole ? 128u : bytes)
+                   : Q6_V_vzero();
+    }
+    HVX_VectorPair even = Q6_W_vshuff_VVR(r[2], r[0], -1);
+    HVX_VectorPair odd = Q6_W_vshuff_VVR(r[3], r[1], -1);
+    HVX_VectorPair low = Q6_W_vshuff_VVR(Q6_V_lo_W(odd), Q6_V_lo_W(even), -1);
+    HVX_VectorPair high = Q6_W_vshuff_VVR(Q6_V_hi_W(odd), Q6_V_hi_W(even), -1);
+    dest[group] = Q6_V_vxor_VV(Q6_V_lo_W(low), flip);
+    if (tiles > 1u)
+      dest[tile_vectors + group] = Q6_V_vxor_VV(Q6_V_hi_W(low), flip);
+    if (tiles > 2u)
+      dest[2u * tile_vectors + group] = Q6_V_vxor_VV(Q6_V_lo_W(high), flip);
+    if (tiles > 3u)
+      dest[3u * tile_vectors + group] = Q6_V_vxor_VV(Q6_V_hi_W(high), flip);
+  }
+}
+
 // Packs [rows][cols]: interleaves four rows, 128 columns (four tiles) at a
 // time.
 static void iree_hexagon_hmx_pack_s8_rows(const hmx_s8_grid_t *grid,
                                           const int8_t *source, uint32_t stride,
                                           uint32_t rows, uint32_t cols) {
-  for (uint32_t group = 0; group < grid->groups; ++group) {
+  const uint32_t tile_vectors = 1u << grid->tile_shift;
+  const uint32_t tile_rows = tile_vectors * HMX_S8_GROUP;
+  for (uint32_t group = 0; group < grid->groups; group += tile_vectors) {
     const uint32_t row = group * HMX_S8_GROUP;
     const uint32_t valid_rows =
-        iree_hexagon_hmx_remaining(rows, row, HMX_S8_GROUP);
+        iree_hexagon_hmx_remaining(rows, row, tile_rows);
     for (uint32_t tile = 0; tile < grid->col_tiles; tile += 4u) {
       const uint32_t col = tile * HMX_TILE;
       const uint32_t bytes =
           iree_hexagon_hmx_remaining(cols, col, HMX_VECTOR_BYTES);
-      HVX_Vector r[HMX_S8_GROUP];
-#pragma clang loop unroll(full)
-      for (uint32_t s = 0; s < HMX_S8_GROUP; ++s) {
-        // Do not form addresses of rows and columns that are not there.
-        bool valid = s < valid_rows && bytes != 0u;
-        r[s] = valid ? iree_hexagon_hmx_load_s8_row(
-                           source + (size_t)(row + s) * stride + col, bytes)
-                     : Q6_V_vzero();
-      }
-      HVX_VectorPair even = Q6_W_vshuff_VVR(r[2], r[0], -1);
-      HVX_VectorPair odd = Q6_W_vshuff_VVR(r[3], r[1], -1);
-      HVX_VectorPair low = Q6_W_vshuff_VVR(Q6_V_lo_W(odd), Q6_V_lo_W(even), -1);
-      HVX_VectorPair high =
-          Q6_W_vshuff_VVR(Q6_V_hi_W(odd), Q6_V_hi_W(even), -1);
-      const HVX_Vector packed[4] = {Q6_V_lo_W(low), Q6_V_hi_W(low),
-                                    Q6_V_lo_W(high), Q6_V_hi_W(high)};
       const uint32_t tiles =
           iree_hexagon_hmx_remaining(grid->col_tiles, tile, 4u);
-      for (uint32_t t = 0; t < tiles; ++t)
-        *iree_hexagon_hmx_s8_grid_vector(grid, group, tile + t) =
-            Q6_V_vxor_VV(packed[t], grid->flip);
+      HVX_Vector *dest = iree_hexagon_hmx_s8_grid_vector(grid, group, tile);
+      const bool any = valid_rows != 0u && bytes != 0u;
+      const int8_t *from = any ? source + (size_t)row * stride + col : source;
+      if (valid_rows == tile_rows && bytes == HMX_VECTOR_BYTES && tiles == 4u)
+        iree_hexagon_hmx_pack_s8_row_tiles(dest, tile_vectors, 4u, from, stride,
+                                           tile_rows, bytes, grid->flip,
+                                           /*whole=*/true);
+      else
+        iree_hexagon_hmx_pack_s8_row_tiles(dest, tile_vectors, tiles, from,
+                                           stride, valid_rows, bytes,
+                                           grid->flip, /*whole=*/false);
     }
+  }
+}
+
+// Transposes 32 stored rows of 128 bytes as words, and writes the vectors 8i to
+// 8i + 7 of the result to dest[i]. With `whole`, all the rows are there and
+// have 128 bytes.
+//
+// All 32 vectors do not fit into the registers: the first pass does three of
+// the five steps on eight vectors at a time, the second the other two on four.
+static inline __attribute__((always_inline)) void
+iree_hexagon_hmx_pack_s8_words(HVX_Vector *const dest[4], const int8_t *source,
+                               uint32_t stride, uint32_t rows, uint32_t bytes,
+                               HVX_Vector flip, bool whole) {
+  HVX_Vector half[HMX_TILE];
+  for (uint32_t first = 0; first < HMX_TILE; first += 8u) {
+    HVX_Vector v[8];
+#pragma clang loop unroll(full)
+    for (uint32_t i = 0; i < 8u; ++i) {
+      bool valid = whole || (first + i < rows && bytes != 0u);
+      v[i] = valid ? iree_hexagon_hmx_load_s8_row(source + (size_t)(first + i) *
+                                                               stride,
+                                                  whole ? 128u : bytes)
+                   : Q6_V_vzero();
+    }
+#pragma clang loop unroll(full)
+    for (uint32_t i = 0; i < 8u; i += 2u)
+      iree_hexagon_hmx_transpose_step(&v[i], &v[i + 1u]);
+#pragma clang loop unroll(full)
+    for (uint32_t i = 0; i < 8u; i += 4u) {
+      iree_hexagon_hmx_transpose_step(&v[i], &v[i + 2u]);
+      iree_hexagon_hmx_transpose_step(&v[i + 1u], &v[i + 3u]);
+    }
+#pragma clang loop unroll(full)
+    for (uint32_t i = 0; i < 4u; ++i)
+      iree_hexagon_hmx_transpose_step(&v[i], &v[i + 4u]);
+#pragma clang loop unroll(full)
+    for (uint32_t i = 0; i < 8u; ++i)
+      half[first + i] = v[i];
+  }
+  for (uint32_t i = 0; i < 8u; ++i) {
+    HVX_Vector a = half[i], b = half[i + 8u];
+    HVX_Vector c = half[i + 16u], d = half[i + 24u];
+    iree_hexagon_hmx_transpose_step(&a, &b);
+    iree_hexagon_hmx_transpose_step(&c, &d);
+    iree_hexagon_hmx_transpose_step(&a, &c);
+    iree_hexagon_hmx_transpose_step(&b, &d);
+    dest[0][i] = Q6_V_vxor_VV(a, flip);
+    dest[1][i] = Q6_V_vxor_VV(b, flip);
+    dest[2][i] = Q6_V_vxor_VV(c, flip);
+    dest[3][i] = Q6_V_vxor_VV(d, flip);
   }
 }
 
@@ -1527,6 +1599,7 @@ static void iree_hexagon_hmx_pack_s8_transposed(const hmx_s8_grid_t *grid,
                                                 const int8_t *source,
                                                 uint32_t stride, uint32_t rows,
                                                 uint32_t cols) {
+  HVX_Vector unused[8]; // Takes the vectors past the end of the grid.
   for (uint32_t tile = 0; tile < grid->col_tiles; ++tile) {
     const uint32_t col = tile * HMX_TILE;
     const uint32_t valid_cols = iree_hexagon_hmx_remaining(cols, col, HMX_TILE);
@@ -1534,19 +1607,20 @@ static void iree_hexagon_hmx_pack_s8_transposed(const hmx_s8_grid_t *grid,
       const uint32_t row = group * HMX_S8_GROUP;
       const uint32_t bytes =
           iree_hexagon_hmx_remaining(rows, row, HMX_VECTOR_BYTES);
-      HVX_Vector v[HMX_TILE];
-      for (uint32_t c = 0; c < HMX_TILE; ++c) {
-        bool valid = c < valid_cols && bytes != 0u;
-        v[c] = valid ? iree_hexagon_hmx_load_s8_row(
-                           source + (size_t)(col + c) * stride + row, bytes)
-                     : Q6_V_vzero();
-      }
-      iree_hexagon_hmx_transpose_words(v);
-      const uint32_t groups =
-          iree_hexagon_hmx_remaining(grid->groups, group, HMX_TILE);
-      for (uint32_t g = 0; g < groups; ++g)
-        *iree_hexagon_hmx_s8_grid_vector(grid, group + g, tile) =
-            Q6_V_vxor_VV(v[g], grid->flip);
+      HVX_Vector *dest[4];
+      for (uint32_t i = 0; i < 4u; ++i)
+        dest[i] =
+            group + 8u * i < grid->groups
+                ? iree_hexagon_hmx_s8_grid_vector(grid, group + 8u * i, tile)
+                : unused;
+      const bool any = valid_cols != 0u && bytes != 0u;
+      const int8_t *from = any ? source + (size_t)col * stride + row : source;
+      if (valid_cols == HMX_TILE && bytes == HMX_VECTOR_BYTES)
+        iree_hexagon_hmx_pack_s8_words(dest, from, stride, HMX_TILE, bytes,
+                                       grid->flip, /*whole=*/true);
+      else
+        iree_hexagon_hmx_pack_s8_words(dest, from, stride, valid_cols, bytes,
+                                       grid->flip, /*whole=*/false);
     }
   }
 }
@@ -1566,9 +1640,12 @@ static void iree_hexagon_hmx_write_s8_configs(HVX_Vector *dest,
                                                       0x0400u};
   const HVX_Vector ones = Q6_Vb_vsplat_R(1);
   HVX_Vector sum = Q6_V_vzero();
-  for (uint32_t group = 0; group < grid->groups; ++group)
-    sum = Q6_Vw_vrmpyacc_VwVubVb(
-        sum, ones, *iree_hexagon_hmx_s8_grid_vector(grid, group, col));
+  for (uint32_t group = 0; group < grid->groups; group += 8u) {
+    const HVX_Vector *tile = iree_hexagon_hmx_s8_grid_vector(grid, group, col);
+#pragma clang loop unroll(full)
+    for (uint32_t i = 0; i < 8u; ++i)
+      sum = Q6_Vw_vrmpyacc_VwVubVb(sum, ones, tile[i]);
+  }
   HVX_Vector bias = Q6_Vw_vsub_VwVw(Q6_V_vzero(), Q6_Vw_vasl_VwR(sum, 7));
   for (uint32_t plane = 0; plane < HMX_READOUT_PLANES; ++plane) {
     dest[2u * plane] = Q6_V_vsplat_R(scales[plane]);
@@ -1592,8 +1669,9 @@ void iree_hexagon_hmx_pack_s8(int8_t *dest, const int8_t *source,
                                   : IREE_HEXAGON_HMX_S8_ACTIVATION_TILE_BYTES;
   HMX_ASSUME_ALIGNED(dest, tile_bytes);
   hmx_s8_grid_t grid;
-  grid.tile_vectors = tile_bytes / HMX_VECTOR_BYTES;
-  grid.groups = data_tiles * grid.tile_vectors;
+  grid.tile_shift = weight ? 3u : 4u;
+  assert_assume(tile_bytes == HMX_VECTOR_BYTES << grid.tile_shift);
+  grid.groups = data_tiles << grid.tile_shift;
   grid.col_tiles = col_tiles;
   grid.flip = weight ? Q6_V_vzero() : Q6_Vb_vsplat_R(0x80);
   for (uint32_t batch = 0; batch < batch_count; ++batch) {

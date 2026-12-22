@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from integration_tests.modeltree.spec import GenerationTurnSpec, Tolerances
 from integration_tests.stages.artifacts import GenerationReference, GenerationTurn
 
 
@@ -185,9 +186,8 @@ def check_generation(
     prompt_ids: Sequence[tuple[int, ...]],
     tokens: Sequence[tuple[int, ...]],
     prefill_logits_files: Sequence[Path | None],
-    atol: float,
-    rtol: float,
-    max_relative_l2_percent: float | None = None,
+    tolerances: Tolerances,
+    turn_specs: Sequence[GenerationTurnSpec],
 ) -> None:
     """Assert iree-run-llm tokenized the prompts and generated as the
     reference, for each prompt in turn.
@@ -212,7 +212,7 @@ def check_generation(
             f"iree-run-llm wrote prefill logits of {len(prefill_logits_files)} "
             f"of the {count} prompts; see its log"
         )
-    for index, turn in enumerate(reference.turns):
+    for index, (turn, spec) in enumerate(zip(reference.turns, turn_specs, strict=True)):
         where = f"prompt {index + 1}: " if count > 1 else ""
         try:
             _check_generation_turn(
@@ -220,9 +220,8 @@ def check_generation(
                 prompt_ids[index],
                 tokens[index],
                 prefill_logits_files[index],
-                atol,
-                rtol,
-                max_relative_l2_percent,
+                tolerances,
+                spec.image_logit_tolerances,
             )
         except AccuracyError as err:
             raise AccuracyError(f"{where}{err}") from err
@@ -234,9 +233,8 @@ def _check_generation_turn(
     prompt_ids: tuple[int, ...],
     tokens: tuple[int, ...],
     prefill_logits_file: Path | None,
-    atol: float,
-    rtol: float,
-    max_relative_l2_percent: float | None,
+    tolerances: Tolerances,
+    image_logit_tolerances: Tolerances | None = None,
 ) -> None:
     """`check_generation` of one prompt."""
     if prompt_ids != reference.prompt_ids:
@@ -257,31 +255,37 @@ def _check_generation_turn(
     length = reference.prefill_length
     expected_logits = expected_logits[:, :length]
     actual_logits = actual_logits[:, :length]
-    what = f"the {length} prefilled positions"
-    if reference.image_token_id is not None:
-        # The logits at the image tokens predict nothing: generation reads
-        # those after the last position only. They are also where the vision
-        # encoder's error shows most. gemma-3-4b-it, with the device's image
-        # embeddings 0.96% off: 6.6% at the image tokens and 0.73% at the
-        # text, of which the language model on the device adds 0.37%.
-        image = reference.image_token_id
-        keep = np.array([token != image for token in reference.prompt_ids])
-        if length > len(reference.prompt_ids):
-            keep = np.concatenate([[True], keep])
-        expected_logits = expected_logits[:, keep]
-        actual_logits = actual_logits[:, keep]
-        what = f"the {int(keep.sum())} prefilled positions that are not image tokens"
-    comparison = compare_arrays(
-        f"prefill logits of {what}",
-        expected_logits,
-        actual_logits,
-        atol=atol,
-        rtol=rtol,
-    )
-    print(comparison.report)
-    failure = _failure(comparison, atol, rtol, max_relative_l2_percent)
-    if failure is not None:
-        raise AccuracyError(failure)
+    if not np.isfinite(expected_logits).all() or not np.isfinite(actual_logits).all():
+        raise AccuracyError("non-finite prefill logits at a real prompt position")
+
+    def check(rows: slice | np.ndarray, label: str, bounds: Tolerances) -> None:
+        comparison = compare_arrays(
+            f"prefill logits of {label}",
+            expected_logits[:, rows],
+            actual_logits[:, rows],
+            atol=bounds.atol,
+            rtol=bounds.rtol,
+        )
+        print(comparison.report)
+        failure = _failure(
+            comparison, bounds.atol, bounds.rtol, bounds.relative_l2_percent
+        )
+        if failure is not None:
+            raise AccuracyError(failure)
+
+    if image_logit_tolerances is None:
+        check(slice(None), f"the {length} prefilled positions", tolerances)
+    else:
+        if reference.image_token_id is None:
+            raise AccuracyError("image logit check requires an image token id")
+        # A continuation also prefills the preceding turn's last generated token.
+        image = np.zeros(length, dtype=bool)
+        image[-len(prompt_ids) :] = np.asarray(prompt_ids) == reference.image_token_id
+        if not image.any() or image.all():
+            raise AccuracyError("expected both image and text positions in prefill")
+        check(~image, f"{(~image).sum()} text positions", tolerances)
+        check(image, f"{image.sum()} image positions", image_logit_tolerances)
+
     if len(tokens) != len(reference.tokens):
         raise AccuracyError(
             f"generated {len(tokens)} tokens, the reference "

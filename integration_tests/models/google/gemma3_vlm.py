@@ -44,9 +44,9 @@ class _ResidualRMSNorm(Gemma3RMSNorm):
 def scale_residual(language_model: torch.nn.Module) -> None:
     """Carry the residual stream divided by `RESIDUAL_SCALE`.
 
-    Every read of the residual goes through an RMSNorm, which is
-    scale-invariant, so only what writes into it changes: the embedding scale
-    and the two post-norms of each layer. The image embeddings, which replace
+    RMSNorm largely cancels the scale on each read. Its fixed epsilon is
+    effectively 64 times larger when the input is divided by eight. Scale
+    writes at the embedding and both post-norms. Image embeddings, which replace
     token embeddings, are divided by it in `vision_encoder`.
     """
     language_model.embed_tokens.embed_scale /= RESIDUAL_SCALE
@@ -57,8 +57,10 @@ def scale_residual(language_model: torch.nn.Module) -> None:
 
 class _PatchLinear(torch.nn.Module):
     # SigLIP's patch embedding, Conv2d(C, D, kernel=p, stride=p), as patches
-    # times a [D, C*p*p] matrix, with the conv's [N, D, H/p, W/p] output. The
-    # device runs this one conv in 45 s, the matmul in well under a second.
+    # times a [D, C*p*p] matrix, with the conv's [N, D, H/p, W/p] output.
+    # The original stride-14 convolution compiles, but increases vision time
+    # from 170 s to 213 s on the test image. Different f16 accumulation
+    # orders can change the embeddings. Check against the original in f32.
     def __init__(self, conv: torch.nn.Conv2d) -> None:
         super().__init__()
         self.patch_size = conv.kernel_size[0]
@@ -82,9 +84,10 @@ class _PatchLinear(torch.nn.Module):
 
 def _pad_mlp(mlp: torch.nn.Module, multiple: int = 128) -> None:
     # Pads the MLP's intermediate size with zero units: gelu(0) = 0 and fc2
-    # gets zero weights there, so the output is unchanged. SigLIP's 4304
-    # (16 * 269) makes fc1's matmul 15x slower than fc2's on the device;
-    # 4352 runs at fc2's speed.
+    # gets zero weights there. SigLIP's original width of 4304 compiles
+    # but is poorly aligned for the device matmuls. Padding to 4352 cuts
+    # vision time from 193 s to 170 s with identical device embeddings on
+    # the test image.
     fc1, fc2 = mlp.fc1, mlp.fc2
     size = fc1.out_features
     padded = size + (-size % multiple)
@@ -104,7 +107,7 @@ def _pad_mlp(mlp: torch.nn.Module, multiple: int = 128) -> None:
 
 
 def _speed_up_vision_tower(vision_tower: torch.nn.Module) -> None:
-    """Rewrites two parts of SigLIP that the device runs slowly; exact."""
+    """Use faster, mathematically equivalent SigLIP operations."""
     vision = getattr(vision_tower, "vision_model", vision_tower)
     embeddings = vision.embeddings
     embeddings.patch_embedding = _PatchLinear(embeddings.patch_embedding)

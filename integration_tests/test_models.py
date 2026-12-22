@@ -258,9 +258,8 @@ def _run_generation(
             prompt_ids=generation.prompt_ids,
             tokens=generation.tokens,
             prefill_logits_files=generation.prefill_logits_files,
-            atol=model_spec.tolerances.atol,
-            rtol=model_spec.tolerances.rtol,
-            max_relative_l2_percent=model_spec.tolerances.relative_l2_percent,
+            tolerances=model_spec.tolerances,
+            turn_specs=model_spec.generation,
         )
     except AccuracyError as err:
         return Outcome(Status.ACCURACY_FAILURE, f"{err}\n{generation.describe()}")

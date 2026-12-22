@@ -290,11 +290,15 @@ end. Its prompt token ids are checked against the reference's, so they check
 its chat template and image token expansion. It also writes the vision
 results out (`--vision_output_prefix`), and the test checks them first, against the eager
 encoder's within the prompt's `vision_tolerances` (default: atol 0.2, rtol
-0.05, 1% relative L2), so an encoder error shows as such. Then the
-generation is checked as above, except that the prefill logits at the image
-tokens are left out: they predict nothing, and the encoder's error dominates
-them. The other prefill logits carry the encoder's error as well as the
-language model's, which the entry's `tolerances` allow for.
+0.05, 1% relative L2), so an encoder error shows as such. Image embeddings
+affect attention, the KV cache and subsequent tokens. Generation samples the
+last real prefill position first, but the test checks finite values and
+compares logits at **every** real position, including image tokens. Padding
+is excluded. By default the entry's `tolerances` apply to the whole prompt.
+If encoder error is amplified at image positions, a prompt can specify
+`image_logit_tolerances`. The test then checks image and text rows separately,
+using the entry's original limits for text. Justify both sets of limits with
+measurements and keep the independent vision and generated-token checks.
 
 The log has the text and, under `generation timings:`, the time of the whole
 `iree-run-llm` run (`generate`) and its own times of `prefill` and of one

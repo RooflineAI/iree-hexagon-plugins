@@ -1,0 +1,4 @@
+<bos>{turn}
+{begin}<start_of_turn>user
+{media}{prompt}<end_of_turn>
+<start_of_turn>model

@@ -6,10 +6,13 @@
 
 import torch
 
+from integration_tests.models.quantization import quantize_int8
+
 
 def get_model() -> torch.nn.Module:
     torch.manual_seed(0)
     # A child module, as torchao does not unwrap the weight of a root Linear.
-    return torch.nn.Sequential(
+    model = torch.nn.Sequential(
         torch.nn.Linear(1024, 1024, bias=False, dtype=torch.float16)
     )
+    return quantize_int8(model)

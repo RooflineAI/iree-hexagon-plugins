@@ -116,11 +116,11 @@ _MODEL_ID = "HuggingFaceTB/SmolLM2-135M"
 _REVISION = "93efa2f097d58c2a74874c7e644dbc9b0cee75a2"
 ```
 
-`quantization: int8_dynamic_activation_int8_weight` quantizes the linear layers
-with torchao before the export: i8 weights with one scale per output channel, and
-activations quantized to i8 at runtime. The torch reference is the quantized
-model too, so the tolerances cover only the compiler's error, not the loss of
-accuracy from quantizing.
+A `get_model()` that returns `quantize_int8(model)` (`models/quantization.py`)
+has its linear layers quantized with torchao: i8 weights with one scale per
+output channel, and activations quantized to i8 at runtime. The torch reference
+is the quantized model too, so the tolerances cover only the compiler's error,
+not the loss of accuracy from quantizing.
 
 Each model is compiled once (with VTCM tiling and HMX, which are always on) and
 run on the device once per run case, a runtime

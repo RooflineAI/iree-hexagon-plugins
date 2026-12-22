@@ -7,7 +7,6 @@
 # Qwen/Qwen3-8B with its linear layers in int8 (weights per output channel,
 # activations quantized at runtime). Two of the 36 layers, see model.py.
 dtype: float16
-quantization: int8_dynamic_activation_int8_weight
 inputs:
   - shape: [1, 128]
     dtype: int64

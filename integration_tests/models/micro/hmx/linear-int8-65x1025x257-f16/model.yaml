@@ -5,7 +5,6 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 dtype: float16
-quantization: int8_dynamic_activation_int8_weight
 inputs:
   - {shape: [65, 1025], dtype: float16, generator: normal, seed: 0}
 run_cases: [parallel-debug-malloc]

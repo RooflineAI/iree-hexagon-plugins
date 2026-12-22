@@ -7,6 +7,8 @@
 import torch
 from transformers import AutoModelForCausalLM
 
+from integration_tests.models.quantization import quantize_int8
+
 _MODEL_ID = "Qwen/Qwen3-8B"
 _REVISION = "b968826d9c46dd6066d109eabc6255188de91218"
 
@@ -25,4 +27,4 @@ def get_model() -> torch.nn.Module:
     # uniformly f16 module or the reference and the compiled module disagree on
     # dtypes.
     model.to(dtype=torch.float16)
-    return model
+    return quantize_int8(model)

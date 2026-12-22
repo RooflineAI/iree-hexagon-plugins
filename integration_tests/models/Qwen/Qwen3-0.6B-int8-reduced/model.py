@@ -9,6 +9,8 @@
 import torch
 from transformers import AutoModelForCausalLM
 
+from integration_tests.models.quantization import quantize_int8
+
 _MODEL_ID = "Qwen/Qwen3-0.6B"
 _REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"
 
@@ -30,4 +32,4 @@ def get_model() -> torch.nn.Module:
     model.model.layers = model.model.layers[:2]
     model.config.num_hidden_layers = 2
     model.config.layer_types = model.config.layer_types[:2]
-    return model
+    return quantize_int8(model)

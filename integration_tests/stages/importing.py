@@ -42,9 +42,8 @@ the MLIR asks the device for the same precision the reference had:
 Everything else runs in the model dtype. The device numbers behind each
 choice are in the docstrings of these functions.
 
-Quantization. With `quantization:` in model.yaml, torchao quantizes the linear
-layers right after the model is loaded (`quantize_model`), so the eager
-reference is the quantized model too.
+Quantization. A `get_model()` that quantizes (`models/quantization.py`) returns
+the quantized model, so the eager reference is quantized too.
 """
 
 from __future__ import annotations
@@ -58,6 +57,7 @@ from typing import Any
 
 import numpy as np
 import torch
+import torchao.quantization  # noqa: F401 - defines torch.ops.torchao
 from iree.turbine import aot
 from iree.turbine.aot import current_aot_decompositions
 from torch._decomp import get_decompositions
@@ -65,6 +65,7 @@ from torch._export.utils import (
     _collect_all_valid_cia_ops_for_aten_namespace,
     _get_decomp_for_cia,
 )
+from torch._inductor.decomposition import decompositions as inductor_decompositions
 
 from integration_tests.models.kv_cache.llm import KvCacheLM
 from integration_tests.modeltree.spec import (
@@ -101,6 +102,14 @@ _TORCH_DTYPES: dict[str, torch.dtype] = {
     "int32": torch.int32,
     "bool": torch.bool,
 }
+
+# torchao's quantization ops, in a model from `models/quantization.py`.
+# iree-turbine imports them as generic torch.operator, which torch-to-iree
+# cannot legalize.
+_TORCHAO_OPS = (
+    torch.ops.torchao.choose_qparams_affine.default,
+    torch.ops.torchao.quantize_affine.default,
+)
 
 # Ops that must be decomposed before the importer sees them, because torch-mlir
 # either cannot lower them or lowers them badly.
@@ -154,12 +163,8 @@ DEFAULT_DECOMPOSITIONS = [
     _aten.upsample_bicubic2d,
     _aten.upsample_bilinear2d,
     _aten.upsample_nearest2d,
+    *_TORCHAO_OPS,
 ]
-
-# torchao's quantization ops, for a model with `quantization:`. iree-turbine
-# imports them as generic torch.operator, which torch-to-iree cannot legalize.
-# Resolved by name, as they exist only once torchao is imported.
-_TORCHAO_DECOMPOSITIONS = ("choose_qparams_affine", "quantize_affine")
 
 # Recorded in the manifest beside every import, so that "which decompositions
 # produced this MLIR" is answerable after the fact.
@@ -172,7 +177,6 @@ def manifest(spec: ModelSpec, externalize: bool = False) -> dict[str, Any]:
         "model": spec.name,
         "weights": "external" if externalize else "embedded",
         "dtype": spec.dtype,
-        "quantization": spec.quantization,
         "inputs": [dataclasses.asdict(entry) for entry in spec.inputs],
         "decompositions": list(DECOMPOSITION_NAMES),
         "versions": _tool_versions(),
@@ -286,7 +290,7 @@ def model_dtype_attention(
 def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
     """A decomposition table that actually covers `ops`.
 
-    Three sources, because none alone is enough:
+    Four sources, because none alone is enough:
 
       * iree-turbine's own default table, which is what `aot.export` would have
         applied on its own.
@@ -294,7 +298,9 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
         (`aten.new_ones`, `aten._safe_softmax`);
       * `_get_decomp_for_cia(op)` for CompositeImplicitAutograd ops, which have
         no registry entry but do have an implementation the exporter can be told
-        to inline (`aten.conv2d.default`, `aten.__and__.Tensor`).
+        to inline (`aten.conv2d.default`, `aten.__and__.Tensor`);
+      * torch inductor's table for `_TORCHAO_OPS`: torchao registers their
+        decompositions only there.
 
     `aten.scaled_dot_product_attention` is the exception: it decomposes to
     `model_dtype_attention`, not torch's f32 math kernel. `aten.silu` and
@@ -307,6 +313,8 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
     for op in ops:
         if op in cia_ops:
             table[op] = _get_decomp_for_cia(op)
+        elif op in _TORCHAO_OPS:
+            table[op] = inductor_decompositions[op]
     if _aten.scaled_dot_product_attention.default in ops:
         table[_aten.scaled_dot_product_attention.default] = model_dtype_attention
     if _aten.silu.default in ops:
@@ -347,37 +355,6 @@ def load_model(spec: ModelSpec) -> torch.nn.Module:
     model = module.get_model()
     model.eval()
     return model
-
-
-def quantize_model(spec: ModelSpec, model: torch.nn.Module) -> None:
-    """Quantize the model's linear layers in place, as `quantization:` says.
-
-    int8_dynamic_activation_int8_weight: int8 weights, symmetric per output
-    channel, and int8 activations, symmetric per token and quantized at runtime
-    inside the exported graph. The matmul is int8 x int8 -> int32.
-    """
-    if spec.quantization is None:
-        return
-    # Imported here: only quantized models need torchao.
-    from torchao.quantization import Int8DynamicActivationInt8WeightConfig, quantize_
-    from torchao.utils import unwrap_tensor_subclass
-
-    assert spec.quantization == "int8_dynamic_activation_int8_weight"
-    quantize_(model, Int8DynamicActivationInt8WeightConfig())
-    # Store each quantized weight as its plain int8 and scale tensors: a
-    # weights archive cannot hold torchao's tensor subclasses.
-    unwrap_tensor_subclass(model)
-
-
-def quantization_decompositions(spec: ModelSpec) -> dict[Any, Any]:
-    """The decompositions a quantized model needs on top of
-    `build_decomposition_table`; empty for the others."""
-    if spec.quantization is None:
-        return {}
-    from torch._inductor.decomposition import decompositions
-
-    ops = [getattr(torch.ops.torchao, n).default for n in _TORCHAO_DECOMPOSITIONS]
-    return {op: decompositions[op] for op in ops}
 
 
 def _resolve_high(input_spec: InputSpec, model: torch.nn.Module) -> int:
@@ -537,7 +514,6 @@ def import_model(
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     model = load_model(spec)
-    quantize_model(spec, model)
     inputs = generate_inputs(spec, model)
     if isinstance(model, KvCacheLM):
         return _import_kv_cache(
@@ -581,7 +557,7 @@ def import_model(
     exported_program = torch.export.export(model, args=inputs, strict=False)
     check_attention_ops(exported_program)
     exported_program = exported_program.run_decompositions(
-        build_decomposition_table(ops) | quantization_decompositions(spec)
+        build_decomposition_table(ops)
     )
     # aot.export takes the decomposed program from here; iree-turbine still
     # applies its own default table on top, which is where the batch-norm and
@@ -700,7 +676,7 @@ def _import_kv_cache(
     # export_program applies only iree-turbine's default table; apply the
     # suite's, as the single-function import does.
     ops = decompositions if decompositions is not None else DEFAULT_DECOMPOSITIONS
-    table = build_decomposition_table(ops) | quantization_decompositions(spec)
+    table = build_decomposition_table(ops)
     for program in builder.programs.values():
         check_attention_ops(program.target)
         program.target = program.target.run_decompositions(table)

@@ -9,7 +9,8 @@
 KvCacheLM (models/kv_cache/llm.py) around the multimodal model, which the text
 prompts never send an image to. The residual stream is carried divided by
 _RESIDUAL_SCALE, as in google/gemma-3-4b-it/model.py, because in f16 it
-would overflow (peak |x| about 101k in f32).
+would overflow (peak |x| about 101k in f32). RMSNorm largely cancels the scale
+on each read. Its fixed epsilon is effectively 64 times larger at this scale.
 """
 
 from pathlib import Path

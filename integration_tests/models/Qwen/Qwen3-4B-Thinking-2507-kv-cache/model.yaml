@@ -6,8 +6,7 @@
 
 # Qwen/Qwen3-4B-Thinking-2507 exported for token generation (see
 # models/kv_cache/llm.py): `prefill` on the prompt, and `decode` of the next token
-# against prefill's KV cache, both with dynamic sequence lengths. Tolerances
-# as for Qwen/Qwen3-4B-kv-cache.
+# against prefill's KV cache, both with dynamic sequence lengths.
 dtype: float16
 inputs:
   # The prompt: a multiple of 32 tokens (block_seq_stride), at least two

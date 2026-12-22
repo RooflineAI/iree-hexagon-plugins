@@ -324,6 +324,11 @@ def HexagonVectorShapeCastLoweringPass :
   let summary = "Pass to lower vector.shape_cast ops.";
 }
 
+def HexagonSimplifyLinalgBodiesPass :
+    InterfacePass<"iree-hexagon-simplify-linalg-bodies", "mlir::FunctionOpInterface"> {
+  let summary = "Simplifies index and boolean arithmetic in linalg bodies that prevents good vectorization.";
+}
+
 def HexagonVectorizeCopiesPass :
     InterfacePass<"iree-hexagon-vectorize-copies", "mlir::FunctionOpInterface"> {
   let summary = "Rewrites memref.copy of a few whole native vectors into vector transfers.";

@@ -13,7 +13,7 @@
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=2633727 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-select-lowering-strategy,iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EDGE,BELOW
-// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=471040 \
+// RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=86016 \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline,iree-hexagon-translation-pipeline)))' \
 // RUN:   --mlir-print-ir-after=iree-hexagon-annotate-dispatch-resources %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=SLOTS
 // RUN: iree-opt --split-input-file --mlir-disable-threading --iree-hexagon-report-hmx-vtcm --iree-hexagon-hmx-vtcm-tile-budget-bytes=1048576 \
@@ -219,20 +219,20 @@ hal.executable private @partial_n_executable {
 // CHECK: vtcm_bytes = [[ESTIMATE]]>
 // CHECK-DAG: hexagonmem.alloc() : memref<128x32x64xf16, 1>
 
-// A batch tile and an N tile give two nested staging loops. The inner
+// Batch, M and N tiles give three nested staging loops. The inner
 // loop's rank-three copies stay synchronous, which also prevents outer
 // prefetch. At this budget both the selected tile and pack placement are
 // pinned: the total includes one slot each for A, B and the narrow output.
-// SLOTS-LABEL: HMX VTCM plan @transpose_and_narrow tile=[8, 128, 32, 128]
-// SLOTS: staged operand 0: 1 x 262144
-// SLOTS: staged operand 1: 1 x 65536
-// SLOTS: staged operand 2: 0 x 131072
-// SLOTS: consumer output: 1 x 65536
+// SLOTS-LABEL: HMX VTCM plan @transpose_and_narrow tile=[2, 64, 32, 128]
+// SLOTS: staged operand 0: 1 x 32768
+// SLOTS: staged operand 1: 1 x 16384
+// SLOTS: staged operand 2: 0 x 16384
+// SLOTS: consumer output: 1 x 8192
 // SLOTS: packed A: 8192
-// SLOTS: packed B: 65536
-// SLOTS: estimated VTCM bytes: 471040
+// SLOTS: packed B: 16384
+// SLOTS: estimated VTCM bytes: 86016
 // SLOTS: hal.executable.export public @transpose_and_narrow
-// SLOTS: vtcm_bytes = 471040>
+// SLOTS: vtcm_bytes = 86016>
 
 // At 1 MiB the search can spend the released slots on a different pack
 // placement. Check the allocation total for whichever configuration wins.

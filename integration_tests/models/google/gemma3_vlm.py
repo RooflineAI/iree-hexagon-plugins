@@ -23,36 +23,9 @@ from __future__ import annotations
 from typing import Any
 
 import torch
-from transformers.models.gemma3.modeling_gemma3 import Gemma3RMSNorm
 
+from integration_tests.models.google.gemma3 import RESIDUAL_SCALE, scale_residual
 from integration_tests.models.kv_cache.vlm import KvCacheVLM, VisionEncoder
-
-# The residual stream of gemma-3-4b-it peaks at 101k (|x|, f32, last layer,
-# measured 2026-11-05 on a text prompt), above f16's 65504: the f16 forward
-# goes inf at layer 28 and every logit is NaN. The f32 peak / 8 = 12.7k leaves
-# 5x headroom; a power of two keeps the rescale exact in f16.
-RESIDUAL_SCALE = 8.0
-
-
-class _ResidualRMSNorm(Gemma3RMSNorm):
-    # Gemma3RMSNorm.forward, with the output scaled into the residual's range.
-    def forward(self, x):
-        output = self._norm(x.float()) * (1.0 + self.weight.float())
-        return (output / RESIDUAL_SCALE).type_as(x)
-
-
-def scale_residual(language_model: torch.nn.Module) -> None:
-    """Carry the residual stream divided by `RESIDUAL_SCALE`.
-
-    RMSNorm largely cancels the scale on each read. Its fixed epsilon is
-    effectively 64 times larger when the input is divided by eight. Scale
-    writes at the embedding and both post-norms. Image embeddings, which replace
-    token embeddings, are divided by it in `vision_encoder`.
-    """
-    language_model.embed_tokens.embed_scale /= RESIDUAL_SCALE
-    for layer in language_model.layers:
-        layer.post_attention_layernorm.__class__ = _ResidualRMSNorm
-        layer.post_feedforward_layernorm.__class__ = _ResidualRMSNorm
 
 
 class _PatchLinear(torch.nn.Module):

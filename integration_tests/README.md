@@ -67,7 +67,7 @@ repeatable filters), `--run-skipped`, `--keep-device-dir`,
 | `conftest.py` | options and fixtures, the only pytest glue |
 | `test_models.py` | the device test, parametrized over the tree |
 | `test_kv_cache.py` | a host test of `models/kv_cache/llm.py`, no device needed |
-| `test_checking.py` | a host test of the generation check in `stages/checking.py` |
+| `test_generation_check.py` | a host test of the generation check in `stages/checking.py` |
 
 ## On the device
 

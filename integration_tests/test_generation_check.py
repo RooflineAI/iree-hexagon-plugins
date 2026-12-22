@@ -17,6 +17,7 @@ from integration_tests.modeltree.spec import Tolerances
 from integration_tests.stages.artifacts import GeneratedTokenInfo, GenerationTurn
 from integration_tests.stages.checking import AccuracyError, _check_generation_turn
 
+# FIXME(#196): Use the host marker once it implies smoke.
 pytestmark = pytest.mark.smoke
 
 _IMAGE = 7

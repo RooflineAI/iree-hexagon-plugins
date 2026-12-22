@@ -11,8 +11,10 @@ import torch
 
 from integration_tests.models.google.gemma3_vlm import _pad_mlp, _PatchLinear
 
+# FIXME(#196): Use the host marker once it implies smoke.
+pytestmark = pytest.mark.smoke
 
-@pytest.mark.smoke
+
 @torch.no_grad()
 def test_patch_projection_matches_strided_convolution():
     with torch.random.fork_rng(devices=[]):
@@ -22,7 +24,6 @@ def test_patch_projection_matches_strided_convolution():
     torch.testing.assert_close(_PatchLinear(conv)(image), conv(image))
 
 
-@pytest.mark.smoke
 @torch.no_grad()
 def test_zero_padding_preserves_mlp():
     with torch.random.fork_rng(devices=[]):

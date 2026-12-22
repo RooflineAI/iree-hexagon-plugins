@@ -459,3 +459,46 @@ func.func @tanh_f32(%a: vector<32xf32>) -> vector<32xf32>
   %0 = math.tanh %a : vector<32xf32>
   return %0 : vector<32xf32>
 }
+
+// i32 to f32 is one instruction per register, from v73 on.
+
+// CHECK-LABEL: func.func @sitofp_i32_f32(
+//   CHECK-NOT:   arith.sitofp
+// CHECK-COUNT-2: llvm.call_intrinsic "llvm.hexagon.V6.vconv.sf.w.128B"
+//   CHECK-NOT:   arith.sitofp
+//  IREE-LABEL: func.func @sitofp_i32_f32(
+//        IREE:   arith.sitofp
+func.func @sitofp_i32_f32(%a: vector<64xi32>) -> vector<64xf32>
+    attributes {hal.executable.target = #v79} {
+  %0 = arith.sitofp %a : vector<64xi32> to vector<64xf32>
+  return %0 : vector<64xf32>
+}
+
+// Other integer types and part of a register are left alone.
+
+// CHECK-LABEL: func.func @sitofp_other(
+//       CHECK:   arith.sitofp %{{.*}} : vector<32xi16> to vector<32xf32>
+//       CHECK:   arith.sitofp %{{.*}} : vector<20xi32> to vector<20xf32>
+func.func @sitofp_other(%a: vector<32xi16>, %b: vector<20xi32>)
+    -> (vector<32xf32>, vector<20xf32>)
+    attributes {hal.executable.target = #v79} {
+  %0 = arith.sitofp %a : vector<32xi16> to vector<32xf32>
+  %1 = arith.sitofp %b : vector<20xi32> to vector<20xf32>
+  return %0, %1 : vector<32xf32>, vector<20xf32>
+}
+
+// A single f16 is broadcast first and extended in HVX.
+
+// CHECK-LABEL: func.func @broadcast_of_extf(
+//   CHECK-NOT:   arith.extf
+//       CHECK:   vector.broadcast %{{.*}} : vector<1xf16> to vector<64xf16>
+//       CHECK:   llvm.call_intrinsic "llvm.hexagon.V6.vmpy.qf32.hf.128B"
+//       CHECK:   llvm.call_intrinsic "llvm.hexagon.V6.vconv.sf.qf32.128B"
+//   CHECK-NOT:   arith.extf
+//       CHECK:   return
+func.func @broadcast_of_extf(%a: vector<1xf16>) -> vector<32xf32>
+    attributes {hal.executable.target = #v79} {
+  %0 = arith.extf %a : vector<1xf16> to vector<1xf32>
+  %1 = vector.broadcast %0 : vector<1xf32> to vector<32xf32>
+  return %1 : vector<32xf32>
+}

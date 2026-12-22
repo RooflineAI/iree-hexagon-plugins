@@ -324,6 +324,11 @@ def HexagonVectorShapeCastLoweringPass :
   let summary = "Pass to lower vector.shape_cast ops.";
 }
 
+def HexagonVectorizeCopiesPass :
+    InterfacePass<"iree-hexagon-vectorize-copies", "mlir::FunctionOpInterface"> {
+  let summary = "Rewrites memref.copy of a few whole native vectors into vector transfers.";
+}
+
 def HexagonVectorTransposeLoweringPass :
     InterfacePass<"iree-hexagon-vector-transpose-lowering", "mlir::FunctionOpInterface"> {
   let summary = "Pass to lower vector.transpose ops.";

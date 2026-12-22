@@ -377,6 +377,10 @@ void addHexagonMultiTilingExpertPassPipeline(
   if (isVTCMTileThreadingEnabled())
     funcPassManager.addPass(createHexagonFormAsyncThreadsPass());
 
+  // Vectorize the small copies that did not become DMA transfers. They would
+  // otherwise be lowered to scalar loops.
+  funcPassManager.addPass(createHexagonVectorizeCopiesPass());
+
   {
     HexagonVectorLoweringPassOptions options;
     options.splitVectorTransfersTo = "memref-copy";

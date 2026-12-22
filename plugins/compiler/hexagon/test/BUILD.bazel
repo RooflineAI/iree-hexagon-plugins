@@ -127,6 +127,7 @@ iree_lit_test_suite(
             "codegen/transforms/tile_to_vector_size_boundaries.mlir",
             "codegen/transforms/vector_shape_cast_lowering.mlir",
             "codegen/transforms/vector_transpose_lowering.mlir",
+            "codegen/transforms/vectorize_copies.mlir",
             "codegen/transforms/verify_hmx_runtime_abi_invalid.mlir",
             "codegen/transforms/verify_vector_size_legality.mlir",
             "codegen/transforms/virtual_vector_lowering.mlir",

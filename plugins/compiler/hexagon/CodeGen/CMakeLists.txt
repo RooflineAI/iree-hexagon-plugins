@@ -245,6 +245,7 @@ iree_cc_library(
     "Transforms/HexagonVTCMTiling.cpp"
     "Transforms/HexagonVectorShapeCastLowering.cpp"
     "Transforms/HexagonVectorTransposeLowering.cpp"
+    "Transforms/HexagonVectorizeCopies.cpp"
     "Transforms/HexagonVerifyHmxRuntimeABI.cpp"
     "Transforms/HexagonVerifyVectorSizeLegality.cpp"
     "Transforms/HexagonVirtualVectorLowering.cpp"

@@ -28,17 +28,9 @@ namespace mlir::iree_compiler::IREE::Hexagon {
 /// An argument value the caller cannot prove.
 inline constexpr int64_t kUnknownHmxKernelArgument = INT64_MIN;
 
-/// The packed tiles a kernel call works on. The defaults are the f16 tiles.
-struct HmxKernelTile {
-  /// Rows of the matrix in one tile. Every tile has 32 columns.
-  int64_t rows = 32;
-  /// Elements of one packed tile.
-  int64_t elements = 1024;
-  /// Rows of tiles at the end of the grid that hold no part of the matrix.
-  int64_t extraRowTiles = 0;
-  /// The kernel's valid flags, for a pack.
-  int64_t validFlags = 0x1;
-};
+/// The matmul a kernel call belongs to: f16, or i8 x i8 -> i32. With the pack
+/// flags, it determines the size of the packed tiles.
+enum class HmxKernelType { F16, S8 };
 
 /// Arguments of one `iree_hexagon_hmx_pack_{f16,s8}` call. Strides are in
 /// elements. `actualRows` / `actualCols` are upper bounds of the logical
@@ -56,7 +48,7 @@ struct HmxPackKernelCall {
   int64_t rowTiles = 0;
   int64_t colTiles = 0;
   int64_t flags = 0;
-  HmxKernelTile tile = {};
+  HmxKernelType type = HmxKernelType::F16;
 };
 
 /// Arguments of one `iree_hexagon_hmx_unpack_{f16_to_{f16,f32},s32_to_s32}`
@@ -73,7 +65,7 @@ struct HmxUnpackKernelCall {
   int64_t rowTiles = 0;
   int64_t colTiles = 0;
   int64_t mode = 0;
-  HmxKernelTile tile = {};
+  HmxKernelType type = HmxKernelType::F16;
 };
 
 /// Returns why `call` violates the pack kernel's contract, or std::nullopt:

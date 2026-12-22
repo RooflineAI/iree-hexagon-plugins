@@ -14,9 +14,35 @@ namespace mlir::iree_compiler::IREE::Hexagon {
 namespace {
 
 constexpr int64_t kTile = IREE_HEXAGON_HMX_TILE;
-static_assert(HmxKernelTile{}.rows == IREE_HEXAGON_HMX_TILE &&
-              HmxKernelTile{}.elements == IREE_HEXAGON_HMX_TILE_ELEMENTS &&
-              HmxKernelTile{}.validFlags == IREE_HEXAGON_HMX_PACK_VALID_FLAGS);
+
+// The packed tiles of a kernel call.
+struct Tile {
+  // Rows of the matrix in one tile. Every tile has 32 columns.
+  int64_t rows;
+  int64_t elements;
+  // Rows of tiles at the end of the grid that hold no part of the matrix.
+  int64_t extraRowTiles;
+};
+
+constexpr Tile kF16Tile = {IREE_HEXAGON_HMX_TILE,
+                           IREE_HEXAGON_HMX_TILE_ELEMENTS, 0};
+// An i8 element is one byte.
+constexpr Tile kS8ActivationTile = {IREE_HEXAGON_HMX_S8_ACTIVATION_ROWS,
+                                    IREE_HEXAGON_HMX_S8_ACTIVATION_TILE_BYTES,
+                                    0};
+constexpr Tile kS8WeightTile = {IREE_HEXAGON_HMX_S8_WEIGHT_ROWS,
+                                IREE_HEXAGON_HMX_S8_WEIGHT_TILE_BYTES, 1};
+constexpr Tile kS32ReadoutTile = {IREE_HEXAGON_HMX_S8_ACTIVATION_ROWS,
+                                  IREE_HEXAGON_HMX_S32_READOUT_TILE_ELEMENTS,
+                                  0};
+
+// The tiles a pack writes. Its flags must be valid.
+Tile getPackedTile(const HmxPackKernelCall &call) {
+  if (call.type == HmxKernelType::F16)
+    return kF16Tile;
+  return (call.flags & IREE_HEXAGON_HMX_PACK_S8_WEIGHT) ? kS8WeightTile
+                                                        : kS8ActivationTile;
+}
 
 std::string unknown(const char *name) {
   return std::string(name) + " must be known at compile time";
@@ -38,8 +64,7 @@ std::optional<std::string> checkUint32(const char *name, int64_t value) {
 // logical extents.
 std::optional<std::string> checkGrid(int64_t batchCount, int64_t actualRows,
                                      int64_t actualCols, int64_t rowTiles,
-                                     int64_t colTiles,
-                                     const HmxKernelTile &tile) {
+                                     int64_t colTiles, const Tile &tile) {
   if (batchCount < 1) {
     return "batch count must be at least 1";
   }
@@ -64,8 +89,7 @@ std::optional<std::string> checkGrid(int64_t batchCount, int64_t actualRows,
 // every grid as aligned as the first, and must not overlap.
 std::optional<std::string>
 checkPackedBatchStride(const char *name, int64_t batchCount, int64_t stride,
-                       int64_t rowTiles, int64_t colTiles,
-                       const HmxKernelTile &tile) {
+                       int64_t rowTiles, int64_t colTiles, const Tile &tile) {
   if (batchCount == 1) {
     return std::nullopt;
   }
@@ -104,7 +128,10 @@ checkHmxPackKernelCall(const HmxPackKernelCall &call) {
       return error;
     }
   }
-  if ((call.flags & ~call.tile.validFlags) != 0) {
+  int64_t validFlags = call.type == HmxKernelType::F16
+                           ? IREE_HEXAGON_HMX_PACK_VALID_FLAGS
+                           : IREE_HEXAGON_HMX_PACK_S8_VALID_FLAGS;
+  if ((call.flags & ~validFlags) != 0) {
     return "pack flags (" + std::to_string(call.flags) +
            ") have bits the kernel does not know";
   }
@@ -112,14 +139,15 @@ checkHmxPackKernelCall(const HmxPackKernelCall &call) {
     return "source rows must be contiguous (element stride " +
            std::to_string(call.sourceElementStride) + ")";
   }
+  Tile tile = getPackedTile(call);
   if (std::optional<std::string> error =
           checkGrid(call.batchCount, call.actualRows, call.actualCols,
-                    call.rowTiles, call.colTiles, call.tile)) {
+                    call.rowTiles, call.colTiles, tile)) {
     return error;
   }
   return checkPackedBatchStride("destination batch stride", call.batchCount,
                                 call.destBatchStride, call.rowTiles,
-                                call.colTiles, call.tile);
+                                call.colTiles, tile);
 }
 
 std::optional<std::string>
@@ -152,9 +180,10 @@ checkHmxUnpackKernelCall(const HmxUnpackKernelCall &call) {
     return "destination rows must be contiguous (element stride " +
            std::to_string(call.destElementStride) + ")";
   }
+  Tile tile = call.type == HmxKernelType::F16 ? kF16Tile : kS32ReadoutTile;
   if (std::optional<std::string> error =
           checkGrid(call.batchCount, call.actualRows, call.actualCols,
-                    call.rowTiles, call.colTiles, call.tile)) {
+                    call.rowTiles, call.colTiles, tile)) {
     return error;
   }
   if (call.actualRows > 1 && call.destStride < call.actualCols) {
@@ -173,7 +202,7 @@ checkHmxUnpackKernelCall(const HmxUnpackKernelCall &call) {
   }
   return checkPackedBatchStride("source batch stride", call.batchCount,
                                 call.sourceBatchStride, call.rowTiles,
-                                call.colTiles, call.tile);
+                                call.colTiles, tile);
 }
 
 } // namespace mlir::iree_compiler::IREE::Hexagon

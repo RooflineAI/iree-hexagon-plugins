@@ -498,17 +498,9 @@ int64_t known(int64_t value) {
   return ShapedType::isDynamic(value) ? kUnknownHmxKernelArgument : value;
 }
 
-// The tiles of the packed grid `type`, as the kernel contracts describe them.
-HmxKernelTile getKernelTile(MemRefType type) {
-  HmxKernelTile tile;
-  if (type.getElementType().isF16())
-    return tile;
-  tile.rows = getHmxTileRowExtent(type);
-  tile.elements =
-      ShapedType::getNumElements(type.getShape().take_back(kHmxTileRank));
-  tile.extraRowTiles = getHmxExtraRowTiles(type);
-  tile.validFlags = IREE_HEXAGON_HMX_PACK_S8_VALID_FLAGS;
-  return tile;
+// The matmul that the packed grid `type` belongs to.
+HmxKernelType getKernelType(MemRefType type) {
+  return type.getElementType().isF16() ? HmxKernelType::F16 : HmxKernelType::S8;
 }
 
 // Strides of `type`, all unknown when it has no strided layout.
@@ -553,7 +545,7 @@ HmxPackKernelCall getHmxPackKernelCall(MemRefType sourceType,
   call.rowTiles = destType.getDimSize(batchRank);
   call.colTiles = destType.getDimSize(batchRank + 1);
   call.flags = getHmxPackFlags(destType, dim);
-  call.tile = getKernelTile(destType);
+  call.type = getKernelType(destType);
   return call;
 }
 
@@ -579,7 +571,7 @@ HmxUnpackKernelCall getHmxUnpackKernelCall(MemRefType sourceType,
   call.mode = mode == HmxReadoutMode::Accumulate
                   ? IREE_HEXAGON_HMX_UNPACK_ACCUMULATE
                   : IREE_HEXAGON_HMX_UNPACK_OVERWRITE;
-  call.tile = getKernelTile(sourceType);
+  call.type = getKernelType(sourceType);
   return call;
 }
 

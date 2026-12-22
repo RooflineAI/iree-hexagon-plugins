@@ -316,12 +316,13 @@ selectHmxStrategy(const PlanningContext &context,
     linalgOp->emitWarning()
         << "matmul-like '" << linalgOp->getName()
         << "' is not lowered to HMX: only named linalg.matmul and "
-           "linalg.batch_matmul with an MxN output are, and i8 ones up to "
-           "K = 32768; planning it without HMX";
+           "linalg.batch_matmul with an MxN output are, and i8 ones only "
+           "with a static K up to 32768; planning it without HMX";
     context.trace.record(DecisionStage::Strategy, DecisionKind::Rejected,
                          "HMX-eligible contraction is not a named "
                          "linalg.matmul or linalg.batch_matmul with an MxN "
-                         "output");
+                         "output, or is an i8 one with a dynamic K or a K "
+                         "above 32768");
     return std::optional<DispatchStrategy>{};
   }
   std::optional<linalg::ContractionDimensions> dimensions =

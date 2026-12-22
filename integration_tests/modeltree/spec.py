@@ -38,6 +38,10 @@ from integration_tests.stages.running import (
 # set: a typo here would otherwise produce a silently different reference.
 _DTYPES = ("float32", "float16", "bfloat16", "int64", "int32", "bool")
 
+# Quantization schemes accepted in `quantization:`. Applied at import by
+# stages/importing.py, `quantize_model`.
+QUANTIZATIONS = ("int8_dynamic_activation_int8_weight",)
+
 # Pytest marks a model may carry (`marks:` in model.yaml), selected with
 # `pytest -m`. conftest.py registers them with pytest.
 MARKS = {
@@ -175,6 +179,10 @@ class ModelSpec:
     directory: Path
     inputs: tuple[InputSpec, ...]
     dtype: str = "float32"
+    # How the model's linear layers are quantized at import, from
+    # QUANTIZATIONS. The eager reference is quantized too. Everything else
+    # stays in `dtype`.
+    quantization: str | None = None
     tolerances: Tolerances = dataclasses.field(default_factory=Tolerances)
     expected_outcome: ExpectedOutcome | None = None
     # Which runtime configurations to run the compiled module with. Each one
@@ -206,6 +214,11 @@ class ModelSpec:
     def __post_init__(self) -> None:
         if self.dtype not in _DTYPES:
             raise SpecError(f"{self.name}: unknown dtype {self.dtype!r}")
+        if self.quantization is not None and self.quantization not in QUANTIZATIONS:
+            raise SpecError(
+                f"{self.name}: unknown quantization {self.quantization!r}; "
+                f"known: {QUANTIZATIONS}"
+            )
         if not self.inputs:
             raise SpecError(f"{self.name}: at least one input is required")
         unknown = [c for c in self.run_cases if c not in RUN_CASE_NAMES]

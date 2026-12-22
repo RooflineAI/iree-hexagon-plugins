@@ -1,0 +1,14 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+dtype: float16
+quantization: int8_dynamic_activation_int8_weight
+inputs:
+  - {shape: [1, 1024], dtype: float16, generator: normal, seed: 0}
+run_cases: [parallel-debug-malloc]
+# The i32 product is exact and the f32 epilogue is the reference's: the output
+# was bit-identical to torch, with and without HMX (measured 2026-12-22).
+tolerances: {atol: 1.0e-3, rtol: 1.0e-3, relative_l2_percent: 0.01}

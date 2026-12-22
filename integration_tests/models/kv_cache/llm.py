@@ -59,9 +59,11 @@ def grouped_query_attention(
 ) -> tuple[torch.Tensor, None]:
     """Folds the query heads that share a KV head into the M dim of one matmul.
 
+    Grouping avoids materializing repeated keys and values for each query head.
     Query head `h` attends to KV head `h // group_size`, as with `repeat_kv`.
     Matmuls stay in the model dtype, with the query scaled before QK^T so the
-    scores never exist unscaled; mask and softmax run in float32.
+    scores never exist unscaled. Mask and softmax run in float32. This can
+    round differently from CPU attention with float32 matmuls.
     """
     for ignored in ("position_ids", "sliding_window", "use_cache"):
         kwargs.pop(ignored, None)

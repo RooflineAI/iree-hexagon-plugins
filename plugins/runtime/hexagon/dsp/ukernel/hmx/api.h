@@ -91,6 +91,42 @@ void iree_hexagon_hmx_mma_f16(const _Float16 *activation,
 // Reads the hardware accumulator into one packed f16 tile.
 void iree_hexagon_hmx_acc_read_f16(_Float16 *output);
 
+// The int8 path: i8 x i8 -> i32, exact while the sum of |a * b| over K, plus
+// 128 times the sum of |b|, is below 2^30. K up to 32768 always is. Tile shapes
+// are in abi.h. Buffer, stride and thread rules are those of the f16 kernels,
+// except that weight tiles need only 1024-byte alignment.
+
+// Packs a batch of i8 matrices into activation tiles or, with
+// IREE_HEXAGON_HMX_PACK_S8_WEIGHT, weight tiles, zero-filling padding. Rows are
+// the interleaved axis: M of A, K of B. `row_tiles` includes the extra tile row
+// of a weight grid. Source and destination must not overlap.
+void iree_hexagon_hmx_pack_s8(int8_t *dest, const int8_t *source,
+                              uint32_t batch_count, uint32_t dest_batch_stride,
+                              uint32_t source_batch_stride,
+                              uint32_t source_stride, uint32_t actual_rows,
+                              uint32_t actual_cols, uint32_t row_tiles,
+                              uint32_t col_tiles, uint32_t flags);
+
+// Clears the hardware accumulator for the int8 path.
+void iree_hexagon_hmx_acc_clear_s8(void);
+
+// Issues one 64x32x32 int8 HMX multiply-accumulate.
+void iree_hexagon_hmx_mma_s8(const int8_t *activation, const int8_t *weight);
+
+// Reads the accumulator into one i32 read-out tile and clears it. `config` is
+// the tile of the weight grid's last row, in the column of the weights that
+// were accumulated. Changes the read configuration, so an f16 read-out after it
+// needs iree_hexagon_hmx_acc_setup_read_f16 again.
+void iree_hexagon_hmx_acc_read_s32(int32_t *output, const int8_t *config);
+
+// Unpacks each i32 read-out into an i32 matrix, accumulating or overwriting the
+// valid destination elements according to mode.
+void iree_hexagon_hmx_unpack_s32_to_s32(
+    int32_t *dest, const int32_t *source, uint32_t batch_count,
+    uint32_t dest_batch_stride, uint32_t source_batch_stride,
+    uint32_t dest_stride, uint32_t actual_rows, uint32_t actual_cols,
+    uint32_t row_tiles, uint32_t col_tiles, uint32_t mode);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

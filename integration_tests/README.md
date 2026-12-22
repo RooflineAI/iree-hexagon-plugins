@@ -15,6 +15,22 @@ The path under `models/` **is** the model's name - what `--model` takes and what
 the test id shows. The hub id and its pinned revision live in `model.py`, which
 is what fetches the weights; `model.yaml` never repeats them.
 
+## Model imports
+
+The eager reference and the exported graph both use the module returned by
+`get_model()`. A mistake in an adapter can therefore pass the device test.
+For example, dropping an attention mask on both paths can produce matching
+logits for the wrong computation. Check adapters independently against the
+original model on identical inputs, including any padding and cache boundaries.
+
+Keep upstream operations in the graph so the suite can catch compiler bugs.
+Avoid introducing workarounds for compiler and runtime bugs, since these tests
+are meant to track these.
+
+Specializing a fixed input for export or improving numerical precision on the
+other hand might be appropriate. Document the constraint next to the change,
+including the input range or measured error that justifies it.
+
 ## Running them
 
 The device suite runs under **plain pytest**, not `bazel test`. The compiler binary,

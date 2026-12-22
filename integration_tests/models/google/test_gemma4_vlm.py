@@ -16,6 +16,7 @@ from transformers.models.gemma4.modeling_gemma4 import Gemma4VisionModel
 from integration_tests.models.google.gemma4_vlm import _ImageFeatures
 
 
+# FIXME(#196): Use the host marker once it implies smoke.
 @pytest.mark.smoke
 @torch.no_grad()
 def test_unpadded_vision_matches_transformers():

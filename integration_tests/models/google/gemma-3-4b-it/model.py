@@ -8,10 +8,11 @@
 
 The residual stream outgrows f16: in f32 it peaks at 101k (|x|, last layer;
 measured 2026-11-05 on the suite's input), above f16's 65504, so the f16
-forward goes inf at layer 28 and every logit is NaN.
-Divide the embedding and both post-norm outputs by eight to keep residual
-writes in range. RMSNorm largely cancels this scale on each read. Its fixed
-epsilon is effectively 64 times larger at this scale.
+forward goes inf at layer 28 and every logit is NaN. Every read of the residual
+goes through an RMSNorm, which is scale-invariant, so the residual is carried
+divided by _RESIDUAL_SCALE: the embedding scale and the two post-norms that
+write into it are divided by it, and nothing else changes. A power of two keeps
+that rescale exact in f16.
 """
 
 import torch

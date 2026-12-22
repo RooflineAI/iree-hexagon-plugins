@@ -278,9 +278,8 @@ def _check_generation_turn(
     else:
         if reference.image_token_id is None:
             raise AccuracyError("image logit check requires an image token id")
-        # A continuation also prefills the preceding turn's last generated token.
-        image = np.zeros(length, dtype=bool)
-        image[-len(prompt_ids) :] = np.asarray(prompt_ids) == reference.image_token_id
+        # Image prompts are single-turn, so each prefilled row is a prompt token.
+        image = np.asarray(prompt_ids) == reference.image_token_id
         if not image.any() or image.all():
             raise AccuracyError("expected both image and text positions in prefill")
         check(~image, f"{(~image).sum()} text positions", tolerances)

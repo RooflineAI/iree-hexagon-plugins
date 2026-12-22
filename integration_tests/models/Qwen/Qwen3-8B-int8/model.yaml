@@ -1,0 +1,30 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Qwen/Qwen3-8B with its linear layers in int8 (weights per output channel,
+# activations quantized at runtime).
+dtype: float16
+quantization: int8_dynamic_activation_int8_weight
+inputs:
+  - shape: [1, 128]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: null
+    seed: 0
+  - shape: [1, 128]
+    dtype: int64
+    generator: ones
+weights: [external]
+# An ~8B-parameter prefill needs longer than the default to push and run.
+run_timeout: 3600
+# Measured 2026-12-22: max abs 5.7, relative L2 17.0% (LLVMCPU: 5.7, 18.3%).
+# Quantizing amplifies rounding, see Qwen3-0.6B-int8-reduced. This only catches
+# gross errors; the reduced entry is stricter.
+tolerances:
+  atol: 10.0
+  rtol: 5.0e-2
+  relative_l2_percent: 25.0

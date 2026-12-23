@@ -502,3 +502,14 @@ func.func @broadcast_of_extf(%a: vector<1xf16>) -> vector<32xf32>
   %1 = vector.broadcast %0 : vector<1xf32> to vector<32xf32>
   return %1 : vector<32xf32>
 }
+
+// A rank-two singleton cannot broadcast directly into vector<64xf16>.
+// CHECK-LABEL: func.func @broadcast_of_rank_two_extf(
+// CHECK:         %[[EXT:.+]] = arith.extf %{{.*}} : vector<1x1xf16> to vector<1x1xf32>
+// CHECK:         vector.broadcast %[[EXT]] : vector<1x1xf32> to vector<2x32xf32>
+func.func @broadcast_of_rank_two_extf(%a: vector<1x1xf16>) -> vector<2x32xf32>
+    attributes {hal.executable.target = #v79} {
+  %0 = arith.extf %a : vector<1x1xf16> to vector<1x1xf32>
+  %1 = vector.broadcast %0 : vector<1x1xf32> to vector<2x32xf32>
+  return %1 : vector<2x32xf32>
+}

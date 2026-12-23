@@ -24,18 +24,20 @@ func.func @one_vector(%src: memref<1x1x64xf16, strided<[16384, 128, 1], offset: 
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {native_vector_size = 128 : i64}>
 
-// Too large, not a whole vector, a strided innermost dimension, dynamic.
+// Too large, not a whole vector, a strided innermost dimension, dynamic, empty.
 // CHECK-LABEL: func.func @other_copies
-// CHECK-COUNT-4: memref.copy
+// CHECK-COUNT-5: memref.copy
 // CHECK-NOT:     vector.transfer
 func.func @other_copies(%a: memref<5x64xf16>, %b: memref<5x64xf16>,
                         %c: memref<24xf16>, %d: memref<24xf16>,
                         %e: memref<64xf16, strided<[2]>>, %f: memref<64xf16>,
-                        %g: memref<?xf16>, %h: memref<?xf16>)
+                        %g: memref<?xf16>, %h: memref<?xf16>,
+                        %i: memref<0x64xf16>, %j: memref<0x64xf16>)
     attributes {hal.executable.target = #target} {
   memref.copy %a, %b : memref<5x64xf16> to memref<5x64xf16>
   memref.copy %c, %d : memref<24xf16> to memref<24xf16>
   memref.copy %e, %f : memref<64xf16, strided<[2]>> to memref<64xf16>
   memref.copy %g, %h : memref<?xf16> to memref<?xf16>
+  memref.copy %i, %j : memref<0x64xf16> to memref<0x64xf16>
   return
 }

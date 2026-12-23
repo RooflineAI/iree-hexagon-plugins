@@ -89,3 +89,25 @@ func.func @unchanged(%in: tensor<8xindex>, %init: tensor<8xi8>) -> tensor<8xi8> 
   } -> tensor<8xi8>
   return %0 : tensor<8xi8>
 }
+
+// -----
+
+#id = affine_map<(d0) -> (d0)>
+
+// The second half of the iteration space has a negative signed i8 value.
+// CHECK-LABEL: func.func @narrow_index
+// CHECK:         %[[I:.+]] = linalg.index 0
+// CHECK:         %[[V:.+]] = arith.index_cast %[[I]] : index to i8
+// CHECK:         %[[NEG:.+]] = arith.cmpi slt, %[[V]], %{{.+}} : i8
+// CHECK:         linalg.yield %[[NEG]] : i1
+func.func @narrow_index(%init: tensor<256xi1>) -> tensor<256xi1> {
+  %c0 = arith.constant 0 : i8
+  %0 = linalg.generic {indexing_maps = [#id], iterator_types = ["parallel"]} outs(%init : tensor<256xi1>) {
+  ^bb0(%out: i1):
+    %i = linalg.index 0 : index
+    %v = arith.index_cast %i : index to i8
+    %neg = arith.cmpi slt, %v, %c0 : i8
+    linalg.yield %neg : i1
+  } -> tensor<256xi1>
+  return %0 : tensor<256xi1>
+}

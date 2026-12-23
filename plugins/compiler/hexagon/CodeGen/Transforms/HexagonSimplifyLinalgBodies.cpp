@@ -31,8 +31,12 @@ struct FoldSignOfLinalgIndex final : OpRewritePattern<arith::CmpIOp> {
   LogicalResult matchAndRewrite(arith::CmpIOp cmp,
                                 PatternRewriter &rewriter) const override {
     Value lhs = cmp.getLhs();
-    if (auto cast = lhs.getDefiningOp<arith::IndexCastOp>())
+    if (auto cast = lhs.getDefiningOp<arith::IndexCastOp>()) {
+      // Narrowing can set the sign bit, e.g. index 128 becomes -128 in i8.
+      if (!lhs.getType().isInteger(64))
+        return failure();
       lhs = cast.getIn();
+    }
     if (!lhs.getDefiningOp<linalg::IndexOp>() ||
         !matchPattern(cmp.getRhs(), m_Zero()))
       return failure();

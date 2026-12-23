@@ -45,7 +45,8 @@ bool isVectorCopy(memref::CopyOp copy, int64_t nativeVectorBytes) {
   const int64_t elementBits = source.getElementTypeBitWidth();
   const int64_t rowBits = source.getShape().back() * elementBits;
   const int64_t bits = source.getNumElements() * elementBits;
-  return rowBits > 0 && rowBits % vectorBits == 0 &&
+  // A zero outer extent would produce an invalid vector type.
+  return bits > 0 && rowBits % vectorBits == 0 &&
          bits <= kMaxNativeVectorsPerCopy * vectorBits;
 }
 

@@ -796,8 +796,11 @@ struct ExtendAfterBroadcast final : OpRewritePattern<vector::BroadcastOp> {
       return rewriter.notifyMatchFailure(op, "not a broadcast of f16 to f32");
     }
     auto source = dyn_cast<VectorType>(ext.getIn().getType());
-    if (source && (source.isScalable() || source.getNumElements() != 1)) {
-      return rewriter.notifyMatchFailure(op, "more than one element");
+    // The new broadcast targets a single rank-one HVX register.
+    if (source && (source.isScalable() || source.getRank() > 1 ||
+                   source.getNumElements() != 1)) {
+      return rewriter.notifyMatchFailure(op,
+                                         "cannot splat into one HVX vector");
     }
     Location loc = op.getLoc();
     HvxPieces pieces(rewriter, loc, type);

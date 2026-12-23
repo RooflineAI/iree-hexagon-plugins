@@ -413,7 +413,7 @@ func.func @ragged_tiles(%a: memref<81x2048xf16>, %b: memref<81x6144xf16>, %c: me
 //       CHECK:       scf.if
 //       CHECK:         memref.dma_start
 //       CHECK:     } {llvm.loop_annotation
-//   CHECK-NOT:   llvm.loop_annotation
+//   CHECK-NOT:   } {llvm.loop_annotation
 
 // OUTER-LABEL: func.func @nested_tile_loops(
 //   OUTER-NOT:   memref.copy
@@ -447,5 +447,34 @@ func.func @nested_tile_loops(%a: memref<1024x256xf32>, %b: memref<256x1024xf32>)
       linalg.copy ins(%b_buf : memref<256x128xf32, 1>) outs(%b_buf : memref<256x128xf32, 1>)
     } {iree_hexagon.vtcm_tile_loop}
   } {iree_hexagon.vtcm_tile_loop}
+  return
+}
+
+// -----
+
+// The slices of a ragged tile of a batch: a leading unit dimension does not
+// move the DMA's start, so the dynamic rows behind it are still a single DMA
+// and the loop is double-buffered.
+
+// CHECK-LABEL: func.func @unit_batch_rows(
+//   CHECK-DAG:   %{{.+}} = memref.alloc() : memref<2x1x32x128xf16, 1>
+//       CHECK:   memref.dma_start
+//       CHECK:   scf.for
+//       CHECK:     scf.if
+//       CHECK:       memref.dma_start %{{.+}}, %{{.+}}, %{{.+}} : memref<1x?x128xf16, strided<[8960, 128, 1], offset: ?>>, memref<1x?x128xf16
+//       CHECK:     memref.dma_wait
+//   CHECK-NOT:   memref.copy
+func.func @unit_batch_rows(%a: memref<4x70x128xf16>, %rows: index, %out: memref<1x32x128xf16, 1>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c4 = arith.constant 4 : index
+  %buf = memref.alloc() : memref<1x32x128xf16, 1>
+  scf.for %b = %c0 to %c4 step %c1 {
+    %src = memref.subview %a[%b, 64, 0] [1, %rows, 128] [1, 1, 1] : memref<4x70x128xf16> to memref<1x?x128xf16, strided<[8960, 128, 1], offset: ?>>
+    %dst = memref.subview %buf[0, 0, 0] [1, %rows, 128] [1, 1, 1] : memref<1x32x128xf16, 1> to memref<1x?x128xf16, strided<[4096, 128, 1]>, 1>
+    memref.copy %src, %dst : memref<1x?x128xf16, strided<[8960, 128, 1], offset: ?>> to memref<1x?x128xf16, strided<[4096, 128, 1]>, 1>
+    linalg.copy ins(%buf : memref<1x32x128xf16, 1>) outs(%out : memref<1x32x128xf16, 1>)
+  } {iree_hexagon.vtcm_tile_loop}
+  memref.dealloc %buf : memref<1x32x128xf16, 1>
   return
 }

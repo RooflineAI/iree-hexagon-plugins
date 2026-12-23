@@ -8,7 +8,8 @@
 //
 // It applies the same rewrites, f32 casts and polynomial approximations as
 // IREE's pass, and adds expansions for vector ops that LLVM has no HVX lowering
-// for: floor, ceil, trunc, roundeven, fma and fdiv.
+// for: floor, ceil, trunc, roundeven, fma, fdiv, i32 to f32, and the
+// broadcast of a scalar extended from f16 to f32.
 //
 // Scalars and vectors of less than half an HVX register are left to IREE's
 // patterns: LLVM runs those on the scalar core, where the expansions would only
@@ -753,6 +754,74 @@ struct ExpandExp final : OpRewritePattern<math::ExpOp> {
 };
 
 //===----------------------------------------------------------------------===//
+// Conversions to f32
+//===----------------------------------------------------------------------===//
+
+/// i32 to f32 with the native instruction (v73), which rounds to nearest even.
+/// LLVM emulates it with about 25 integer instructions.
+struct ExpandIntToFloat final : OpRewritePattern<arith::SIToFPOp> {
+  using Base::Base;
+  LogicalResult matchAndRewrite(arith::SIToFPOp op,
+                                PatternRewriter &rewriter) const override {
+    VectorType type = getHvxFloatVector(op.getType());
+    if (!type || !type.getElementType().isF32() ||
+        !getElementTypeOrSelf(op.getIn().getType()).isInteger(32) ||
+        !HvxPieces::supports(type)) {
+      return rewriter.notifyMatchFailure(op,
+                                         "not whole HVX vectors, i32 to f32");
+    }
+    HvxPieces pieces(rewriter, op.getLoc(), type);
+    SmallVector<Value> results;
+    for (size_t piece = 0; piece < pieces.pieces.size(); ++piece) {
+      results.push_back(
+          pieces.call("vconv.sf.w", {pieces.get(op.getIn(), piece)}));
+    }
+    rewriter.replaceOp(op, pieces.join(results));
+    return success();
+  }
+};
+
+/// broadcast(extf(x)) for a single f16 `x`: broadcasts first and extends in
+/// HVX, as LLVM does for vectors. For the scalar it calls a library function,
+/// and spills all HVX registers around the call. It would also turn an extf of
+/// the broadcast back into that, so this uses the intrinsics.
+struct ExtendAfterBroadcast final : OpRewritePattern<vector::BroadcastOp> {
+  using Base::Base;
+  LogicalResult matchAndRewrite(vector::BroadcastOp op,
+                                PatternRewriter &rewriter) const override {
+    VectorType type = getHvxFloatVector(op.getType());
+    auto ext = op.getSource().getDefiningOp<arith::ExtFOp>();
+    if (!type || !type.getElementType().isF32() || !HvxPieces::supports(type) ||
+        !ext || !getElementTypeOrSelf(ext.getIn().getType()).isF16()) {
+      return rewriter.notifyMatchFailure(op, "not a broadcast of f16 to f32");
+    }
+    auto source = dyn_cast<VectorType>(ext.getIn().getType());
+    // The new broadcast targets a single rank-one HVX register.
+    if (source && (source.isScalable() || source.getRank() > 1 ||
+                   source.getNumElements() != 1)) {
+      return rewriter.notifyMatchFailure(op,
+                                         "cannot splat into one HVX vector");
+    }
+    Location loc = op.getLoc();
+    HvxPieces pieces(rewriter, loc, type);
+    auto halves = VectorType::get({2 * kWordsPerVector}, rewriter.getF16Type());
+    Value splat = vector::BitCastOp::create(
+        rewriter, loc, pieces.words,
+        vector::BroadcastOp::create(rewriter, loc, halves, ext.getIn()));
+    Value one = arith::ConstantOp::create(
+        rewriter, loc,
+        DenseElementsAttr::get(pieces.words,
+                               rewriter.getI32IntegerAttr(0x3C003C00)));
+    Value product = pieces.call("vmpy.qf32.hf", {splat, one}, /*pair=*/true);
+    Value extended =
+        pieces.call("vconv.sf.qf32", {pieces.half(product, false)});
+    rewriter.replaceOp(
+        op, pieces.join(SmallVector<Value>(pieces.pieces.size(), extended)));
+    return success();
+  }
+};
+
+//===----------------------------------------------------------------------===//
 // Pass
 //===----------------------------------------------------------------------===//
 
@@ -798,6 +867,10 @@ public:
                ExpandFma, ExpandF16OddFunction<math::TanhOp>,
                ExpandF16OddFunction<math::ErfOp>>(context, first);
       patterns.add<ExpandDivision>(context, first);
+      patterns.add<ExtendAfterBroadcast>(context, first);
+      if (hvxVersion >= 73) {
+        patterns.add<ExpandIntToFloat>(context, first);
+      }
       // The expansions in qfloat use HVX intrinsics, measured on v79.
       if (hvxVersion >= 79) {
         patterns.add<ExpandExp>(context, first);

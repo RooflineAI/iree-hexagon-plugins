@@ -55,7 +55,8 @@ buildHexagonCodegenConfigurationPassPipeline(OpPassManager &modulePassManager) {
   // lowering. Specialize eligible generics first, so that HMX lowering will be
   // considered.
   FunctionLikeNest(modulePassManager)
-      .addPass(createHexagonSpecializeHmxContractionsPass);
+      .addPass(createHexagonSpecializeHmxContractionsPass)
+      .addPass(createHexagonSimplifyLinalgBodiesPass);
 
   modulePassManager.addPass(createHexagonSelectLoweringStrategyPass());
   LLVM_DEBUG({

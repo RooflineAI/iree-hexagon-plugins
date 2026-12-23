@@ -19,6 +19,24 @@
 #define IREE_HEXAGON_HMX_TILE_ELEMENTS 1024u
 #define IREE_HEXAGON_HMX_TILE_BYTES 2048u
 
+// Tiles of the int8 path, i8 x i8 -> i32. One multiply is
+// [64 x 32] * [32 x 32] -> [64 x 32]: twice the M of the f16 path.
+//
+// Activation (A) and weight (B) tiles hold groups of four rows, interleaved:
+//   activation: tile[p, c, s] = matrix[4 * p + s, c], 16 groups, 64 rows
+//   weight:     tile[p, c, s] = matrix[4 * p + s, c], 8 groups, 32 rows
+// Activations are stored with the sign bit flipped (x + 128), as HMX reads them
+// unsigned. The read-out subtracts the 128 again, see
+// IREE_HEXAGON_HMX_PACK_S8_WEIGHT.
+#define IREE_HEXAGON_HMX_S8_ACTIVATION_ROWS 64u
+#define IREE_HEXAGON_HMX_S8_ACTIVATION_TILE_BYTES 2048u
+#define IREE_HEXAGON_HMX_S8_WEIGHT_ROWS 32u
+#define IREE_HEXAGON_HMX_S8_WEIGHT_TILE_BYTES 1024u
+// The i32 read-out of one 64 x 32 output tile. Its layout is private to the
+// read and unpack kernels.
+#define IREE_HEXAGON_HMX_S32_READOUT_TILE_BYTES 8192u
+#define IREE_HEXAGON_HMX_S32_READOUT_TILE_ELEMENTS 2048u
+
 // The in-place grid kernels can list the moves of their vectors on the stack, 4
 // bytes for each of the 16 vectors of a tile. Bound this scratch independently
 // of VTCM capacity.
@@ -31,6 +49,17 @@
 #define IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED 0x1u
 #define IREE_HEXAGON_HMX_PACK_VALID_FLAGS                                      \
   IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED
+
+// `flags` of iree_hexagon_hmx_pack_s8: the transposed flag above, and this one.
+//
+// Pack weight tiles instead of activation tiles. The grid then has one more row
+// of tiles than the matrix needs, its last one. For each tile column, that tile
+// holds what iree_hexagon_hmx_acc_read_s32 needs to read the product exactly,
+// including the correction for the flipped sign of the activations. It covers
+// all rows of the matrix, so a read-out must accumulate all of them.
+#define IREE_HEXAGON_HMX_PACK_S8_WEIGHT 0x2u
+#define IREE_HEXAGON_HMX_PACK_S8_VALID_FLAGS                                   \
+  (IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED | IREE_HEXAGON_HMX_PACK_S8_WEIGHT)
 
 // `mode` of the iree_hexagon_hmx_unpack_*_batch kernels.
 //

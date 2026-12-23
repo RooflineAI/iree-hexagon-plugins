@@ -97,6 +97,30 @@ set_target_properties(${_PACKAGE_NAME}_accumulator_test_module PROPERTIES
 endif()
 endif()
 
+if(IREE_HEXAGON_MLIR_DSP_BUILD AND IREE_HEXAGON_MLIR_DSP_BUILD)
+iree_cc_library(
+  NAME
+    int8_test_module
+  SRCS
+    "int8_test.c"
+  COPTS
+    "-std=gnu99"
+    "-fvisibility=default"
+  DEPS
+    ::test_support
+    iree_hexagon_plugins::plugins::runtime::hexagon::dsp::ukernel::hmx::hmx_ukernels
+  TESTONLY
+  SHARED
+)
+
+iree_package_name(_PACKAGE_NAME)
+if(TARGET ${_PACKAGE_NAME}_int8_test_module)
+set_target_properties(${_PACKAGE_NAME}_int8_test_module PROPERTIES
+  OUTPUT_NAME "int8_test_module"
+)
+endif()
+endif()
+
 iree_hexagon_sim_test(
   NAME
     hmx_pack_sim_test
@@ -120,6 +144,15 @@ iree_hexagon_sim_test(
     hmx_accumulator_sim_test
   MODULE
     ::accumulator_test_module
+  TIMEOUT
+    300
+)
+
+iree_hexagon_sim_test(
+  NAME
+    hmx_int8_sim_test
+  MODULE
+    ::int8_test_module
   TIMEOUT
     300
 )

@@ -21,39 +21,40 @@ namespace mlir::iree_compiler::IREE::Hexagon {
 
 /// Scales an HMX tile-grid coordinate to a logical tensor coordinate.
 static OpFoldResult multiplyByHmxTileSize(OpBuilder &builder, Location loc,
-                                          OpFoldResult value) {
+                                          OpFoldResult value,
+                                          int64_t tileSize) {
   AffineExpr d0;
   bindDims(builder.getContext(), d0);
-  return affine::makeComposedFoldedAffineApply(builder, loc,
-                                               d0 * kHmxLogicalTileSize, value);
+  return affine::makeComposedFoldedAffineApply(builder, loc, d0 * tileSize,
+                                               value);
 }
 
 /// Conservatively proves that an offset is aligned to a logical HMX tile.
 /// TilingInterface hooks have no pipeline DataFlowSolver to query, so this
 /// recognizes the small set of expressions emitted by the tiling pipeline.
 /// Runtime ABI validation uses IntegerDivisibilityAnalysis instead.
-static bool isKnownHmxTileAligned(OpFoldResult offset) {
+static bool isKnownHmxTileAligned(OpFoldResult offset, int64_t tileSize) {
   if (std::optional<int64_t> constant = getConstantIntValue(offset)) {
-    return *constant % kHmxLogicalTileSize == 0;
+    return *constant % tileSize == 0;
   }
   Value value = cast<Value>(offset);
   if (auto apply = value.getDefiningOp<affine::AffineApplyOp>()) {
-    return apply.getAffineMap().getResult(0).isMultipleOf(kHmxLogicalTileSize);
+    return apply.getAffineMap().getResult(0).isMultipleOf(tileSize);
   }
   if (auto mul = value.getDefiningOp<arith::MulIOp>()) {
     APInt constant;
     return (matchPattern(mul.getLhs(), m_ConstantInt(&constant)) &&
-            constant.srem(kHmxLogicalTileSize) == 0) ||
+            constant.srem(tileSize) == 0) ||
            (matchPattern(mul.getRhs(), m_ConstantInt(&constant)) &&
-            constant.srem(kHmxLogicalTileSize) == 0);
+            constant.srem(tileSize) == 0);
   }
   if (auto add = value.getDefiningOp<arith::AddIOp>()) {
-    return isKnownHmxTileAligned(add.getLhs()) &&
-           isKnownHmxTileAligned(add.getRhs());
+    return isKnownHmxTileAligned(add.getLhs(), tileSize) &&
+           isKnownHmxTileAligned(add.getRhs(), tileSize);
   }
   if (auto sub = value.getDefiningOp<arith::SubIOp>()) {
-    return isKnownHmxTileAligned(sub.getLhs()) &&
-           isKnownHmxTileAligned(sub.getRhs());
+    return isKnownHmxTileAligned(sub.getLhs(), tileSize) &&
+           isKnownHmxTileAligned(sub.getRhs(), tileSize);
   }
   if (auto blockArg = dyn_cast<BlockArgument>(value)) {
     Operation *parentOp = blockArg.getOwner()->getParentOp();
@@ -62,14 +63,15 @@ static bool isKnownHmxTileAligned(OpFoldResult offset) {
       auto it = llvm::find(ivs, blockArg);
       if (it != ivs.end()) {
         unsigned index = it - ivs.begin();
-        return isKnownHmxTileAligned(forallOp.getMixedLowerBound()[index]) &&
-               isKnownHmxTileAligned(forallOp.getMixedStep()[index]);
+        return isKnownHmxTileAligned(forallOp.getMixedLowerBound()[index],
+                                     tileSize) &&
+               isKnownHmxTileAligned(forallOp.getMixedStep()[index], tileSize);
       }
     }
     if (auto forOp = dyn_cast_or_null<scf::ForOp>(parentOp)) {
       if (blockArg == forOp.getInductionVar()) {
-        return isKnownHmxTileAligned(forOp.getLowerBound()) &&
-               isKnownHmxTileAligned(forOp.getStep());
+        return isKnownHmxTileAligned(forOp.getLowerBound(), tileSize) &&
+               isKnownHmxTileAligned(forOp.getStep(), tileSize);
       }
     }
   }
@@ -77,12 +79,12 @@ static bool isKnownHmxTileAligned(OpFoldResult offset) {
 }
 
 /// Matches the boundary size emitted by the generic tiler for a static ragged
-/// extent: `affine.min(extent - aligned_offset, 32)`. This mirrors the private
-/// `getBoundedTileSize` helper in MLIR's TileUsingInterface.cpp. Accepting only
-/// this exact form keeps interior partial tiles and arbitrary dynamic sizes
-/// unfusable.
+/// extent: `affine.min(extent - aligned_offset, tileSize)`. This mirrors the
+/// private `getBoundedTileSize` helper in MLIR's TileUsingInterface.cpp.
+/// Accepting only this exact form keeps interior partial tiles and arbitrary
+/// dynamic sizes unfusable.
 static bool isExactClippedHmxTileSize(OpFoldResult size, OpFoldResult offset,
-                                      int64_t extent) {
+                                      int64_t extent, int64_t tileSize) {
   if (ShapedType::isDynamic(extent)) {
     return false;
   }
@@ -113,8 +115,7 @@ static bool isExactClippedHmxTileSize(OpFoldResult size, OpFoldResult offset,
   bool hasFullTile = false;
   bool hasRemainder = false;
   for (AffineExpr result : map.getResults()) {
-    hasFullTile |=
-        result == getAffineConstantExpr(kHmxLogicalTileSize, map.getContext());
+    hasFullTile |= result == getAffineConstantExpr(tileSize, map.getContext());
     hasRemainder |= result == remainder;
   }
   return hasFullTile && hasRemainder;
@@ -123,26 +124,25 @@ static bool isExactClippedHmxTileSize(OpFoldResult size, OpFoldResult offset,
 /// Checks that one logical dimension describes exactly one full or clipped
 /// HMX tile at `offset`.
 static bool isExactLogicalHmxTileSize(int64_t extent, OpFoldResult offset,
-                                      OpFoldResult size) {
-  if (!isKnownHmxTileAligned(offset)) {
+                                      OpFoldResult size, int64_t tileSize) {
+  if (!isKnownHmxTileAligned(offset, tileSize)) {
     return false;
   }
 
   std::optional<int64_t> constantSize = getConstantIntValue(size);
   if (!constantSize) {
-    return isExactClippedHmxTileSize(size, offset, extent);
+    return isExactClippedHmxTileSize(size, offset, extent, tileSize);
   }
-  if (*constantSize <= 0 || *constantSize > kHmxLogicalTileSize) {
+  if (*constantSize <= 0 || *constantSize > tileSize) {
     return false;
   }
 
   std::optional<int64_t> constantOffset = getConstantIntValue(offset);
   if (ShapedType::isDynamic(extent) || !constantOffset) {
-    return *constantSize == kHmxLogicalTileSize &&
-           (ShapedType::isDynamic(extent) || extent % kHmxLogicalTileSize == 0);
+    return *constantSize == tileSize &&
+           (ShapedType::isDynamic(extent) || extent % tileSize == 0);
   }
-  int64_t expectedSize =
-      std::min(kHmxLogicalTileSize, extent - *constantOffset);
+  int64_t expectedSize = std::min(tileSize, extent - *constantOffset);
   return expectedSize > 0 && *constantSize == expectedSize;
 }
 
@@ -153,16 +153,18 @@ static bool isExactLogicalHmxTileSize(int64_t extent, OpFoldResult offset,
 /// With aligned extents every tile is a full 32x32 tile and no clipping is
 /// required. Ragged destinations still tile and still fuse in the producer
 /// direction, where the hook runs on the untiled op.
+/// (`tileRows` is 64 instead of 32 for an i32 read-out.)
 static bool hasTileAlignedLogicalDest(RankedTensorType destType,
-                                      int64_t batchRank) {
+                                      int64_t batchRank, int64_t tileRows) {
   if (destType.getRank() != batchRank + 2) {
     return false;
   }
-  return llvm::all_of(destType.getShape().drop_front(batchRank),
-                      [](int64_t extent) {
-                        return !ShapedType::isDynamic(extent) &&
-                               extent % kHmxLogicalTileSize == 0;
-                      });
+  auto isAligned = [&](int64_t dim, int64_t tileSize) {
+    int64_t extent = destType.getDimSize(dim);
+    return !ShapedType::isDynamic(extent) && extent % tileSize == 0;
+  };
+  return isAligned(batchRank, tileRows) &&
+         isAligned(batchRank + 1, kHmxLogicalTileSize);
 }
 
 /// Checks the subset of logical result tiles that maps to exactly one physical
@@ -171,14 +173,16 @@ static bool hasTileAlignedLogicalDest(RankedTensorType destType,
 static bool isSingleLogicalHmxResultTile(RankedTensorType resultType,
                                          int64_t batchRank,
                                          ArrayRef<OpFoldResult> offsets,
-                                         ArrayRef<OpFoldResult> sizes) {
+                                         ArrayRef<OpFoldResult> sizes,
+                                         int64_t tileRows) {
   if (resultType.getRank() != batchRank + 2 || offsets.size() != 2 ||
       sizes.size() != 2) {
     return false;
   }
   for (unsigned dim : {0u, 1u}) {
     if (!isExactLogicalHmxTileSize(resultType.getDimSize(batchRank + dim),
-                                   offsets[dim], sizes[dim])) {
+                                   offsets[dim], sizes[dim],
+                                   dim == 0 ? tileRows : kHmxLogicalTileSize)) {
       return false;
     }
   }
@@ -285,19 +289,23 @@ bool takesWholeTiles(RankedTensorType type, int64_t outerRank,
 /// 0 and their start is clamped to the last multiple of 32 within the extent,
 /// so the slice stays in bounds and its start stays a provable multiple of 32
 /// (the HMX kernels need the destination row start aligned).
+///
+/// `logicalTileSize` is the extent of one tile in this dim, 32 above.
 std::pair<OpFoldResult, OpFoldResult>
 getClippedLogicalRange(OpBuilder &builder, Location loc, Value matrix,
                        unsigned dim, int64_t gridTiles, OpFoldResult tileOffset,
-                       OpFoldResult tileSize) {
+                       OpFoldResult tileSize, int64_t logicalTileSize) {
   MLIRContext *context = builder.getContext();
   AffineExpr d0, d1, d2;
   bindDims(context, d0, d1, d2);
-  OpFoldResult start = multiplyByHmxTileSize(builder, loc, tileOffset);
-  OpFoldResult size = multiplyByHmxTileSize(builder, loc, tileSize);
+  OpFoldResult start =
+      multiplyByHmxTileSize(builder, loc, tileOffset, logicalTileSize);
+  OpFoldResult size =
+      multiplyByHmxTileSize(builder, loc, tileSize, logicalTileSize);
   int64_t extent = cast<RankedTensorType>(matrix.getType()).getDimSize(dim);
-  bool exactGrid =
-      !ShapedType::isDynamic(extent) && getHmxTileCount(extent) == gridTiles;
-  if (exactGrid && extent % kHmxLogicalTileSize == 0) {
+  bool exactGrid = !ShapedType::isDynamic(extent) &&
+                   getHmxTileCount(extent, logicalTileSize) == gridTiles;
+  if (exactGrid && extent % logicalTileSize == 0) {
     return {start, size};
   }
   OpFoldResult mixedExtent = tensor::getMixedSize(builder, loc, matrix, dim);
@@ -316,9 +324,8 @@ getClippedLogicalRange(OpBuilder &builder, Location loc, Value matrix,
       {mixedExtent, start});
   OpFoldResult clampedStart = affine::makeComposedFoldedAffineMin(
       builder, loc,
-      AffineMap::get(
-          2, 0, {d0, d1.floorDiv(kHmxLogicalTileSize) * kHmxLogicalTileSize},
-          context),
+      AffineMap::get(2, 0, {d0, d1.floorDiv(logicalTileSize) * logicalTileSize},
+                     context),
       {start, mixedExtent});
   size = affine::makeComposedFoldedAffineMin(
       builder, loc, AffineMap::get(2, 0, {d0, d1}, context), {size, remaining});
@@ -387,9 +394,12 @@ TensorHmxMatmulOp::getTiledImplementation(OpBuilder &builder,
                                     withBatch(batchOffsets, mOffset, zero),
                                     withBatch(batchSizes, mSize, kTiles));
 
+  // All rows of tiles: in an i8 weight grid, one more than the K tiles.
+  OpFoldResult rhsTiles =
+      tensor::getMixedSize(builder, loc, getRhs(), batchRank);
   Value rhsSlice = extractGridSlice(builder, loc, getRhs(),
                                     withBatch(batchOffsets, zero, nOffset),
-                                    withBatch(batchSizes, kTiles, nSize));
+                                    withBatch(batchSizes, rhsTiles, nSize));
   Value accSlice = extractGridSlice(builder, loc, getAcc(), offsets, sizes);
 
   auto tiledOp =
@@ -485,12 +495,23 @@ TensorHmxPackOp::getTiledImplementation(OpBuilder &builder,
   unsigned rowSourceDim = batchRank + getDim();
   unsigned colSourceDim = batchRank + 1 - getDim();
 
-  auto rows = getClippedLogicalRange(builder, loc, getSource(), rowSourceDim,
-                                     destType.getDimSize(rowGridDim),
-                                     offsets[rowGridDim], sizes[rowGridDim]);
-  auto cols = getClippedLogicalRange(builder, loc, getSource(), colSourceDim,
-                                     destType.getDimSize(colGridDim),
-                                     offsets[colGridDim], sizes[colGridDim]);
+  std::pair<OpFoldResult, OpFoldResult> rows;
+  if (isHmxS8Weight(destType)) {
+    // The last row of tiles depends on all rows of the source.
+    if (!isConstantIntValue(offsets[rowGridDim], 0) ||
+        !isConstantIntValue(sizes[rowGridDim], destType.getDimSize(rowGridDim)))
+      return failure();
+    rows = {builder.getIndexAttr(0),
+            tensor::getMixedSize(builder, loc, getSource(), rowSourceDim)};
+  } else {
+    rows = getClippedLogicalRange(builder, loc, getSource(), rowSourceDim,
+                                  destType.getDimSize(rowGridDim),
+                                  offsets[rowGridDim], sizes[rowGridDim],
+                                  getHmxTileRowExtent(destType));
+  }
+  auto cols = getClippedLogicalRange(
+      builder, loc, getSource(), colSourceDim, destType.getDimSize(colGridDim),
+      offsets[colGridDim], sizes[colGridDim], kHmxLogicalTileSize);
   SmallVector<OpFoldResult> sourceOffsets(offsets.take_front(batchRank));
   SmallVector<OpFoldResult> sourceSizes(sizes.take_front(batchRank));
   sourceOffsets.resize(batchRank + 2);
@@ -612,12 +633,12 @@ void getUnpackDestRange(OpBuilder &builder, Location loc, TensorHmxUnpackOp op,
   // A grid may have more tiles than a dynamic destination needs (it is sized
   // by an upper bound), so tiles past the destination's end take an empty,
   // in-bounds slice.
-  auto rows =
-      getClippedLogicalRange(builder, loc, dest, op.getDestDim(batchRank),
-                             mTiles, offsets[batchRank], sizes[batchRank]);
-  auto cols =
-      getClippedLogicalRange(builder, loc, dest, batchRank + 1, nTiles,
-                             offsets[batchRank + 1], sizes[batchRank + 1]);
+  auto rows = getClippedLogicalRange(
+      builder, loc, dest, op.getDestDim(batchRank), mTiles, offsets[batchRank],
+      sizes[batchRank], getHmxTileRowExtent(op.getSource().getType()));
+  auto cols = getClippedLogicalRange(builder, loc, dest, batchRank + 1, nTiles,
+                                     offsets[batchRank + 1],
+                                     sizes[batchRank + 1], kHmxLogicalTileSize);
   destOffsets.append({rows.first, cols.first});
   destSizes.append({rows.second, cols.second});
   if (auto perm = op.getPermutation()) {
@@ -666,7 +687,8 @@ bool TensorHmxUnpackOp::isOpFusableWithProducerSlices(
   }
   int64_t batchRank = getGridBatchRank(getSource());
   auto destType = getLogicalDestType();
-  if (!hasTileAlignedLogicalDest(destType, batchRank)) {
+  if (!hasTileAlignedLogicalDest(destType, batchRank,
+                                 getHmxTileRowExtent(sourceType))) {
     return false;
   }
   return takesWholeTiles(sourceType, batchRank + 2, allOffsets[0],
@@ -697,9 +719,9 @@ TensorHmxUnpackOp::getTiledImplementation(OpBuilder &builder,
     SmallVector<OpFoldResult> sliceOffsets, sliceSizes, strides;
     getGridSlice(builder, loc, getSource(), offsets, sizes, sliceOffsets,
                  sliceSizes, strides);
-    auto tileType = RankedTensorType::get(
-        {kHmxTileRows, kHmxTileColumns, kHmxTileInterleave},
-        sourceType.getElementType());
+    auto tileType =
+        RankedTensorType::get(sourceType.getShape().take_back(kHmxTileRank),
+                              sourceType.getElementType());
     sourceSlice = tensor::ExtractSliceOp::create(
         builder, loc, tileType, getSource(), sliceOffsets, sliceSizes, strides);
   } else {
@@ -808,22 +830,23 @@ FailureOr<TilingResult> TensorHmxUnpackOp::generateResultTileValue(
   }
   offsets = logicalOffsets;
   sizes = logicalSizes;
-  if (!isSingleLogicalHmxResultTile(resultType, batchRank,
-                                    offsets.drop_front(batchRank),
-                                    sizes.drop_front(batchRank))) {
+  if (!isSingleLogicalHmxResultTile(
+          resultType, batchRank, offsets.drop_front(batchRank),
+          sizes.drop_front(batchRank), getHmxTileRowExtent(sourceType))) {
     return failure();
   }
   Location loc = getLoc();
   AffineExpr d0;
   bindDims(builder.getContext(), d0);
-  auto toTileOffset = [&](OpFoldResult value) {
-    return affine::makeComposedFoldedAffineApply(
-        builder, loc, d0.floorDiv(kHmxLogicalTileSize), value);
+  auto toTileOffset = [&](OpFoldResult value, int64_t tileSize) {
+    return affine::makeComposedFoldedAffineApply(builder, loc,
+                                                 d0.floorDiv(tileSize), value);
   };
   SmallVector<OpFoldResult> iterOffsets(offsets.take_front(batchRank));
   SmallVector<OpFoldResult> iterSizes(sizes.take_front(batchRank));
   iterOffsets.append(
-      {toTileOffset(offsets[batchRank]), toTileOffset(offsets[batchRank + 1])});
+      {toTileOffset(offsets[batchRank], getHmxTileRowExtent(sourceType)),
+       toTileOffset(offsets[batchRank + 1], kHmxLogicalTileSize)});
   iterSizes.append({builder.getIndexAttr(1), builder.getIndexAttr(1)});
   return getTiledImplementation(builder, iterOffsets, iterSizes);
 }

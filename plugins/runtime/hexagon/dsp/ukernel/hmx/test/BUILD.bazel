@@ -43,6 +43,11 @@ hmx_test_module(
     src = "accumulator_test.c",
 )
 
+hmx_test_module(
+    name = "int8_test_module",
+    src = "int8_test.c",
+)
+
 hexagon_sim_test(
     name = "hmx_pack_sim_test",
     module = ":pack_test_module",
@@ -56,4 +61,9 @@ hexagon_sim_test(
 hexagon_sim_test(
     name = "hmx_accumulator_sim_test",
     module = ":accumulator_test_module",
+)
+
+hexagon_sim_test(
+    name = "hmx_int8_sim_test",
+    module = ":int8_test_module",
 )

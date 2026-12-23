@@ -1,0 +1,26 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# Qwen/Qwen3-8B with its linear layers in int8 (weights per output channel,
+# activations quantized at runtime). Two of the 36 layers, see model.py.
+dtype: float16
+inputs:
+  - shape: [1, 128]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: null
+    seed: 0
+  - shape: [1, 128]
+    dtype: int64
+    generator: ones
+weights: [external]
+# Measured 2026-12-22: max abs 1.89, relative L2 8.8% (LLVMCPU: 1.89, 8.9%).
+# Quantizing amplifies rounding, see Qwen3-0.6B-int8-reduced.
+tolerances:
+  atol: 4.0
+  rtol: 5.0e-2
+  relative_l2_percent: 13.0

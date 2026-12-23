@@ -178,7 +178,10 @@ def IREEHexagon_VTCMEmptyOp :
 // [rows][cols], whose rows are the interleaved axis (M for A, K for B), is
 // packed into tiles of shape [16, 32, 2]:
 //   tile (r, c)[p, q, s] = matrix[32 * r + 2 * p + s, 32 * c + q],
-// zero outside the matrix. A grid holds the tiles in [row_tiles, col_tiles, 16, 32, 2] order. Every operand may have one leading
+// zero outside the matrix. An i8 matmul uses other tiles: four interleaved rows
+// ([.., 32, 4]), 64 rows of A or of the i32 read-out per tile, 32 of B, and one
+// more row of tiles in the grid of B (see "Tile types" in HmxContracts.h). The
+// descriptions below are for f16. A grid holds the tiles in [row_tiles, col_tiles, 16, 32, 2] order. Every operand may have one leading
 // batch dimension; the batch dimensions of an op's operands agree.
 //
 // Operands of these ops live in VTCM. The tensor forms leave that to the code
@@ -319,6 +322,8 @@ def IREEHexagon_TensorHmxMatmulOp :
     The init `acc` is not read: it only provides the result's shape and
     storage. Other initial values that must be added after this rounding
     are supplied to `hmx.tensor_unpack`.
+
+    With i8 grids, the read-out is the exact i32 sum, and there is no `bias`.
   }];
 
   let arguments = (ins
@@ -440,6 +445,8 @@ def IREEHexagon_TensorHmxUnpackOp :
     and a chunk's result feeds the next chunk or a combining add, never only
     a rounding.
 
+    An i32 read-out goes to an i32 destination, exactly in both modes.
+
     A rank-3 source ([16, 32, 2]) is one tile. The iteration domain is the
     outer grid, in tiles: [B?, M_tiles, N_tiles], all parallel. Tile sizes must
     divide the two tile-grid dims: a non-dividing size would give the edge block
@@ -477,7 +484,7 @@ def IREEHexagon_HmxAccZeroOp :
     IREEHexagon_Op<"hmx.acc.zero", [MemoryEffects<[MemWrite]>]> {
   let summary = "Clear the HMX accumulator, producing a zeroed accumulator value";
   let description = [{
-    Models `Q6_mxclracc_hf`: clears the HMX accumulator register state and
+    Models `Q6_mxclracc_hf` (`Q6_mxclracc` for an i32 accumulator): clears the HMX accumulator register state and
     yields a fresh accumulator SSA value. The memory-write effect pins ordering
     against the other HMX ops (all touch the single global accumulator).
   }];
@@ -512,7 +519,8 @@ def IREEHexagon_HmxMmaOp :
   let summary = "One 32x32x32 HMX multiply-accumulate into the accumulator";
   let description = [{
     Models one activation/weight multiply pair
-    (`Q6_activation_hf_mxmem_RR` + `Q6_weight_hf_mxmem_RR`): reads one HMX-layout
+    (`Q6_activation_hf_mxmem_RR` + `Q6_weight_hf_mxmem_RR`, or the `ub` and `b`
+    ones for i8 tiles, which cover 64x32x32): reads one HMX-layout
     activation tile (`lhs`) and weight tile (`rhs`) from VTCM and accumulates
     their product into `accIn`, yielding the updated accumulator `accOut`.
   }];
@@ -541,16 +549,25 @@ def IREEHexagon_HmxAccReadOp :
     Models `Q6_mxmem_AR_after_hf`: converts/reads the accumulator register state
     and writes it into the destination VTCM buffer `dest`. Destination-passing
     style (no SSA result); consumers read `dest`.
+
+    An i32 accumulator is read in four 8-bit steps, programmed by `config`: the
+    tile in the last row of the packed weight grid, in the column of the weights
+    that were accumulated. An f32 accumulator uses the state of
+    `hmx.acc.setup_read` instead, which reading an i32 one overwrites.
   }];
 
   let arguments = (ins
     IREEHexagon_HmxAccType:$acc,
-    AnyMemRef:$dest
+    AnyMemRef:$dest,
+    Optional<AnyMemRef>:$config
   );
 
   let results = (outs);
 
-  let assemblyFormat = "$acc `,` $dest attr-dict `:` qualified(type($acc)) `,` type($dest)";
+  let assemblyFormat = [{
+    $acc `,` $dest (`config` `(` $config^ `:` type($config) `)`)? attr-dict `:`
+    qualified(type($acc)) `,` type($dest)
+  }];
 
   let hasVerifier = 1;
 }

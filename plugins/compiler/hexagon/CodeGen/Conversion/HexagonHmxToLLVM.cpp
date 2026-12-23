@@ -103,7 +103,7 @@ BatchArguments getBatchArguments(OpBuilder &builder, Location loc,
           source.stride(builder, loc, 0)};
 }
 
-// Calls iree_hexagon_hmx_pack_f16 with the arguments of
+// Calls iree_hexagon_hmx_pack_f16, or _s8 for an i8 grid, with the arguments of
 // IREE::Hexagon::getHmxPackKernelCall, which the runtime ABI verifier has
 // checked against the kernel's contract.
 struct ConvertPackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxPackOp> {
@@ -130,11 +130,12 @@ struct ConvertPackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxPackOp> {
     // along the matrix's columns, and the transposed flag says so.
     int64_t dim = op.getDim();
 
-    uint32_t flags = (dim == 1 ? IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED : 0u);
+    int64_t flags = IREE::Hexagon::getHmxPackFlags(dest.type, dim);
+    bool isS8 = dest.type.getElementType().isInteger(8);
     BatchArguments batch =
         getBatchArguments(rewriter, loc, batchRank, source, dest, source);
     return replaceWithKernelCall(
-        rewriter, op, kHmxPackFn,
+        rewriter, op, isS8 ? kHmxPackS8Fn : kHmxPackFn,
         {dest.pointer(rewriter, loc, *getTypeConverter()),
          source.pointer(rewriter, loc, *getTypeConverter()), batch.count,
          batch.destStride, batch.sourceStride,
@@ -148,10 +149,11 @@ struct ConvertPackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxPackOp> {
 };
 
 // Calls iree_hexagon_hmx_unpack_f16_to_{f32,f16}_batch with the arguments of
-// IREE::Hexagon::getHmxUnpackKernelCall. The read-out is always f16; the
-// destination element type picks the kernel. Tile counts come from the source
-// grid (a rank-3 source is one tile), the logical rows and columns from the
-// (possibly ragged) destination, of which the kernel writes only those.
+// IREE::Hexagon::getHmxUnpackKernelCall. The read-out is f16, or i32 for an i32
+// destination; the destination element type picks the kernel. Tile counts come
+// from the source grid (a rank-3 source is one tile), the logical rows and
+// columns from the (possibly ragged) destination, of which the kernel writes
+// only those.
 struct ConvertUnpackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxUnpackOp> {
   using ConvertOpToLLVMPattern::ConvertOpToLLVMPattern;
 
@@ -169,8 +171,10 @@ struct ConvertUnpackOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxUnpackOp> {
     Buffer dest(op.getDest(), adaptor.getDest());
     int64_t batchRank = dest.type.getRank() - 2;
     bool singleTile = source.type.getRank() == IREE::Hexagon::kHmxTileRank;
-    StringRef fnName =
-        dest.type.getElementType().isF32() ? kHmxUnpackF32Fn : kHmxUnpackF16Fn;
+    Type element = dest.type.getElementType();
+    StringRef fnName = element.isInteger(32) ? kHmxUnpackS32Fn
+                       : element.isF32()     ? kHmxUnpackF32Fn
+                                             : kHmxUnpackF16Fn;
     uint32_t mode = op.getMode() == IREE::Hexagon::HmxReadoutMode::Accumulate
                         ? IREE_HEXAGON_HMX_UNPACK_ACCUMULATE
                         : IREE_HEXAGON_HMX_UNPACK_OVERWRITE;
@@ -214,7 +218,9 @@ struct ConvertAccZeroOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxAccZeroOp> {
   LogicalResult
   matchAndRewrite(IREE::Hexagon::HmxAccZeroOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    return replaceWithKernelCall(rewriter, op, kHmxAccClearFn, {});
+    bool isS32 = IREE::Hexagon::isHmxS32Accumulator(op.getAcc().getType());
+    return replaceWithKernelCall(rewriter, op,
+                                 isS32 ? kHmxAccClearS8Fn : kHmxAccClearFn, {});
   }
 };
 
@@ -228,7 +234,8 @@ struct ConvertMmaOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxMmaOp> {
     Buffer lhs(op.getLhs(), llvm::getSingleElement(adaptor.getLhs()));
     Buffer rhs(op.getRhs(), llvm::getSingleElement(adaptor.getRhs()));
     return replaceWithKernelCall(
-        rewriter, op, kHmxMmaFn,
+        rewriter, op,
+        lhs.type.getElementType().isInteger(8) ? kHmxMmaS8Fn : kHmxMmaFn,
         {lhs.pointer(rewriter, loc, *getTypeConverter()),
          rhs.pointer(rewriter, loc, *getTypeConverter())});
   }
@@ -241,6 +248,14 @@ struct ConvertAccReadOp : ConvertOpToLLVMPattern<IREE::Hexagon::HmxAccReadOp> {
   matchAndRewrite(IREE::Hexagon::HmxAccReadOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
     Buffer dest(op.getDest(), llvm::getSingleElement(adaptor.getDest()));
+    if (op.getConfig()) {
+      Buffer config(op.getConfig(),
+                    llvm::getSingleElement(adaptor.getConfig()));
+      return replaceWithKernelCall(
+          rewriter, op, kHmxAccReadS32Fn,
+          {dest.pointer(rewriter, op.getLoc(), *getTypeConverter()),
+           config.pointer(rewriter, op.getLoc(), *getTypeConverter())});
+    }
     return replaceWithKernelCall(
         rewriter, op, kHmxAccReadFn,
         {dest.pointer(rewriter, op.getLoc(), *getTypeConverter())});

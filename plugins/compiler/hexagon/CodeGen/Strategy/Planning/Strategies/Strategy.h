@@ -26,6 +26,10 @@ namespace mlir::iree_compiler::hexagon::codegen::planning {
 /// f16 or f32 output.
 bool hasHmxElementTypes(linalg::LinalgOp op);
 
+/// Whether `op` multiplies signed i8 inputs into i32, which HMX does with other
+/// tiles than f16 (see "Tile types" in HmxContracts.h).
+bool isHmxS8Contraction(linalg::LinalgOp op);
+
 /// Returns whether `op` is a contraction the HMX strategy can plan: one M, N
 /// and K dimension, at most one batch dimension, and HMX element types.
 /// HMX lowering additionally requires isHmxLowerableMatmul.

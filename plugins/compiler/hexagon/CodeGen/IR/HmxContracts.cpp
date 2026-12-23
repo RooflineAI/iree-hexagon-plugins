@@ -134,6 +134,58 @@ Value createHmxCompactView(OpBuilder &builder, Location loc, Value grid,
                                        group(logicalType));
 }
 
+std::array<int64_t, 3> getHmxTileShape(bool isS8, HmxTileRole role) {
+  if (!isS8)
+    return {kHmxTileRows, kHmxTileColumns, kHmxTileInterleave};
+  return {role == HmxTileRole::Weight ? kHmxS8WeightGroups
+                                      : kHmxS8ActivationGroups,
+          kHmxTileColumns, kHmxS8Interleave};
+}
+
+int64_t getHmxTileRowExtent(ShapedType type) {
+  ArrayRef<int64_t> tile = type.getShape().take_back(kHmxTileRank);
+  return tile.front() * tile.back();
+}
+
+bool isHmxS8Weight(ShapedType type) {
+  return type.getElementType().isInteger(8) && type.getRank() >= kHmxTileRank &&
+         type.getShape().take_back(kHmxTileRank).front() == kHmxS8WeightGroups;
+}
+
+int64_t getHmxExtraRowTiles(ShapedType type) { return isHmxS8Weight(type); }
+
+int64_t getHmxTileAlignment(ShapedType type) {
+  return isHmxS8Weight(type) ? IREE_HEXAGON_HMX_S8_WEIGHT_TILE_BYTES
+                             : kHmxAlignment;
+}
+
+// Whether `type` ends in the tile of an i8 matmul in `role`.
+static bool hasHmxS8Tile(ShapedType type, HmxTileRole role) {
+  unsigned bits = role == HmxTileRole::Readout ? 32 : 8;
+  return type.getRank() >= kHmxTileRank &&
+         type.getElementType().isInteger(bits) &&
+         type.getShape().take_back(kHmxTileRank) ==
+             ArrayRef<int64_t>(getHmxTileShape(/*isS8=*/true, role));
+}
+
+bool isHmxS8SingleTile(ShapedType type, HmxTileRole role,
+                       bool allowSingletonGrid) {
+  if (!hasHmxS8Tile(type, role))
+    return false;
+  if (type.getRank() == kHmxTileRank)
+    return true;
+  return allowSingletonGrid && isHmxTileGrid(type) && type.getDimSize(0) == 1 &&
+         type.getDimSize(1) == 1;
+}
+
+bool isHmxS32Accumulator(Type type) {
+  auto accType = dyn_cast<HmxAccType>(type);
+  return accType &&
+         accType.getShape() ==
+             ArrayRef<int64_t>({kHmxS8ActivationRows, kHmxLogicalTileSize}) &&
+         accType.getElementType().isInteger(32);
+}
+
 bool hasStaticHmxTileSuffix(ShapedType type) {
   if (!type || type.getRank() < kHmxTileRank) {
     return false;
@@ -208,17 +260,29 @@ int64_t getHmxBatchRank(ShapedType type, int64_t unbatchedRank) {
 
 namespace {
 
-// Verifies an f16 grid [B?, g0, g1, 16, 32, 2] with `batchRank` leading batch
-// dims and positive static outer grid dims.
-LogicalResult verifyHmxF16Grid(Operation *op, ShapedType type, StringRef role,
-                               int64_t batchRank) {
-  if (type.getRank() != kHmxTileGridRank + batchRank ||
-      !type.getElementType().isF16()) {
+// Verifies a grid [B?, g0, g1, tile...] of f16 tiles, or with `isS8` of the i8
+// matmul's tiles for `tileRole`, with `batchRank` leading batch dims and
+// positive static outer grid dims.
+LogicalResult verifyHmxGrid(Operation *op, ShapedType type, StringRef role,
+                            int64_t batchRank, bool isS8,
+                            HmxTileRole tileRole) {
+  if (isS8) {
+    if (type.getRank() != kHmxTileGridRank + batchRank ||
+        !hasHmxS8Tile(type, tileRole)) {
+      auto tile = getHmxTileShape(isS8, tileRole);
+      return op->emitOpError()
+             << role << " must be a rank-" << kHmxTileGridRank + batchRank
+             << (tileRole == HmxTileRole::Readout ? " i32" : " i8")
+             << " HMX tile grid with the static physical suffix [" << tile[0]
+             << ", " << tile[1] << ", " << tile[2] << "]";
+    }
+  } else if (type.getRank() != kHmxTileGridRank + batchRank ||
+             !type.getElementType().isF16()) {
     return op->emitOpError()
            << role << " must be a rank-" << kHmxTileGridRank + batchRank
            << " f16 HMX tile grid";
   }
-  if (!hasStaticHmxTileSuffix(type)) {
+  if (!isS8 && !hasStaticHmxTileSuffix(type)) {
     return op->emitOpError()
            << role << " must have the static physical suffix [16, 32, 2]";
   }
@@ -250,10 +314,13 @@ LogicalResult verifyBatchMatches(Operation *op, ShapedType a, StringRef aRole,
 
 // Verifies that `tiles` tiles cover a static `extent`.
 LogicalResult verifyTilesCover(Operation *op, int64_t tiles, int64_t extent,
-                               StringRef what) {
-  if (!ShapedType::isDynamic(extent) && tiles < getHmxTileCount(extent)) {
-    return op->emitOpError() << what << " (" << tiles << ") do not cover ceil("
-                             << extent << "/32) = " << getHmxTileCount(extent);
+                               StringRef what,
+                               int64_t tileSize = kHmxLogicalTileSize) {
+  if (!ShapedType::isDynamic(extent) &&
+      tiles < getHmxTileCount(extent, tileSize)) {
+    return op->emitOpError()
+           << what << " (" << tiles << ") do not cover ceil(" << extent << "/"
+           << tileSize << ") = " << getHmxTileCount(extent, tileSize);
   }
   return success();
 }
@@ -263,11 +330,15 @@ LogicalResult verifyTilesCover(Operation *op, int64_t tiles, int64_t extent,
 LogicalResult verifyHmxPackContract(Operation *op, ShapedType sourceType,
                                     ShapedType destType, int64_t dim) {
   int64_t batchRank = getHmxBatchRank(sourceType, 2);
-  if (batchRank < 0 || !sourceType.getElementType().isF16()) {
+  bool isS8 = sourceType.getElementType().isInteger(8);
+  if (batchRank < 0 || (!isS8 && !sourceType.getElementType().isF16())) {
     return op->emitOpError(
-        "source must be a rank-2 f16 matrix or a rank-3 batch of them");
+        "source must be a rank-2 f16 or i8 matrix or a rank-3 batch of them");
   }
-  if (failed(verifyHmxF16Grid(op, destType, "destination", batchRank)) ||
+  HmxTileRole role =
+      isHmxS8Weight(destType) ? HmxTileRole::Weight : HmxTileRole::Activation;
+  if (failed(
+          verifyHmxGrid(op, destType, "destination", batchRank, isS8, role)) ||
       failed(verifyBatchMatches(op, sourceType, "source", destType,
                                 "destination", batchRank))) {
     return failure();
@@ -278,10 +349,16 @@ LogicalResult verifyHmxPackContract(Operation *op, ShapedType sourceType,
   int64_t rows = sourceType.getDimSize(batchRank + dim);
   int64_t cols = sourceType.getDimSize(batchRank + 1 - dim);
 
-  int64_t rowTiles = destType.getDimSize(batchRank);
+  int64_t rowTiles =
+      destType.getDimSize(batchRank) - getHmxExtraRowTiles(destType);
+  if (rowTiles < 1) {
+    return op->emitOpError(
+        "destination weight grid needs a row of tiles after its data");
+  }
   int64_t colTiles = destType.getDimSize(batchRank + 1);
   if (failed(verifyTilesCover(op, rowTiles, rows,
-                              "destination grid's row tiles")) ||
+                              "destination grid's row tiles",
+                              getHmxTileRowExtent(destType))) ||
       failed(verifyTilesCover(op, colTiles, cols,
                               "destination grid's column tiles"))) {
     return failure();
@@ -294,11 +371,14 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
                                       bool allowSingleTileAccumulator) {
   int64_t batchRank = getHmxBatchRank(lhsType, kHmxTileGridRank);
   if (batchRank < 0) {
-    return op->emitOpError("lhs must be a rank-5 f16 HMX tile grid or a "
+    return op->emitOpError("lhs must be a rank-5 f16 or i8 HMX tile grid or a "
                            "rank-6 batch of them");
   }
-  if (failed(verifyHmxF16Grid(op, lhsType, "lhs", batchRank)) ||
-      failed(verifyHmxF16Grid(op, rhsType, "rhs", batchRank)) ||
+  bool isS8 = lhsType.getElementType().isInteger(8);
+  if (failed(verifyHmxGrid(op, lhsType, "lhs", batchRank, isS8,
+                           HmxTileRole::Activation)) ||
+      failed(verifyHmxGrid(op, rhsType, "rhs", batchRank, isS8,
+                           HmxTileRole::Weight)) ||
       failed(
           verifyBatchMatches(op, lhsType, "lhs", rhsType, "rhs", batchRank))) {
     return failure();
@@ -306,16 +386,25 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
 
   int64_t mTiles = lhsType.getDimSize(batchRank);
   int64_t kTiles = lhsType.getDimSize(batchRank + 1);
-  int64_t rhsKTiles = rhsType.getDimSize(batchRank);
+  int64_t rhsKTiles =
+      rhsType.getDimSize(batchRank) - getHmxExtraRowTiles(rhsType);
   int64_t nTiles = rhsType.getDimSize(batchRank + 1);
   if (kTiles != rhsKTiles) {
     return op->emitOpError("lhs and rhs K tile counts must match");
   }
+  if (isS8 && kTiles > kHmxS8MaxK / kHmxLogicalTileSize)
+    return op->emitOpError() << "i8 matmul requires K <= " << kHmxS8MaxK
+                             << " for exact i32 read-out";
   bool singleTileAcc = allowSingleTileAccumulator && batchRank == 0 &&
                        accType.getRank() == kHmxTileRank;
   if (singleTileAcc) {
-    if (failed(verifyHmxF16Tile(op, accType, "accumulator",
-                                /*requireGrid=*/false))) {
+    if (isS8) {
+      if (!isHmxS8SingleTile(accType, HmxTileRole::Readout,
+                             /*allowSingletonGrid=*/false))
+        return op->emitOpError("accumulator must be one i32 [16, 32, 4] HMX "
+                               "tile");
+    } else if (failed(verifyHmxF16Tile(op, accType, "accumulator",
+                                       /*requireGrid=*/false))) {
       return failure();
     }
     if (mTiles != 1 || nTiles != 1) {
@@ -324,7 +413,8 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
     }
     return success();
   }
-  if (failed(verifyHmxF16Grid(op, accType, "accumulator", batchRank)) ||
+  if (failed(verifyHmxGrid(op, accType, "accumulator", batchRank, isS8,
+                           HmxTileRole::Readout)) ||
       failed(verifyBatchMatches(op, lhsType, "lhs", accType, "accumulator",
                                 batchRank))) {
     return failure();
@@ -346,15 +436,24 @@ LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
     return op->emitOpError("source must be a rank-3 HMX tile, a rank-5 tile "
                            "grid or a rank-6 batch of grids");
   }
-  if (singleTile
-          ? failed(verifyHmxF16Tile(op, sourceType, "source",
-                                    /*requireGrid=*/false))
-          : failed(verifyHmxF16Grid(op, sourceType, "source", batchRank))) {
+  bool isS32 = sourceType.getElementType().isInteger(32);
+  if (singleTile && isS32) {
+    if (!hasHmxS8Tile(sourceType, HmxTileRole::Readout))
+      return op->emitOpError("source must be one i32 [16, 32, 4] HMX tile");
+  } else if (singleTile
+                 ? failed(verifyHmxF16Tile(op, sourceType, "source",
+                                           /*requireGrid=*/false))
+                 : failed(verifyHmxGrid(op, sourceType, "source", batchRank,
+                                        isS32, HmxTileRole::Readout))) {
     return failure();
   }
   Type element = destType.getElementType();
-  if (destType.getRank() != 2 + batchRank ||
-      (!element.isF16() && !element.isF32())) {
+  if (isS32) {
+    if (destType.getRank() != 2 + batchRank || !element.isInteger(32))
+      return op->emitOpError()
+             << "destination must be a rank-" << 2 + batchRank << " i32 value";
+  } else if (destType.getRank() != 2 + batchRank ||
+             (!element.isF16() && !element.isF32())) {
     return op->emitOpError() << "destination must be a rank-" << 2 + batchRank
                              << " f16 or f32 value";
   }
@@ -364,17 +463,20 @@ LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
   }
   int64_t rows = destType.getDimSize(batchRank);
   int64_t cols = destType.getDimSize(batchRank + 1);
+  int64_t tileRows = getHmxTileRowExtent(sourceType);
   if (singleTile) {
-    for (int64_t size : {rows, cols}) {
-      if (!ShapedType::isDynamic(size) && size > kHmxLogicalTileSize) {
-        return op->emitOpError(
-            "a rank-3 source can unpack at most one logical 32x32 tile");
+    for (auto [size, limit] :
+         {std::pair{rows, tileRows}, std::pair{cols, kHmxLogicalTileSize}}) {
+      if (!ShapedType::isDynamic(size) && size > limit) {
+        return op->emitOpError()
+               << "a rank-3 source can unpack at most one logical " << tileRows
+               << "x32 tile";
       }
     }
     return success();
   }
   if (failed(verifyTilesCover(op, sourceType.getDimSize(batchRank), rows,
-                              "source grid's row tiles")) ||
+                              "source grid's row tiles", tileRows)) ||
       failed(verifyTilesCover(op, sourceType.getDimSize(batchRank + 1), cols,
                               "source grid's column tiles"))) {
     return failure();
@@ -399,6 +501,11 @@ int64_t known(int64_t value) {
   return ShapedType::isDynamic(value) ? kUnknownHmxKernelArgument : value;
 }
 
+// The matmul that the packed grid `type` belongs to.
+HmxKernelType getKernelType(MemRefType type) {
+  return type.getElementType().isF16() ? HmxKernelType::F16 : HmxKernelType::S8;
+}
+
 // Strides of `type`, all unknown when it has no strided layout.
 SmallVector<int64_t> getKnownStrides(MemRefType type) {
   SmallVector<int64_t> strides;
@@ -413,6 +520,11 @@ SmallVector<int64_t> getKnownStrides(MemRefType type) {
 }
 
 } // namespace
+
+int64_t getHmxPackFlags(MemRefType destType, int64_t dim) {
+  return (dim == 1 ? IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED : 0u) |
+         (isHmxS8Weight(destType) ? IREE_HEXAGON_HMX_PACK_S8_WEIGHT : 0u);
+}
 
 HmxPackKernelCall getHmxPackKernelCall(MemRefType sourceType,
                                        MemRefType destType, int64_t dim,
@@ -435,7 +547,8 @@ HmxPackKernelCall getHmxPackKernelCall(MemRefType sourceType,
       cols.value_or(known(sourceType.getDimSize(batchRank + 1 - dim)));
   call.rowTiles = destType.getDimSize(batchRank);
   call.colTiles = destType.getDimSize(batchRank + 1);
-  call.flags = (dim == 1 ? IREE_HEXAGON_HMX_PACK_SOURCE_TRANSPOSED : 0u);
+  call.flags = getHmxPackFlags(destType, dim);
+  call.type = getKernelType(destType);
   return call;
 }
 
@@ -461,6 +574,7 @@ HmxUnpackKernelCall getHmxUnpackKernelCall(MemRefType sourceType,
   call.mode = mode == HmxReadoutMode::Accumulate
                   ? IREE_HEXAGON_HMX_UNPACK_ACCUMULATE
                   : IREE_HEXAGON_HMX_UNPACK_OVERWRITE;
+  call.type = getKernelType(sourceType);
   return call;
 }
 

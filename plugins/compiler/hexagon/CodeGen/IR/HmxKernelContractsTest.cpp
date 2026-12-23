@@ -68,6 +68,39 @@ TEST(HmxKernelContracts, ValidCalls) {
   EXPECT_EQ(checkHmxPackKernelCall(single), std::nullopt);
 }
 
+// A weight grid of the i8 kernels: 32-row tiles of 1 KB, and one more row of
+// tiles than the matrix needs.
+TEST(HmxKernelContracts, PackS8Weights) {
+  HmxPackKernelCall call = validPack();
+  call.type = HmxKernelType::S8;
+  call.flags = IREE_HEXAGON_HMX_PACK_S8_WEIGHT;
+  EXPECT_THAT(packError(call), HasSubstr("row tiles (1) do not cover"));
+  call.rowTiles = 3;
+  EXPECT_THAT(packError(call), HasSubstr("packed batches would overlap"));
+  call.destBatchStride = 6 * 1024;
+  EXPECT_EQ(checkHmxPackKernelCall(call), std::nullopt);
+}
+
+// An i8 activation tile has 64 rows and 2048 elements.
+TEST(HmxKernelContracts, PackS8Activations) {
+  HmxPackKernelCall call = validPack();
+  call.type = HmxKernelType::S8;
+  call.rowTiles = 1;
+  EXPECT_EQ(checkHmxPackKernelCall(call), std::nullopt);
+  call.destBatchStride = 3 * 1024;
+  EXPECT_THAT(packError(call), HasSubstr("multiple of one tile"));
+}
+
+// An i32 read-out tile has 64 rows and 2048 elements.
+TEST(HmxKernelContracts, UnpackS32) {
+  HmxUnpackKernelCall call = validUnpack();
+  call.type = HmxKernelType::S8;
+  call.rowTiles = 1;
+  EXPECT_EQ(checkHmxUnpackKernelCall(call), std::nullopt);
+  call.sourceBatchStride = 3 * 1024;
+  EXPECT_THAT(unpackError(call), HasSubstr("multiple of one tile"));
+}
+
 TEST(HmxKernelContracts, PackUnknownArgument) {
   HmxPackKernelCall call = validPack();
   call.sourceStride = kUnknownHmxKernelArgument;

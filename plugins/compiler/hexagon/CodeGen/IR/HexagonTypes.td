@@ -56,7 +56,7 @@ def IREEHexagon_HmxAccType :
     created by a clear and updated by a multiply-accumulate.
 
     The `shape`/`elementType` parameters describe the logical accumulator tile
-    (e.g. `32x32xf32`).
+    (`32x32xf32` for f16 tiles, `64x32xi32` for i8 tiles).
   }];
 
   let parameters = (ins

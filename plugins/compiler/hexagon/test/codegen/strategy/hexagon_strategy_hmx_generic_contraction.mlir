@@ -14,7 +14,7 @@ func.func @hmx_generic_contraction(%lhs: tensor<256x1536xf16>, %rhs: tensor<1024
   %zero = arith.constant 0.0 : f32
   %empty = tensor.empty() : tensor<256x1024xf32>
   %init = linalg.fill ins(%zero : f32) outs(%empty : tensor<256x1024xf32>) -> tensor<256x1024xf32>
-  // expected-warning @+1 {{matmul-like 'linalg.generic' is not lowered to HMX: only named linalg.matmul and linalg.batch_matmul with an MxN output are; planning it without HMX}}
+  // expected-warning @+1 {{matmul-like 'linalg.generic' is not lowered to HMX: only named linalg.matmul and linalg.batch_matmul with an MxN output are, and i8 ones only with a static K up to 32768; planning it without HMX}}
   %result = linalg.generic {indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>], iterator_types = ["parallel", "parallel", "reduction"]} ins(%lhs, %rhs : tensor<256x1536xf16>, tensor<1024x1536xf16>) outs(%init : tensor<256x1024xf32>) {
   ^bb0(%a: f16, %b: f16, %c: f32):
     %a32 = arith.extf %a : f16 to f32
@@ -59,7 +59,7 @@ func.func @hmx_named_transposed_output(%lhs: tensor<256x1536xf16>, %rhs: tensor<
   %zero = arith.constant 0.0 : f32
   %empty = tensor.empty() : tensor<1024x256xf32>
   %init = linalg.fill ins(%zero : f32) outs(%empty : tensor<1024x256xf32>) -> tensor<1024x256xf32>
-  // expected-warning @+1 {{matmul-like 'linalg.matmul' is not lowered to HMX: only named linalg.matmul and linalg.batch_matmul with an MxN output are; planning it without HMX}}
+  // expected-warning @+1 {{matmul-like 'linalg.matmul' is not lowered to HMX: only named linalg.matmul and linalg.batch_matmul with an MxN output are, and i8 ones only with a static K up to 32768; planning it without HMX}}
   %result = linalg.matmul indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d1, d0)>] ins(%lhs, %rhs : tensor<256x1536xf16>, tensor<1024x1536xf16>) outs(%init : tensor<1024x256xf32>) -> tensor<1024x256xf32>
   return %result : tensor<1024x256xf32>
 }

@@ -28,7 +28,11 @@ namespace mlir::iree_compiler::IREE::Hexagon {
 /// An argument value the caller cannot prove.
 inline constexpr int64_t kUnknownHmxKernelArgument = INT64_MIN;
 
-/// Arguments of one `iree_hexagon_hmx_pack_f16` call. Strides are in
+/// The matmul a kernel call belongs to: f16, or i8 x i8 -> i32. With the pack
+/// flags, it determines the size of the packed tiles.
+enum class HmxKernelType { F16, S8 };
+
+/// Arguments of one `iree_hexagon_hmx_pack_{f16,s8}` call. Strides are in
 /// elements. `actualRows` / `actualCols` are upper bounds of the logical
 /// extents (rows are the interleaved axis). The batch strides are not read
 /// when `batchCount` is 1.
@@ -44,10 +48,11 @@ struct HmxPackKernelCall {
   int64_t rowTiles = 0;
   int64_t colTiles = 0;
   int64_t flags = 0;
+  HmxKernelType type = HmxKernelType::F16;
 };
 
-/// Arguments of one `iree_hexagon_hmx_unpack_f16_to_{f16,f32}_batch` call, in
-/// the same conventions.
+/// Arguments of one `iree_hexagon_hmx_unpack_{f16_to_{f16,f32},s32_to_s32}`
+/// call, in the same conventions.
 struct HmxUnpackKernelCall {
   int64_t batchCount = 1;
   int64_t destBatchStride = 0;
@@ -60,16 +65,17 @@ struct HmxUnpackKernelCall {
   int64_t rowTiles = 0;
   int64_t colTiles = 0;
   int64_t mode = 0;
+  HmxKernelType type = HmxKernelType::F16;
 };
 
 /// Returns why `call` violates the pack kernel's contract, or std::nullopt:
 /// - every argument fits the kernel's uint32_t parameter;
-/// - `flags` has only IREE_HEXAGON_HMX_PACK_* bits;
+/// - `flags` has only the kernel's valid bits;
 /// - source rows are contiguous (element stride 1);
 /// - at least one batch and one tile per grid axis, and the grid covers
-///   ceil(actual / 32) tiles on each axis;
+///   ceil(actual / tile extent) tiles on each axis;
 /// - with several batches, the destination grids are whole tiles apart
-///   (each stays 2048-byte aligned) and do not overlap.
+///   (each stays aligned to its tile size) and do not overlap.
 /// The source has no alignment or stride requirement beyond its element: the
 /// kernel reads rows at any address.
 std::optional<std::string>
@@ -80,7 +86,7 @@ checkHmxPackKernelCall(const HmxPackKernelCall &call);
 /// - `mode` is IREE_HEXAGON_HMX_UNPACK_ACCUMULATE or _OVERWRITE;
 /// - destination rows are contiguous (element stride 1);
 /// - at least one batch and one tile per grid axis, and the grid covers
-///   ceil(actual / 32) tiles on each axis;
+///   ceil(actual / tile extent) tiles on each axis;
 /// - destination rows do not overlap (stride >= columns when there is more
 ///   than one row), nor, with several batches, do destination batches;
 /// - with several batches, the source grids are whole tiles apart and do not

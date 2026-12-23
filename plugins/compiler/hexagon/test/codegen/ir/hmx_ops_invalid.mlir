@@ -58,7 +58,7 @@ func.func @reject_dynamic_physical_grid(
 func.func @reject_pack_source_rank(
     %source: tensor<1x1x32x32xf16>,
     %dest: tensor<1x1x16x32x2xf16>) {
-  // expected-error @+1 {{source must be a rank-2 f16 matrix or a rank-3 batch of them}}
+  // expected-error @+1 {{source must be a rank-2 f16 or i8 matrix or a rank-3 batch of them}}
   %packed = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<1x1x32x32xf16>)
       outs(%dest : tensor<1x1x16x32x2xf16>) <dim = 0>
@@ -71,7 +71,7 @@ func.func @reject_pack_source_rank(
 func.func @reject_pack_source_type(
     %source: tensor<32x32xf32>,
     %dest: tensor<1x1x16x32x2xf16>) {
-  // expected-error @+1 {{source must be a rank-2 f16 matrix or a rank-3 batch of them}}
+  // expected-error @+1 {{source must be a rank-2 f16 or i8 matrix or a rank-3 batch of them}}
   %packed = iree_hexagon.hmx.tensor_pack
       ins(%source : tensor<32x32xf32>)
       outs(%dest : tensor<1x1x16x32x2xf16>) <dim = 0>

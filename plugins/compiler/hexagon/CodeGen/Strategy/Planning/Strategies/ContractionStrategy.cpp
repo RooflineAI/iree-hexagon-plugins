@@ -11,10 +11,12 @@
 #include "hexagon/CodeGen/IR/HmxContracts.h"
 #include "mlir/Interfaces/ValueBoundsOpInterface.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/IR/LinalgInterfaces.h"
 #include "mlir/IR/TypeUtilities.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
 
@@ -113,7 +115,9 @@ SmallVector<TileDecision> inferContractionComputeTile(
   if (useHmx) {
     // M/N are fixed by the HMX hardware tile. K remains untiled here and is
     // handled by the HMX packing and tensor-unit lowering path.
-    tiles[m] = TileDecision{context.target.hmxM, /*hardwareFixed=*/true};
+    tiles[m] = TileDecision{isHmxS8Contraction(op) ? context.target.hmxS8M
+                                                   : context.target.hmxM,
+                            /*hardwareFixed=*/true};
     tiles[n] = TileDecision{context.target.hmxN, /*hardwareFixed=*/true};
     return tiles;
   }
@@ -174,12 +178,28 @@ bool isHmxCandidateContraction(linalg::LinalgOp op) {
          analyzeSupportedContraction(op).has_value() && hasHmxElementTypes(op);
 }
 
+bool isHmxS8Contraction(linalg::LinalgOp op) {
+  if (op.getNumDpsInits() != 1 ||
+      !getElementTypeOrSelf(op.getDpsInitOperand(0)->get().getType())
+           .isInteger(32) ||
+      !llvm::all_of(op.getDpsInputs(), [](Value input) {
+        return getElementTypeOrSelf(input.getType()).isInteger(8);
+      }))
+    return false;
+  // The kernels read signed inputs: a cast_unsigned matmul extends with extui.
+  return llvm::all_of(op.getDpsInputOperands(), [&](OpOperand *input) {
+    return llvm::all_of(op.getMatchingBlockArgument(input).getUsers(),
+                        llvm::IsaPred<arith::ExtSIOp>);
+  });
+}
+
 bool hasHmxElementTypes(linalg::LinalgOp op) {
-  // HMX lowering is currently restricted to f16 inputs into f16 or
-  // f32.
-  // TODO FIXME: Hardware also supports int8 though.
+  // HMX lowering takes f16 inputs into f16 or f32, and signed i8 inputs into
+  // i32.
   if (op.getNumDpsInits() != 1)
     return false;
+  if (isHmxS8Contraction(op))
+    return true;
   Type outputElementType =
       getElementTypeOrSelf(op.getDpsInitOperand(0)->get().getType());
   return (outputElementType.isF16() || outputElementType.isF32()) &&
@@ -196,6 +216,13 @@ bool isHmxLowerableMatmul(linalg::LinalgOp op) {
       analyzeSupportedContraction(op);
   if (!dimensions)
     return false;
+  // A larger K could overflow the part of the accumulator that is read. An
+  // unknown one is bounded by its operand's tile, if at all, so reject it too.
+  if (isHmxS8Contraction(op)) {
+    int64_t k = op.getStaticLoopRanges()[dimensions->k.front()];
+    if (ShapedType::isDynamic(k) || k > IREE::Hexagon::kHmxS8MaxK)
+      return false;
+  }
   // HMX writes a canonical MxN output tile; a transposed output is rejected.
   AffineMap outputMap = op.getMatchingIndexingMap(op.getDpsInitOperand(0));
   MLIRContext *context = op.getContext();
@@ -263,12 +290,19 @@ FailureOr<HmxMatmulTile> getHmxMatmulTile(linalg::LinalgOp op,
     return op.emitError("could not bound HMX matmul shapes for packing");
   if (*m <= 0 || *n <= 0 || *k <= 0)
     return op.emitError("HMX matmul requires positive bounded M, N, and K");
-  auto padded = [](int64_t extent) {
-    return IREE::Hexagon::getHmxElementCapacity(
-        IREE::Hexagon::getHmxTileCount(extent));
+  auto padded = [](int64_t extent,
+                   int64_t tileSize = IREE::Hexagon::kHmxLogicalTileSize) {
+    return static_cast<int64_t>(llvm::alignTo(extent, tileSize));
   };
-  return HmxMatmulTile{batchRank,        batch,      lhsM - batchRank,
-                       rhsK - batchRank, padded(*m), padded(*n),
+  int64_t mTileSize = isHmxS8Contraction(op)
+                          ? IREE::Hexagon::kHmxS8ActivationRows
+                          : IREE::Hexagon::kHmxLogicalTileSize;
+  return HmxMatmulTile{batchRank,
+                       batch,
+                       lhsM - batchRank,
+                       rhsK - batchRank,
+                       padded(*m, mTileSize),
+                       padded(*n),
                        padded(*k)};
 }
 
@@ -282,12 +316,13 @@ selectHmxStrategy(const PlanningContext &context,
     linalgOp->emitWarning()
         << "matmul-like '" << linalgOp->getName()
         << "' is not lowered to HMX: only named linalg.matmul and "
-           "linalg.batch_matmul with an MxN output are; planning it without "
-           "HMX";
+           "linalg.batch_matmul with an MxN output are, and i8 ones only "
+           "with a static K up to 32768; planning it without HMX";
     context.trace.record(DecisionStage::Strategy, DecisionKind::Rejected,
                          "HMX-eligible contraction is not a named "
                          "linalg.matmul or linalg.batch_matmul with an MxN "
-                         "output");
+                         "output, or is an i8 one with a dynamic K or a K "
+                         "above 32768");
     return std::optional<DispatchStrategy>{};
   }
   std::optional<linalg::ContractionDimensions> dimensions =

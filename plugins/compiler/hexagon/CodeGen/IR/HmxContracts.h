@@ -54,15 +54,68 @@ inline constexpr int64_t kHmxAlignment = 2048;
 inline constexpr std::array<int64_t, 3> kHmxTileStrides = {
     kHmxTileColumns * kHmxTileInterleave, kHmxTileInterleave, 1};
 
-/// Number of whole 32x32 logical tiles needed to cover `elements`.
-constexpr int64_t getHmxTileCount(int64_t elements) {
-  return (elements + kHmxLogicalTileSize - 1) / kHmxLogicalTileSize;
+/// Number of whole tiles of `tileSize` elements needed to cover `elements`.
+constexpr int64_t getHmxTileCount(int64_t elements,
+                                  int64_t tileSize = kHmxLogicalTileSize) {
+  return (elements + tileSize - 1) / tileSize;
 }
 
 /// Number of logical elements covered by `tiles` whole 32x32 tiles.
 constexpr int64_t getHmxElementCapacity(int64_t tiles) {
   return tiles * kHmxLogicalTileSize;
 }
+
+//===----------------------------------------------------------------------===//
+// Tile types.
+//
+// A tile [groups, 32, interleave] holds groups * interleave rows and 32 columns
+// of a matrix. Its element type and shape say what it is:
+//
+//   f16 matmul   activation, weight, read-out   [16, 32, 2] f16   32 rows
+//   i8 matmul    activation (A)                 [16, 32, 4] i8    64 rows
+//                weight (B)                     [8, 32, 4]  i8    32 rows
+//                read-out                       [16, 32, 4] i32   64 rows
+//
+// An i8 weight grid has one more row of tiles than B needs, its last one. It
+// holds the read-out configuration of each tile column (see
+// IREE_HEXAGON_HMX_PACK_S8_WEIGHT in dsp/ukernel/hmx/abi.h), which depends on
+// all weights of the column. The grid can therefore not be split along K.
+//===----------------------------------------------------------------------===//
+
+inline constexpr int64_t kHmxS8Interleave = 4;
+inline constexpr int64_t kHmxS8ActivationGroups = 16;
+inline constexpr int64_t kHmxS8WeightGroups = 8;
+/// M of one i8 multiply. N and K are kHmxLogicalTileSize.
+inline constexpr int64_t kHmxS8ActivationRows =
+    kHmxS8ActivationGroups * kHmxS8Interleave;
+/// The largest K whose i32 results the read-out gives exactly: the accumulator
+/// has to stay below 2^30, and grows by up to 255 * 128 for each K.
+inline constexpr int64_t kHmxS8MaxK = 32768;
+
+enum class HmxTileRole { Activation, Weight, Readout };
+
+/// The [groups, 32, interleave] shape of a tile of an f16 or i8 matmul.
+std::array<int64_t, 3> getHmxTileShape(bool isS8, HmxTileRole role);
+
+/// Rows of the matrix that one tile of `type`, a tile or a grid, holds.
+int64_t getHmxTileRowExtent(ShapedType type);
+
+/// Whether `type` is a grid (or tile) of i8 weights.
+bool isHmxS8Weight(ShapedType type);
+
+/// Rows of tiles at the end of the grid `type` that hold no part of the matrix.
+int64_t getHmxExtraRowTiles(ShapedType type);
+
+/// Base-address alignment of one tile of `type`, in bytes.
+int64_t getHmxTileAlignment(ShapedType type);
+
+/// Whether `type` is one i8 or i32 tile of an i8 matmul in `role`, or, with
+/// `allowSingletonGrid`, a rank-5 grid of one.
+bool isHmxS8SingleTile(ShapedType type, HmxTileRole role,
+                       bool allowSingletonGrid);
+
+/// Returns whether `type` is exactly !iree_hexagon.hmx.acc<64x32xi32>.
+bool isHmxS32Accumulator(Type type);
 
 /// Returns whether `type` has the statically shaped physical HMX tile suffix
 /// [16, 32, 2]. This does not validate memory layout or alignment.
@@ -117,17 +170,18 @@ LogicalResult verifyHmxSingleF16Tile(Operation *op, ShapedType type,
 int64_t getHmxBatchRank(ShapedType type, int64_t unbatchedRank);
 
 /// Verifies the shape and element-type contract shared by tensor and buffer HMX
-/// pack operations: an f16 source [B?, rows, cols] (`dim` 0) or
-/// [B?, cols, rows] (`dim` 1), and an f16 grid [B?, g0, g1, 16, 32, 2] whose
+/// pack operations: an f16 or i8 source [B?, rows, cols] (`dim` 0) or
+/// [B?, cols, rows] (`dim` 1), and a grid [B?, g0, g1, tile...] of the same
+/// element type whose
 /// outer dims are (row tiles, col tiles), with matching batch and static grid
 /// dims that cover the static source extents. Dynamic source extents are
 /// checked at the runtime-lowering boundary.
 LogicalResult verifyHmxPackContract(Operation *op, ShapedType sourceType,
                                     ShapedType destType, int64_t dim);
 
-/// Verifies an HMX matmul: f16 grids lhs [B?, M_t, K_t, ...] (row-major A),
-/// rhs [B?, K_t, N_t, ...], acc
-/// [B?, M_t, N_t, ...], with matching batch and tile counts. When
+/// Verifies an HMX matmul: f16 or i8 grids lhs [B?, M_t, K_t, ...] (row-major
+/// A), rhs [B?, K_t, N_t, ...], acc [B?, M_t, N_t, ...], with matching batch
+/// and tile counts (an i8 rhs has K_t + 1 rows of tiles, and an i32 acc). When
 /// `allowSingleTileAccumulator` is true, `accType` may be the rank-3
 /// read-out tile of the buffer form, for singleton M and N grids.
 LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
@@ -135,7 +189,7 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
                                       bool allowSingleTileAccumulator);
 
 /// Verifies an HMX unpack: an f16 read-out grid [B?, M_t, N_t, 16, 32, 2] (or
-/// one rank-3 tile) and an f16 or f32 destination [B?, M, N].
+/// one rank-3 tile) and an f16 or f32 destination [B?, M, N], or both i32.
 LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
                                       ShapedType destType);
 
@@ -143,6 +197,9 @@ LogicalResult verifyHmxUnpackContract(Operation *op, ShapedType sourceType,
 /// (memory space 1), which HMX and the kernels address directly.
 LogicalResult verifyHmxBufferInVTCM(Operation *op, Value buffer,
                                     StringRef role);
+
+/// The `flags` argument of the pack kernel for a grid `destType`.
+int64_t getHmxPackFlags(MemRefType destType, int64_t dim);
 
 /// The pack-kernel call that lowers an `hmx.pack` of these buffers. Unknown
 /// values (dynamic sizes or strides) are kUnknownHmxKernelArgument, except

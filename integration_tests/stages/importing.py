@@ -41,6 +41,9 @@ Attention still rounds differently from the CPU math kernel.
 
 Everything else runs in the model dtype. The device numbers behind each
 choice are in the docstrings of these functions.
+
+Quantization. A `get_model()` that quantizes (`models/quantization.py`) returns
+the quantized model, so the eager reference is quantized too.
 """
 
 from __future__ import annotations
@@ -54,6 +57,7 @@ from typing import Any
 
 import numpy as np
 import torch
+import torchao.quantization  # noqa: F401 - defines torch.ops.torchao
 from iree.turbine import aot
 from iree.turbine.aot import current_aot_decompositions
 from torch._decomp import get_decompositions
@@ -61,6 +65,7 @@ from torch._export.utils import (
     _collect_all_valid_cia_ops_for_aten_namespace,
     _get_decomp_for_cia,
 )
+from torch._inductor.decomposition import decompositions as inductor_decompositions
 
 from integration_tests.models.kv_cache.llm import KvCacheLM
 from integration_tests.modeltree.spec import (
@@ -97,6 +102,14 @@ _TORCH_DTYPES: dict[str, torch.dtype] = {
     "int32": torch.int32,
     "bool": torch.bool,
 }
+
+# torchao's quantization ops, in a model from `models/quantization.py`.
+# iree-turbine imports them as generic torch.operator, which torch-to-iree
+# cannot legalize.
+_TORCHAO_OPS = (
+    torch.ops.torchao.choose_qparams_affine.default,
+    torch.ops.torchao.quantize_affine.default,
+)
 
 # Ops that must be decomposed before the importer sees them, because torch-mlir
 # either cannot lower them or lowers them badly.
@@ -144,6 +157,7 @@ DEFAULT_DECOMPOSITIONS = [
     _aten.upsample_bicubic2d,
     _aten.upsample_bilinear2d,
     _aten.upsample_nearest2d,
+    *_TORCHAO_OPS,
 ]
 
 # Recorded in the manifest beside every import, so that "which decompositions
@@ -166,7 +180,7 @@ def manifest(spec: ModelSpec, externalize: bool = False) -> dict[str, Any]:
 def _tool_versions() -> dict[str, str]:
     """Versions of everything between the model definition and the MLIR."""
     versions: dict[str, str] = {}
-    for distribution in ("torch", "transformers", "iree-turbine"):
+    for distribution in ("torch", "torchao", "transformers", "iree-turbine"):
         try:
             versions[distribution] = importlib.metadata.version(distribution)
         except importlib.metadata.PackageNotFoundError:
@@ -270,7 +284,7 @@ def model_dtype_attention(
 def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
     """A decomposition table that actually covers `ops`.
 
-    Three sources, because none alone is enough:
+    Four sources, because none alone is enough:
 
       * iree-turbine's own default table, which is what `aot.export` would have
         applied on its own.
@@ -278,7 +292,9 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
         (e.g. `aten._safe_softmax`);
       * `_get_decomp_for_cia(op)` for CompositeImplicitAutograd ops, which have
         no registry entry but do have an implementation the exporter can be told
-        to inline (`aten.conv2d.default`, `aten.__and__.Tensor`).
+        to inline (`aten.conv2d.default`, `aten.__and__.Tensor`);
+      * torch inductor's table for `_TORCHAO_OPS`: torchao registers their
+        decompositions only there.
 
     `aten.scaled_dot_product_attention` is the exception: it decomposes to
     `model_dtype_attention`, not torch's f32 math kernel. `aten.silu` and
@@ -291,6 +307,8 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
     for op in ops:
         if op in cia_ops:
             table[op] = _get_decomp_for_cia(op)
+        elif op in _TORCHAO_OPS:
+            table[op] = inductor_decompositions[op]
     if _aten.scaled_dot_product_attention.default in ops:
         table[_aten.scaled_dot_product_attention.default] = model_dtype_attention
     if _aten.silu.default in ops:

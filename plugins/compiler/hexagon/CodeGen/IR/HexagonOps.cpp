@@ -12,6 +12,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/IR/TypeUtilities.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/SmallBitVector.h"
 
@@ -138,7 +139,16 @@ LogicalResult TensorHmxPackOp::verify() {
   return success();
 }
 
+// `bias` is added before the f16 rounding, which an i32 read-out does not have.
+static LogicalResult verifyNoS8Bias(Operation *op, Type lhs, FloatAttr bias) {
+  if (bias && getElementTypeOrSelf(lhs).isInteger(8))
+    return op->emitOpError("an i8 matmul takes no bias");
+  return success();
+}
+
 LogicalResult HmxMatmulOp::verify() {
+  if (failed(verifyNoS8Bias(getOperation(), getLhs().getType(), getBiasAttr())))
+    return failure();
   if (failed(verifyHmxMatmulContract(getOperation(), getLhs().getType(),
                                      getRhs().getType(), getAcc().getType(),
                                      /*allowSingleTileAccumulator=*/true))) {
@@ -155,6 +165,8 @@ LogicalResult HmxMatmulOp::verify() {
 }
 
 LogicalResult TensorHmxMatmulOp::verify() {
+  if (failed(verifyNoS8Bias(getOperation(), getLhs().getType(), getBiasAttr())))
+    return failure();
   return verifyHmxMatmulContract(getOperation(), getLhs().getType(),
                                  getRhs().getType(), getAcc().getType(),
                                  /*allowSingleTileAccumulator=*/false);
@@ -231,6 +243,17 @@ LogicalResult HmxAccSetupReadOp::verify() {
 }
 
 LogicalResult HmxMmaOp::verify() {
+  if (isHmxS32Accumulator(getAccIn().getType())) {
+    for (auto [value, role, tileRole, shape] :
+         {std::tuple{getLhs(), "lhs", HmxTileRole::Activation, "[16, 32, 4]"},
+          std::tuple{getRhs(), "rhs", HmxTileRole::Weight, "[8, 32, 4]"}}) {
+      if (!isHmxS8SingleTile(cast<MemRefType>(value.getType()), tileRole,
+                             /*allowSingletonGrid=*/true))
+        return emitOpError()
+               << role << " must be one i8 " << shape << " HMX tile";
+    }
+    return success();
+  }
   auto verifySide = [&](Value value, StringRef role) {
     // Tiling reduces a grid to one tile without dropping its rank, so both the
     // rank-3 tile and a singleton rank-5 grid reach the MMA.
@@ -257,6 +280,19 @@ LogicalResult HmxMmaOp::verify() {
 
 LogicalResult HmxAccReadOp::verify() {
   auto destType = cast<MemRefType>(getDest().getType());
+  if (isHmxS32Accumulator(getAcc().getType())) {
+    if (!isHmxS8SingleTile(destType, HmxTileRole::Readout,
+                           /*allowSingletonGrid=*/false))
+      return emitOpError("destination must be one i32 [16, 32, 4] HMX tile");
+    if (!getConfig() ||
+        !isHmxS8SingleTile(cast<MemRefType>(getConfig().getType()),
+                           HmxTileRole::Weight, /*allowSingletonGrid=*/true))
+      return emitOpError("an i32 accumulator needs a config, the i8 "
+                         "[8, 32, 4] tile after the weights");
+    return success();
+  }
+  if (getConfig())
+    return emitOpError("only an i32 accumulator takes a config");
   // The legal accumulator set may grow independently of this f16 read format.
   if (!isHmxAccumulator(getAcc().getType())) {
     return emitOpError(

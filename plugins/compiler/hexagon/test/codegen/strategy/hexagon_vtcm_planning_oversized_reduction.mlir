@@ -51,3 +51,29 @@ func.func @hmx_dynamic_k_oversized_bound(%lhs: tensor<32x1048576xf16>, %rhs: ten
 }
 
 // CHECK: error: failed to derive required VTCM tile sizes: the root does not fit in VTCM with its reduction dimensions staged whole
+
+// -----
+
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", max_stack_allocation_size = 16384 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
+#id = affine_map<(m, n) -> (m, n)>
+#col = affine_map<(m, n) -> (n)>
+
+// The root fits, but the fused consumer's i4 input has no VTCM element size.
+func.func @hmx_unsupported_consumer_input(
+    %lhs: tensor<64x32xi8>, %rhs: tensor<32x32xi8>, %bias: tensor<32xi4>)
+    -> tensor<64x32xi32> attributes {hal.executable.target = #target} {
+  %zero = arith.constant 0 : i32
+  %empty = tensor.empty() : tensor<64x32xi32>
+  %init = linalg.fill ins(%zero : i32) outs(%empty : tensor<64x32xi32>) -> tensor<64x32xi32>
+  %p = linalg.matmul ins(%lhs, %rhs : tensor<64x32xi8>, tensor<32x32xi8>) outs(%init : tensor<64x32xi32>) -> tensor<64x32xi32>
+  %r = linalg.generic {indexing_maps = [#id, #col, #id], iterator_types = ["parallel", "parallel"]}
+      ins(%p, %bias : tensor<64x32xi32>, tensor<32xi4>) outs(%empty : tensor<64x32xi32>) {
+  ^bb0(%x: i32, %b: i4, %out: i32):
+    %wide = arith.extsi %b : i4 to i32
+    %sum = arith.addi %x, %wide : i32
+    linalg.yield %sum : i32
+  } -> tensor<64x32xi32>
+  return %r : tensor<64x32xi32>
+}
+
+// CHECK: error: cannot size fused HMX consumer input for VTCM: 'tensor<32xi4>'

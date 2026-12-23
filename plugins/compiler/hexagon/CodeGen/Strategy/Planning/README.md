@@ -105,17 +105,65 @@ The pipeline contract determines how VTCM availability is handled:
   strategy when the root is not a tensor-semantics Linalg operation or no VTCM
   tile the tiling pass can realize fits.
 - `Required` pipelines diagnose the same conditions instead of falling back.
-  HMX uses this contract because its lowering requires VTCM.
 
-`hexagon::determineTileSizes` is responsible for the VTCM layout policy within
-the tile budget set by `--iree-hexagon-vtcm-tile-budget-bytes` (default 2 MiB, from hexagon-MLIR), with one restriction: `HexagonVTCMTilingPass` tiles only parallel loops
-and stages every reduction dimension whole, so a plan is only valid if it keeps
-the reductions at their full extent. The planner first keeps the unrestricted
-search's result if it already does, then reruns the search over the parallel
-dimensions only. A root whose reductions do not fit in VTCM even then, or whose
-reduction extent is dynamic (staged whole at runtime, so unbounded), gets no
-VTCM plan. Tiling a reduction through VTCM would need per-chunk staging inside
-the pass, which does not exist yet.
+One search, [`selectVTCMTileSizes`](VTCMTileSearch.h), picks the VTCM tile of
+every root, HMX matmul or not. It costs each candidate tile with the staging
+model in [`VTCMStaging.h`](VTCMStaging.h): which DDR <-> VTCM transfers the
+tile creates in the loop nest the lowering builds, whether each is a DMA, and
+how many buffers each takes. For an HMX matmul, [`HmxStaging.h`](HmxStaging.h)
+adjusts the staged operands to how the HMX pipeline lowers them, adds the
+packed input grids, read-out and config buffers, and chooses where each input
+is packed.
+
+`HexagonVTCMTilingPass` fuses the whole dispatch into the root's tile loop and
+stages every slice in it, so the model counts every op of the dispatch: a slice
+of a dispatch input is loaded, a result stored to the dispatch is written back,
+and every other init is a scratch buffer. The scratch buffer of a row
+reduction's accumulator is an overestimate unless the reduction is split across
+threads: otherwise the sums accumulate in the fill's buffer or in registers. The
+model has no threads, so it always counts it. It tiles only parallel loops and
+stages every reduction whole; a root whose reductions do not fit, or whose
+reduction extent has no upper bound, gets no VTCM plan.
+
+Candidates: a static loop takes the divisors of its extent, the innermost one
+in whole vectors; a dynamic loop takes powers of two up to its upper bound. An
+HMX M or N loop takes multiples of the HMX tile, with a partial last tile if
+none divides its extent; tiles below the HMX tile, which HMX pads, are tried
+only when nothing else fits.
+
+The model follows the loop nest the lowering builds from a tile:
+
+- A tile loop with a partial last tile is peeled when the pipeline peels
+  (`HexagonPeelPass`, in `MultiTilingExpert` with loop peeling): the full tiles
+  get static slices, and the remainder loop its own buffers. Otherwise the
+  slices of that loop are dynamic.
+- `HexagonPipelineVTCMTransfers` double-buffers a loop with constant bounds and
+  at least two iterations when every copy in it is a single DMA. The second
+  buffer counts against the budget.
+- Another copy is a DMA if its types prove that its DDR side can be copied as
+  rows (`classifyCopyToDMA`): `hexmem-cpy-to-dma` issues one 2-D DMA per slab
+  of the two innermost dimensions, so a `[4, 16, 4096]` tile of a
+  `[16, 1024, 4096]` tensor takes 4 descriptors. The rest are counted as
+  scalar copies on the DSP. `hexmem-cpy-to-dma` may still lower some of them
+  after a run-time check, which the model does not count on.
+
+The search keeps the tiles within `--iree-hexagon-vtcm-tile-budget-bytes`
+(default 4 MiB). Only when none fits does it accept tiles up to twice the
+budget, never more than `--iree-hexagon-vtcm-capacity-bytes`. Among them, it
+prefers the lowest estimated copy time, then fewer tiles, then (for HMX) the
+widest N tile and the fewest general packs. The copy-time model charges each
+DMA a fixed cost per descriptor plus its bytes at DMA bandwidth, and each
+scalar copy a cost per row plus its bytes at about 1/35 of that bandwidth. It
+leaves out compute, overlap and threads. Its constants, what it leaves out and
+how to refit it are documented in [`VTCMTileSearch.cpp`](VTCMTileSearch.cpp).
+A selected tile with copies that cannot be DMAs gets a warning.
+
+`--iree-hexagon-report-vtcm-plan` prints, for each root, the selected tile,
+every buffer the estimate counts, the estimated copy time and the estimated
+VTCM bytes. The lit tests
+`test/codegen/pipelines/hexagon_staged_vtcm_accounting.mlir` and
+`test/codegen/pipelines/hexagon_hmx_vtcm_accounting.mlir` keep the estimate
+equal to what codegen allocates.
 
 ## Root tile propagation (work in progress)
 
@@ -147,10 +195,8 @@ ordinals. In a `dbg` or `opt_dbg` build, enable it with:
 --debug-only=iree-hexagon-dispatch-planning
 ```
 
-The selected HMX tile includes a byte breakdown for staged operands, packed
-inputs, read-out and config. To print just this estimate in any build, use
-`--iree-hexagon-report-hmx-vtcm`. The final resource annotation counts the
-lowered allocations, including allocator rounding.
+To print only the VTCM plan in any build, use
+`--iree-hexagon-report-vtcm-plan` (see [VTCM planning](#vtcm-planning)).
 
 The trace uses LLVM debug logging and is therefore unavailable in `opt` builds.
 

@@ -1,11 +1,13 @@
 // RUN: iree-opt --mlir-print-assume-verified --split-input-file --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' %s | FileCheck %s
-// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-hmx-vtcm-tile-budget-bytes=6291456 --split-input-file --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' %s | FileCheck %s --check-prefix=BUDGET6
+// RUN: iree-opt --mlir-print-assume-verified --iree-hexagon-vtcm-tile-budget-bytes=6291456 --split-input-file --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' %s | FileCheck %s --check-prefix=BUDGET6
 
 // RUN: iree-opt --mlir-print-assume-verified --split-input-file --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=WARN
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", target_triple = "hexagon-unknown-unknown-elf"}>
 
-// CHECK: vtcm = [1, 512, 512, 128]
+// A slice of several batches is one 2-D DMA per batch, so the tile can span
+// the batch.
+// CHECK: vtcm = [4, 64, 1024, 128]
 // CHECK: func.func @batch_strided(
 func.func @batch_strided(%a: tensor<4x1024x128xf16>, %b: tensor<4x128x1024xf16>, %init: tensor<4x1024x1024xf32>) -> tensor<4x1024x1024xf32> attributes {hal.executable.target = #target} {
   %result = linalg.batch_matmul ins(%a, %b : tensor<4x1024x128xf16>, tensor<4x128x1024xf16>) outs(%init : tensor<4x1024x1024xf32>) -> tensor<4x1024x1024xf32>
@@ -54,9 +56,9 @@ func.func @deep_k(%a: tensor<128x8192xf16>, %b: tensor<8192x2048xf16>, %init: te
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", target_triple = "hexagon-unknown-unknown-elf"}>
 
 // A column stride of two survives every tile and cannot become a 2-D DMA.
-// WARN: no all-DMA HMX staging tile; selected [64, 64, 64] with budget 4194304 bytes and capacity 8388608 bytes
-// WARN-SAME: operand 0 DDR slab 'memref<64x64xf16, strided<[128, 2], offset: ?>>'
-// WARN-SAME: scalar memrefCopy on the DSP
+// WARN: no all-DMA VTCM staging tile; selected [64, 64, 64] with budget 4194304 bytes
+// WARN-SAME: op#0 linalg.matmul operand 0 (load) DDR slab 'memref<64x64xf16, strided<[128, 2], offset: ?>>'
+// WARN-SAME: scalar copies on the DSP
 func.func @non_unit_columns(%a: tensor<64x128xf16>, %b: tensor<64x64xf16>, %init: tensor<64x64xf32>) -> tensor<64x64xf32> attributes {hal.executable.target = #target} {
   %slice = tensor.extract_slice %a[0, 0] [64, 64] [1, 2] : tensor<64x128xf16> to tensor<64x64xf16>
   %result = linalg.matmul ins(%slice, %b : tensor<64x64xf16>, tensor<64x64xf16>) outs(%init : tensor<64x64xf32>) -> tensor<64x64xf32>
@@ -68,7 +70,7 @@ func.func @non_unit_columns(%a: tensor<64x128xf16>, %b: tensor<64x64xf16>, %init
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", target_triple = "hexagon-unknown-unknown-elf"}>
 
 // A partial batch leaves gaps between rows of the physical [M, B, N] store.
-// CHECK: vtcm = [32, 128, 64, 128]
+// CHECK: vtcm = [32, 64, 64, 128]
 // CHECK: func.func @transposed_attention_result(
 func.func @transposed_attention_result(%a: tensor<32x128x128xf16>, %b: tensor<32x128x64xf16>,
     %init: tensor<32x128x64xf32>, %dst: tensor<128x32x64xf16>) -> tensor<128x32x64xf16> attributes {hal.executable.target = #target} {

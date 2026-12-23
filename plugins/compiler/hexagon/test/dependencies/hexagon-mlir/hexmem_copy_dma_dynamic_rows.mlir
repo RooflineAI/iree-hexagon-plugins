@@ -37,12 +37,16 @@
 // DMA:           memref.dma_start %[[A]][{{.+}}], %[[A_VTCM]][{{.+}}], %[[A_COUNT]], %[[A_TAG:.+]][%{{.+}}] : memref<?x2560xf16
 // DMA:           memref.dma_wait %[[A_TAG]][%{{.+}}], %[[A_COUNT]]
 
-// The C output, rows of 128 out of 4096: a 2-D DMA per tile.
+// The C output, rows of 128 out of 4096: a 2-D DMA per tile, double-buffered.
+// Each tile's store is waited for in the next iteration, the last one after
+// the loop.
 // DMA:         scf.for
 // DMA:           %[[C:.+]] = memref.subview %{{.+}} [%[[TILE_ROWS]], 128] [1, 1] : memref<?x4096xf16> to
 // DMA:           %[[C_COUNT:.+]] = arith.muli %[[TILE_ROWS]], %c128
 // DMA:           memref.dma_start %{{.+}}[{{.+}}], %[[C]][{{.+}}], %[[C_COUNT]], %[[C_TAG:.+]][%{{.+}}], %c4096, %c128 : memref<?x128xf16, {{.+}}, 1>, memref<?x128xf16
-// DMA:           memref.dma_wait %[[C_TAG]]
+// DMA:           scf.if
+// DMA:             memref.dma_wait %[[C_TAG]]
+// DMA:         memref.dma_wait %[[C_TAG]]
 // DMA:         return
 
 #pipeline_layout = #hal.pipeline.layout<constants = 1, bindings = [#hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, "ReadOnly|Indirect">, #hal.pipeline.binding<storage_buffer, Indirect>], flags = Indirect>

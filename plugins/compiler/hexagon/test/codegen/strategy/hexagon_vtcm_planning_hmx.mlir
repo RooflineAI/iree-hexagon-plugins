@@ -5,7 +5,7 @@
 // case at the default 4 MiB.
 //
 // RUN: iree-opt \
-// RUN:   --iree-hexagon-hmx-vtcm-tile-budget-bytes=2097152 \
+// RUN:   --iree-hexagon-vtcm-tile-budget-bytes=2097152 \
 // RUN:   --pass-pipeline='builtin.module(iree-hexagon-select-lowering-strategy)' \
 // RUN:   --split-input-file %s | FileCheck %s
 // RUN: iree-opt \
@@ -78,21 +78,21 @@ func.func @hmx_deep_k_overruns_budget(%lhs: tensor<128x9728xf16>, %rhs: tensor<2
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", max_stack_allocation_size = 16384 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
 
-// The budget may be overrun by at most 2x. With K = 32768 staged whole, every
-// HMX-aligned tile needs more: [32, 32] takes 8 MiB double-buffered, and
-// keeping M whole takes 4 MiB for the LHS alone. Planning falls back to
-// hexagon-mlir's footprint search instead of overrunning further.
-func.func @hmx_overrun_is_capped(%lhs: tensor<64x32768xf16>, %rhs: tensor<64x32768xf16>) -> tensor<64x64xf16> attributes {hal.executable.target = #target} {
+// The budget may be overrun by at most 2x. With K = 16384 staged whole, every
+// HMX-aligned tile needs more: [32, 32] stages 4 MiB double-buffered next to
+// two 1 MiB packed strips. Only then does the search try M and N tiles below
+// the HMX tile, which HMX pads to a whole tile.
+func.func @hmx_padded_tiles_within_overrun(%lhs: tensor<64x16384xf16>, %rhs: tensor<64x16384xf16>) -> tensor<64x64xf16> attributes {hal.executable.target = #target} {
   %zero = arith.constant 0.0 : f16
   %empty = tensor.empty() : tensor<64x64xf16>
   %init = linalg.fill ins(%zero : f16) outs(%empty : tensor<64x64xf16>) -> tensor<64x64xf16>
-  %result = linalg.matmul indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>] ins(%lhs, %rhs : tensor<64x32768xf16>, tensor<64x32768xf16>) outs(%init : tensor<64x64xf16>) -> tensor<64x64xf16>
+  %result = linalg.matmul indexing_maps = [affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d1, d2)>, affine_map<(d0, d1, d2) -> (d0, d1)>] ins(%lhs, %rhs : tensor<64x16384xf16>, tensor<64x16384xf16>) outs(%init : tensor<64x64xf16>) -> tensor<64x64xf16>
   return %result : tensor<64x64xf16>
 }
-// CHECK-DAG: #[[CAPPED_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [4, 8, 32768]>
-// CHECK: func.func @hmx_overrun_is_capped(
+// CHECK-DAG: #[[PADDED_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [16, 8, 16384]>
+// CHECK: func.func @hmx_padded_tiles_within_overrun(
 // CHECK: linalg.matmul
-// CHECK-SAME: lowering_config = #[[CAPPED_ROOT]]
+// CHECK-SAME: lowering_config = #[[PADDED_ROOT]]
 
 // -----
 
@@ -118,7 +118,7 @@ func.func @hmx_dynamic_k_bounded_128(%lhs: tensor<32x4096xf16>, %rhs: tensor<409
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", max_stack_allocation_size = 16384 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
 
-// A dynamic M is sized by its upper bound, so it still gets an HMX-aligned tile.
+// A dynamic M takes power-of-two HMX-aligned tiles up to its upper bound.
 func.func @hmx_dynamic_m_bounded(%lhs: tensor<4096x2048xf16>, %rhs: tensor<2048x1024xf16>, %m_arg: index) -> tensor<?x1024xf32> attributes {hal.executable.target = #target} {
   %zero = arith.constant 0.0 : f32
   %m = util.assume.int %m_arg<umin = 1, umax = 1024> : index
@@ -128,8 +128,8 @@ func.func @hmx_dynamic_m_bounded(%lhs: tensor<4096x2048xf16>, %rhs: tensor<2048x
   %result = linalg.matmul ins(%lhs_m, %rhs : tensor<?x2048xf16>, tensor<2048x1024xf16>) outs(%init : tensor<?x1024xf32>) -> tensor<?x1024xf32>
   return %result : tensor<?x1024xf32>
 }
-// CHECK-DAG: #[[DYNAMIC_M_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}pack_at_hmx = [1]{{.*}}vtcm = [64, 128, 2048]>
-// DEFAULT-DAG: #[[DYNAMIC_M_DEFAULT_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [128, 128, 2048]>
+// CHECK-DAG: #[[DYNAMIC_M_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [128, 64, 2048]>
+// DEFAULT-DAG: #[[DYNAMIC_M_DEFAULT_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [256, 128, 2048]>
 // DEFAULT: func.func @hmx_dynamic_m_bounded(
 // DEFAULT: linalg.matmul
 // DEFAULT-SAME: lowering_config = #[[DYNAMIC_M_DEFAULT_ROOT]]
@@ -143,7 +143,8 @@ func.func @hmx_dynamic_m_bounded(%lhs: tensor<4096x2048xf16>, %rhs: tensor<2048x
 
 // IREE bounds a size it knows nothing about by 2^53 - 1. No dimension can be
 // that large on Hexagon, so M counts as unbounded; the tile search must not
-// enumerate HMX tiles up to the bound.
+// enumerate HMX tiles up to the bound. It tries power-of-two M tiles from the
+// HMX tile on.
 func.func @hmx_dynamic_m_unbounded(%lhs: tensor<?x2048xf16>, %rhs: tensor<2048x1024xf16>, %m_arg: index) -> tensor<?x1024xf32> attributes {hal.executable.target = #target} {
   %zero = arith.constant 0.0 : f32
   %m = util.assume.int %m_arg<umin = 0, umax = 9007199254740991> : index
@@ -152,7 +153,7 @@ func.func @hmx_dynamic_m_unbounded(%lhs: tensor<?x2048xf16>, %rhs: tensor<2048x1
   %result = linalg.matmul ins(%lhs, %rhs : tensor<?x2048xf16>, tensor<2048x1024xf16>) outs(%init : tensor<?x1024xf32>) -> tensor<?x1024xf32>
   return %result : tensor<?x1024xf32>
 }
-// CHECK-DAG: #[[DYNAMIC_M_UNBOUNDED_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [32, 128, 2048]>
+// CHECK-DAG: #[[DYNAMIC_M_UNBOUNDED_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [128, 64, 2048]>
 // CHECK: func.func @hmx_dynamic_m_unbounded(
 // CHECK: linalg.matmul
 // CHECK-SAME: lowering_config = #[[DYNAMIC_M_UNBOUNDED_ROOT]]
@@ -161,7 +162,7 @@ func.func @hmx_dynamic_m_unbounded(%lhs: tensor<?x2048xf16>, %rhs: tensor<2048x1
 
 #target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", max_stack_allocation_size = 16384 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
 
-// A dynamic N is sized by its upper bound, so it still gets an HMX-aligned tile.
+// A dynamic N takes power-of-two HMX-aligned tiles up to its upper bound.
 func.func @hmx_dynamic_n_bounded(%lhs: tensor<1024x2048xf16>, %rhs: tensor<2048x4096xf16>, %n_arg: index) -> tensor<1024x?xf32> attributes {hal.executable.target = #target} {
   %zero = arith.constant 0.0 : f32
   %n = util.assume.int %n_arg<umin = 1, umax = 1024> : index
@@ -171,7 +172,7 @@ func.func @hmx_dynamic_n_bounded(%lhs: tensor<1024x2048xf16>, %rhs: tensor<2048x
   %result = linalg.matmul ins(%lhs, %rhs_n : tensor<1024x2048xf16>, tensor<2048x?xf16>) outs(%init : tensor<1024x?xf32>) -> tensor<1024x?xf32>
   return %result : tensor<1024x?xf32>
 }
-// CHECK-DAG: #[[DYNAMIC_N_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}pack_at_hmx = [1]{{.*}}vtcm = [64, 128, 2048]>
+// CHECK-DAG: #[[DYNAMIC_N_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [256, 128, 2048]>
 // CHECK: func.func @hmx_dynamic_n_bounded(
 // CHECK: linalg.matmul
 // CHECK-SAME: lowering_config = #[[DYNAMIC_N_ROOT]]

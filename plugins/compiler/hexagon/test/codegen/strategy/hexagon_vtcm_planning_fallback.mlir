@@ -82,8 +82,7 @@ func.func @full_reduction_to_scalar(%input: tensor<256xf32>) -> tensor<f32> attr
 
 // VTCM tiling stages reduction dimensions whole. A 4 MiB f32 row does not fit
 // in the 2 MiB VTCM even with a unit parallel tile, so the optional VTCM plan
-// is declined. (The footprint search alone would shrink the reduction to
-// 65536, a tile the VTCM tiling pass never realizes.)
+// is declined.
 func.func @oversized_row_reduction(%input: tensor<4x1048576xf32>) -> tensor<4xf32> attributes {hal.executable.target = #target} {
   %cst = arith.constant 0.0 : f32
   %empty = tensor.empty() : tensor<4xf32>

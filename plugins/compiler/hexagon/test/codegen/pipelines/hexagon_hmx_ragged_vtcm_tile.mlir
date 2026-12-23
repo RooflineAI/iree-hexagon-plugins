@@ -1,9 +1,9 @@
-// A matmul whose M (1537) is one row past two VTCM tiles of 768. In the last
-// VTCM tile the read-out grid still has 24 row tiles but the destination has
-// one row, so most output tiles lie past its end. They must be empty slices
+// A matmul whose M (1537) is 97 rows past nine VTCM tiles of 160. In the last
+// VTCM tile the read-out grid still has 5 row tiles but the destination has
+// 97 rows, so the last output tile lies past its end. It must be an empty slice
 // whose start stays a multiple of 32 (the runtime ABI verifier proves the
-// unpack destination is aligned) and whose rows stay bounded by 32. The RUN
-// line goes through the whole translation, including that verifier.
+// unpack destination is aligned), and every tile's rows stay bounded by 32.
+// The RUN line goes through the whole translation, including that verifier.
 
 // RUN: iree-opt \
 // RUN:   --pass-pipeline='builtin.module(hal.executable(hal.executable.variant(iree-hexagon-configuration-pipeline, iree-hexagon-translation-pipeline)))' \
@@ -11,9 +11,9 @@
 // RUN:   %s -o /dev/null 2>&1 | FileCheck %s
 
 // CHECK-LABEL: IR Dump After HexagonExpandHmxMatmulPass
-// CHECK:       scf.for %[[M:[a-z0-9_]+]] = %{{.+}} to %{{.+}} step %c768
-// CHECK:         %[[ROWS:.+]] = affine.min affine_map<(d0) -> (-d0 + 1537, 768)>(%[[M]])
-// CHECK:         scf.for %[[R:[a-z0-9_]+]] = %{{.+}} to %c24 step %c1
+// CHECK:       scf.for %[[M:[a-z0-9_]+]] = %{{.+}} to %{{.+}} step %c160
+// CHECK:         %[[ROWS:.+]] = affine.min affine_map<(d0) -> (-d0 + 1537, 160)>(%[[M]])
+// CHECK:         scf.for %[[R:[a-z0-9_]+]] = %{{.+}} to %c5 step %c1
 // CHECK-DAG:       %[[REST:.+]] = affine.max affine_map<(d0, d1) -> (0, d0 - d1 * 32)>(%[[ROWS]], %[[R]])
 // CHECK-DAG:       %[[START:.+]] = affine.min affine_map<(d0, d1) -> (d0 * 32, (d1 floordiv 32) * 32)>(%[[R]], %[[ROWS]])
 // CHECK-DAG:       %[[SIZE:.+]] = affine.min affine_map<(d0) -> (32, d0)>(%[[REST]])

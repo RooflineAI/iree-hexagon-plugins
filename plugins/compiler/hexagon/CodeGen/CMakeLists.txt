@@ -78,6 +78,7 @@ iree_cc_library(
     "Strategy/Planning/DispatchAnalysis.h"
     "Strategy/Planning/DispatchPlanTypes.h"
     "Strategy/Planning/DispatchPlanner.h"
+    "Strategy/Planning/HmxStaging.h"
     "Strategy/Planning/PipelineContract.h"
     "Strategy/Planning/PlanEncoding.h"
     "Strategy/Planning/PlanVerification.h"
@@ -86,12 +87,15 @@ iree_cc_library(
     "Strategy/Planning/Strategies/StrategySupport.h"
     "Strategy/Planning/StrategySelection.h"
     "Strategy/Planning/VTCMPlanning.h"
+    "Strategy/Planning/VTCMStaging.h"
+    "Strategy/Planning/VTCMTileSearch.h"
   SRCS
     "Strategy/Planning/ComputeTileSelection.cpp"
     "Strategy/Planning/DecisionTrace.cpp"
     "Strategy/Planning/DispatchAnalysis.cpp"
     "Strategy/Planning/DispatchPlanTypes.cpp"
     "Strategy/Planning/DispatchPlanner.cpp"
+    "Strategy/Planning/HmxStaging.cpp"
     "Strategy/Planning/PipelineContract.cpp"
     "Strategy/Planning/PlanEncoding.cpp"
     "Strategy/Planning/PlanVerification.cpp"
@@ -104,6 +108,8 @@ iree_cc_library(
     "Strategy/Planning/Strategies/StrategySupport.cpp"
     "Strategy/Planning/StrategySelection.cpp"
     "Strategy/Planning/VTCMPlanning.cpp"
+    "Strategy/Planning/VTCMStaging.cpp"
+    "Strategy/Planning/VTCMTileSearch.cpp"
   DEPS
     ::DMAShape
     ::TargetConfig

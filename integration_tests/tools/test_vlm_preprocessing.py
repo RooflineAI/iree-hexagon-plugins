@@ -33,7 +33,7 @@ from PIL import Image
 
 from integration_tests.tools.vlm_chat import snapshot
 
-pytestmark = pytest.mark.smoke
+pytestmark = pytest.mark.host
 
 _QWEN = ("Qwen/Qwen3-VL-2B-Instruct", "89644892e4d85e24eaac8bacfd4f463576704203")
 _MODELS = Path(__file__).resolve().parents[1] / "models"

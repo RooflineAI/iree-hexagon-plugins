@@ -19,14 +19,13 @@ together with a reason that has to appear in the log (`modeltree/outcomes.py`).
 from __future__ import annotations
 
 import pathlib
-from collections.abc import Iterator
 
 import pytest
 
 from integration_tests.device.deploy import Deployment, Deployments
 from integration_tests.modeltree.outcomes import Outcome, Status, check_outcome
 from integration_tests.modeltree.spec import ModelSpec
-from integration_tests.prefetch import TEST_FAILED, Prefetcher
+from integration_tests.prefetch import Prefetcher
 from integration_tests.stages.artifacts import ImportedModel, ParameterArchive
 from integration_tests.stages.checking import (
     AccuracyError,
@@ -41,40 +40,6 @@ from integration_tests.stages.running import (
     run_llm_on_device,
     run_module_on_device,
 )
-
-
-@pytest.fixture(scope="session")
-def prefetcher(
-    request: pytest.FixtureRequest,
-    iree_compile: pathlib.Path,
-    iree_encode_parameters: pathlib.Path,
-    lld: pathlib.Path | None,
-    iree_run_vlm: pathlib.Path,
-    tmp_path_factory: pytest.TempPathFactory,
-) -> Iterator[Prefetcher]:
-    """Imports and compiles all tests' models in the background, in test order."""
-    active = Prefetcher(
-        request.session.items,
-        iree_compile,
-        iree_encode_parameters,
-        lld,
-        iree_run_vlm,
-        tmp_path_factory,
-        depth=request.config.getoption("--prefetch-depth"),
-        keep_outputs=request.config.getoption("--keep-outputs"),
-    )
-    yield active
-    active.close()  # cleanup
-
-
-@pytest.fixture
-def release_compile(
-    request: pytest.FixtureRequest, prefetcher: Prefetcher
-) -> Iterator[None]:
-    """Tells the prefetcher when the test is done with its compile, so it can
-    delete outputs no remaining test needs."""
-    yield
-    prefetcher.release(request.node, failed=request.node.stash.get(TEST_FAILED, False))
 
 
 def _run_pipeline(

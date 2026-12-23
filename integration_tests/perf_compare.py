@@ -416,6 +416,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="a case is only flagged when it is slower by both the percentage "
         "and this many seconds",
     )
+    parser.add_argument(
+        "--no-report-missing",
+        action="store_true",
+        help="leave out the cases this session did not run, e.g. for a run of "
+        "the smoke set (pytest -m smoke) against the full nightly runs",
+    )
     args = parser.parse_args(argv)
     if not args.baseline_log and args.job is None:
         parser.error("--job (or $GITHUB_JOB) is required to fetch main runs")
@@ -461,6 +467,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         min_delta_s=args.min_delta_s,
     )
     rows = compare(current, recent_runs, thresholds)
+    if args.no_report_missing:
+        rows = [row for row in rows if row.verdict is not Verdict.MISSING]
     print(_format_table(rows, recent_runs))
     _annotate(rows)
     return 1 if any(row.verdict is Verdict.FAIL for row in rows) else 0

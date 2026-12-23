@@ -43,8 +43,9 @@ _MODEL = "micro/attention-4x1024x128-f16"
 
 # Not a model test: the model filters select model tests only, so don't spend
 # device time on this one when any of them is given.
+# Marked micro, as it runs a micro model.
 pytestmark = [
-    pytest.mark.smoke,
+    pytest.mark.micro,
     pytest.mark.skipif(
         "config.getoption('--model') or config.getoption('--run-case')",
         reason="--model or --run-case selects model tests only",

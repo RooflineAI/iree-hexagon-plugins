@@ -102,10 +102,10 @@ jobs:
       # something to route around: pull_request_target would hand a fork's code
       # our credentials. Forks still get the full build, just no device steps.
       PHONE_ACCESS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      # test-bazel runs the full suite on every PR, so on PRs the CMake build
-      # only gets the models marked smoke (pytest -m). The nightly runs the
-      # full suite.
-      TEST_MARKS: ${{ github.event_name == 'pull_request' && 'smoke' || '' }}
+      # On PRs, test-bazel runs the smoke set, and the CMake build, which
+      # differs only in how it is built, only the micro models of it
+      # (pytest -m). The nightly runs the full suite.
+      TEST_MARKS: ${{ github.event_name == 'pull_request' && 'micro' || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Download build artifacts
@@ -246,7 +246,7 @@ jobs:
         run: |
           # The output is kept for the performance check, which parses it.
           set -o pipefail
-          # if TEST_MARKS is unset (e.g. in test-bazel): run everything.
+          # if TEST_MARKS is unset (e.g. in the nightly): run everything.
           .venv/bin/pytest integration_tests/ -v -rA ${TEST_MARKS:+-m "$TEST_MARKS"} \
           --iree-compile=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-compile \
           --iree-encode-parameters=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-encode-parameters \
@@ -275,9 +275,9 @@ jobs:
       - &performance_check
         name: Performance check
         # Also after failed tests: the cases that passed are still compared.
-        # Skipped for a filtered run, which would report every case left out
-        # as missing.
-        if: ${{ !cancelled() && env.PHONE_ACCESS == 'true' && env.TEST_MARKS == '' && hashFiles('pytest-output.log') != '' }}
+        # A filtered run (TEST_MARKS) leaves out the cases it did not run,
+        # instead of reporting each as missing.
+        if: ${{ !cancelled() && env.PHONE_ACCESS == 'true' && hashFiles('pytest-output.log') != '' }}
         env:
           # Reads the logs of this job in earlier nightly runs.
           GH_TOKEN: ${{ github.token }}
@@ -296,7 +296,8 @@ jobs:
           --max-runs-searched 10 \
           --warn-percent 5 \
           --fail-percent 10 \
-          --min-delta-s 0.005
+          --min-delta-s 0.005 \
+          ${TEST_MARKS:+--no-report-missing}
   build-bazel:
     needs:
       - pre-commit
@@ -355,6 +356,9 @@ jobs:
       # something to route around: pull_request_target would hand a fork's code
       # our credentials. Forks still get the full build, just no device steps.
       PHONE_ACCESS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+      # On PRs only the smoke set. The nightly runs the full suite.
+      # TEMPORARY, revert before merge: also run dispatch_set on this PR.
+      TEST_MARKS: ${{ github.event_name == 'pull_request' && 'smoke or dispatch_set' || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Download build artifacts

@@ -1,0 +1,25 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# google/gemma-4-E2B-it-assistant-patched with three of its four layers (see
+# model.py), for the smoke set. Inputs and weights as the parent's.
+dtype: float16
+inputs:
+  - {shape: [1, 1, 3072], dtype: float16, generator: normal, seed: 0}
+  - {shape: [1, 1, 128, 512], dtype: float16, generator: normal, seed: 1}
+  - {shape: [1, 1, 128, 512], dtype: float16, generator: normal, seed: 2}
+  - {shape: [1, 1, 128, 256], dtype: float16, generator: normal, seed: 3}
+  - {shape: [1, 1, 128, 256], dtype: float16, generator: normal, seed: 4}
+  - {shape: [1, 1], dtype: int64, generator: uniform, low: 128, high: 129}
+# Measured 2026-12-18: relative L2 0.15%, max abs 0.38 (the parent: 0.22%,
+# 0.31). The f16 reference itself differs by 0.2-0.34% between CI runners
+# (see the parent's model.yaml), so the limit stays the parent's.
+tolerances:
+  atol: 1.0
+  rtol: 5.0e-2
+  relative_l2_percent: 0.3
+weights: [external]
+marks: [reduced]

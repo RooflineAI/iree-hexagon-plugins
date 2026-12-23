@@ -450,16 +450,79 @@ current, so that a run with `--run-skipped` still checks the failure.
 
 ## Marks
 
-A model can carry pytest marks, which `-m` selects:
+Tests carry pytest marks, which `-m` selects:
 
-```yaml
-marks: [smoke]
+* `reduced`: a [reduced entry](#reduced-entries), set in its model.yaml
+  (`marks: [reduced]`).
+* `micro`: every model under `micro/`, set by `conftest.py`.
+* `host`: a test that needs no device, set in its file
+  (`pytestmark = pytest.mark.host`).
+* `smoke`: `micro`, `reduced` and `host` together, set by `conftest.py`. CI
+  runs it on PRs (`pytest -m smoke` in `test-bazel`); `test-cmake` runs only
+  `-m micro`. The nightly runs everything.
+* `dispatch_set`: a [comparison of compiled executables](#checking-that-a-reduced-model-can-stand-in-for-the-full-one)
+  for each full model covered by a reduced entry. These checks compile the
+  full models, so the nightly runs them outside the smoke set.
+
+## Reduced entries
+
+A reduced entry `<org>/<name>-reduced` keeps a subset of the full model's
+layers with their original weights. Keep the first and last layer roles
+and the transitions between layer types. For example, a residual add can
+fuse with the following layer's normalization.
+
+Its `model.py` names the parent and the layers to keep, with
+`models/layer_subset.py`:
+
+```python
+from integration_tests.models.layer_subset import keep_layers, load_parent
+
+PARENT = "HuggingFaceTB/SmolLM2-135M"
+
+
+def get_model() -> torch.nn.Module:
+    return keep_layers(load_parent(PARENT).get_model(), "model.layers", [0, 1])
 ```
 
-`smoke` is a small subset for a quick check: all `micro/` models and
-`HuggingFaceTB/SmolLM2-135M`. CI runs it in `test-cmake` on PRs
-(`pytest -m smoke`), as the bazel build covers the whole suite.
+`keep_layers` replaces the `ModuleList` at the given path with the kept
+layers, renumbers their `layer_idx` and updates the config's
+`num_hidden_layers`, `layer_types` and per-layer configuration overrides.
+For a `KvCacheLM`, use `keep_kv_cache_layers(lm, "model.layers", indices)`
+to rebuild the cache with the retained layers' head dimensions.
+For Gemma 4, call `reduce_decoder` from `models/google/gemma4_reduced.py`
+first. It updates which layers share keys and values and keeps the original
+per-layer embedding indices. Then call `rebuild_kv_cache` so only layers
+that write their own keys and values have buffers.
 
+### Checking that a reduced model can stand in for the full one
+
+```sh
+bazel build //integration_tests:device_test_deps
+.venv/bin/pytest integration_tests/test_dispatch_set.py -v -rA                 # every reduced entry
+.venv/bin/pytest integration_tests/ -m dispatch_set --model=<org>/<name>-reduced  # one
+```
+
+Each nightly comparison takes both compiles from the
+prefetcher, which compiles every model with
+`--iree-hal-dump-executable-configurations-to`: one file per distinct
+executable, after the compiler picked its lowering strategy.
+Executables are compared without what changes with the number of layers:
+dispatch numbering and how buffer offsets arrive. The test fails if the
+reduced entry lacks any of the parent's executables and lists them: add the
+layers they come from.
+
+If another full model can use the same reduced entry, list it in that
+entry's `ALSO_COVERS` tuple. For example, the Qwen3-4B KV-cache smoke test
+also represents Thinking-2507. The nightly checks the reduced entry against
+both full models. A skipped parent skips its comparison, so choose an active
+parent. The host suite checks that each active generation entry has a
+reduced generation test. Use separate entries for text and image generation
+when the vision tower or cache layout adds executables.
+
+### Limits of reduced models
+
+The nightly runs the full models to check allocation limits, long weight
+transfers, error accumulation across layers and full-model performance.
 
 ## Host and device overlap
 

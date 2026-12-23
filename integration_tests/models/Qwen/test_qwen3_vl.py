@@ -10,8 +10,6 @@
 reference is the Python loop it replaces. No weights: `get_rope_index` only
 reads the config and calls a stateless helper.
 
-Marked smoke, so the suite's smoke run (`pytest integration_tests/ -m smoke`,
-also CI's on every PR) includes it; it needs no device and takes seconds.
 """
 
 from __future__ import annotations
@@ -58,7 +56,7 @@ def _prompt(length: int, image_start: int | None, h: int, w: int) -> torch.Tenso
     return ids
 
 
-@pytest.mark.smoke
+@pytest.mark.host
 @pytest.mark.parametrize(
     "length, image_start, h, w",
     [

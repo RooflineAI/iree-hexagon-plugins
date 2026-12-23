@@ -1,0 +1,40 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+# HuggingFaceTB/SmolLM2-135M-kv-cache with three of its 30 layers (see model.py),
+# for the smoke set. Inputs, weights and generation as the parent's.
+dtype: float16
+inputs:
+  # The export's example prompt: a multiple of 32 tokens (block_seq_stride),
+  # at least two blocks, and shorter than max_seq_len (128) so that decode has
+  # room.
+  - shape: [1, 64]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: null
+    seed: 0
+# Measured 2026-12-21: relative L2 0.042% and 0.055%, max abs 0.063 and 0.070
+# (the prefill logits of the two generation prompts).
+tolerances:
+  atol: 2.0e-1
+  rtol: 5.0e-2
+  relative_l2_percent: 0.17
+# Token generation with iree-run-llm, which checks the module: the first
+# prompt, then the second, which continues the sequence after the first's
+# tokens. With these prompts (the parent's), the reduced model's most likely
+# token leads the runner-up by at least 0.61 (first prompt) and 0.94 (second)
+# at every step, above min_margin (0.25), so the import accepts it.
+generation:
+  - prompt: "def fibonacci(n):\n"
+    max_new_tokens: 32
+  - prompt: "\n\ndef factorial(n):\n"
+    max_new_tokens: 16
+# Embedded on purpose, not external: this model keeps its weights in the vmfb,
+# so the tests still cover that path now that the other large models use
+# external weights.
+weights: [embedded]
+marks: [reduced]

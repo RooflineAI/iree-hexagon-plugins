@@ -1,0 +1,35 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+dtype: float16
+inputs:
+  - shape: [1, 128]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: 255999
+    seed: 0
+# Measured 2026-12-23 with the image prompt. All four tokens matched.
+# Prefill relative L2 was 0.3612% on text (max abs 0.28125) and 0.4144%
+# on image positions (0.75). Vision features differed by 0.0938% (0.00195).
+tolerances:
+  atol: 0.9
+  rtol: 5.0e-2
+  relative_l2_percent: 1.1
+generation:
+  - prompt: "Complete the sequence: 1, 2, 3, 4,"
+    max_new_tokens: 4
+    image: ../../../inputs/keyboard_grayscale.png
+    vision_tolerances:
+      atol: 0.006
+      rtol: 5.0e-2
+      relative_l2_percent: 0.3
+    image_logit_tolerances:
+      atol: 2.25
+      rtol: 5.0e-2
+      relative_l2_percent: 1.25
+weights: [external]
+marks: [reduced]

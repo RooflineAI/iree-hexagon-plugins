@@ -26,8 +26,8 @@ from integration_tests.device.deploy import (
     deploy,
 )
 from integration_tests.modeltree import discover
-from integration_tests.modeltree.spec import MARKS, ModelSpec
-from integration_tests.prefetch import TEST_FAILED
+from integration_tests.modeltree.spec import DERIVED_MARKS, MARKS, ModelSpec
+from integration_tests.prefetch import TEST_FAILED, Prefetcher
 from integration_tests.stages.compiling import WEIGHTS_MODES
 from integration_tests.stages.running import (
     RUN_CASE_NAMES,
@@ -53,7 +53,7 @@ def pytest_configure(config: pytest.Config) -> None:
     # and replays it into the report of any failing test, where it buries the
     # actual assertion under thousands of lines.
     logging.getLogger("torch").setLevel(logging.WARNING)
-    for name, description in MARKS.items():
+    for name, description in {**MARKS, **DERIVED_MARKS}.items():
         config.addinivalue_line("markers", f"{name}: {description}")
 
 
@@ -195,7 +195,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="append",
         default=[],
         metavar="ORG/NAME",
-        help=("filter: keep only the tests of this model from models/ (repeatable)."),
+        help=(
+            "filter: keep only the tests of this model from models/ "
+            "(repeatable). Tests that use no model, e.g. host tests, are left out."
+        ),
     )
     group.addoption(
         "--run-skipped",
@@ -233,6 +236,9 @@ def _param(config: pytest.Config, spec: ModelSpec, *values: object, id: str):
     is never imported.
     """
     marks = [getattr(pytest.mark, name) for name in spec.marks]
+    marks.append(pytest.mark.models(spec.name))
+    if spec.name.startswith("micro/"):
+        marks.append(pytest.mark.micro)
     if spec.skip is not None and not config.getoption("--run-skipped"):
         marks.append(pytest.mark.skip(reason=f"model.yaml skip: {spec.skip.strip()}"))
     return pytest.param(*values, marks=marks, id=id)
@@ -285,6 +291,40 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         [_param(metafunc.config, spec, spec, id=spec.name) for spec in specs],
         scope="session",
     )
+
+
+@pytest.fixture(scope="session")
+def prefetcher(
+    request: pytest.FixtureRequest,
+    iree_compile: Path,
+    iree_encode_parameters: Path,
+    lld: Path | None,
+    iree_run_vlm: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[Prefetcher]:
+    """Imports and compiles all tests' models in the background, in test order."""
+    active = Prefetcher(
+        request.session.items,
+        iree_compile,
+        iree_encode_parameters,
+        lld,
+        iree_run_vlm,
+        tmp_path_factory,
+        depth=request.config.getoption("--prefetch-depth"),
+        keep_outputs=request.config.getoption("--keep-outputs"),
+    )
+    yield active
+    active.close()  # cleanup
+
+
+@pytest.fixture
+def release_compile(
+    request: pytest.FixtureRequest, prefetcher: Prefetcher
+) -> Iterator[None]:
+    """Tells the prefetcher when the test is done with its compile, so it can
+    delete outputs no remaining test needs."""
+    yield
+    prefetcher.release(request.node, failed=request.node.stash.get(TEST_FAILED, False))
 
 
 def _run_order(item: pytest.Item) -> int:
@@ -389,8 +429,63 @@ def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
 # trylast: after pytest's own reordering, which groups the tests of a model.
 # The sort is stable, so it keeps that grouping and the order within a group.
 @pytest.hookimpl(trylast=True)
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    _only_named_models(config, items)
     items.sort(key=_run_order)
+    _next_to_their_models(items)
+
+
+def _only_named_models(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """With --model, deselect the tests whose `models` mark names none of the
+    named models, e.g. host tests, which have no such mark."""
+    named = set(config.getoption("--model"))
+
+    def uses_named(item: pytest.Item) -> bool:
+        return bool(named & set(getattr(item.get_closest_marker("models"), "args", ())))
+
+    if named:
+        config.hook.pytest_deselected(items=[i for i in items if not uses_named(i)])
+        items[:] = [i for i in items if uses_named(i)]
+
+
+def _next_to_their_models(items: list[pytest.Item]) -> None:
+    """Re-order tests: Move each test of several models' compiles
+    next to the tests of those models, to save disk space.
+    """
+
+    def params(item: pytest.Item) -> dict:
+        callspec = getattr(item, "callspec", None)
+        return callspec.params if callspec is not None else {}
+
+    several = [item for item in items if "compiles" in params(item)]
+    if not several:
+        return
+    moved = {id(item) for item in several}
+    ordered = [item for item in items if id(item) not in moved]
+    for item in several:
+        # Before the first test of its last model (for test_dispatch_set, the
+        # reduced entry, which sorts right after its parent).
+        spec, _ = params(item)["compiles"][-1]
+        at = next(
+            (
+                index
+                for index, other in enumerate(ordered)
+                if params(other).get("model_spec") == spec
+            ),
+            len(ordered),
+        )
+        ordered.insert(at, item)
+    items[:] = ordered
+
+
+def pytest_itemcollected(item: pytest.Item) -> None:
+    # The smoke set is the micro and reduced models and the host tests. Done
+    # here and not in pytest_collection_modifyitems, because -m deselects
+    # before that hook.
+    if any(item.get_closest_marker(m) for m in ("micro", "reduced", "host")):
+        item.add_marker(pytest.mark.smoke)
 
 
 @pytest.fixture(scope="session")

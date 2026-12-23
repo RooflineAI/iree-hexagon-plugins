@@ -11,8 +11,7 @@ import torch
 
 from integration_tests.models.google.gemma3_vlm import _pad_mlp, _PatchLinear
 
-# FIXME(#196): Use the host marker once it implies smoke.
-pytestmark = pytest.mark.smoke
+pytestmark = pytest.mark.host
 
 
 @torch.no_grad()

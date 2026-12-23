@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("//build_tools/bazel:defs.bzl", "hexagon_plugin_library")
+load("//plugins/runtime/hexagon:coverage.bzl", "ARM_COVERAGE_COPTS")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -40,7 +41,7 @@ hexagon_plugin_library(
     ],
     copts = [
         "-Wswitch-enum",
-    ],
+    ] + ARM_COVERAGE_COPTS,
     hdr_deps = [
         "@iree//runtime/src/iree/base",
         "@iree//runtime/src/iree/hal",

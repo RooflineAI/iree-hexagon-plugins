@@ -83,6 +83,12 @@ static llvm::cl::opt<bool> clHexagonUseFastMinMaxOps(
         "Use `arith.minf/maxf` instead of `arith.minimumf/maximumf` ops"),
     llvm::cl::init(false));
 
+static llvm::cl::opt<bool> clHexagonExpandVectorMath(
+    "iree-hexagon-enable-vector-math-expansion",
+    llvm::cl::desc(
+        "Expand vector math ops that the Hexagon LLVM cannot vectorize"),
+    llvm::cl::init(true));
+
 static llvm::cl::opt<bool> clHexagonEnableReassociateFpReductions(
     "iree-hexagon-reassociate-fp-reductions",
     llvm::cl::desc("Enables reassociation for FP reductions"),
@@ -649,7 +655,10 @@ void addHexagonPreLLVMConversionPasses(OpPassManager &modulePassManager) {
       // Handle complex operation conversion.
       .addPass(createConvertComplexToStandardPass)
       // Math dialect ops rewrites, approximations, casts.
-      .addPass(createMathTransformPass)
+      .addPass([] {
+        return createHexagonMathTransformPass(
+            HexagonMathTransformPassOptions{clHexagonExpandVectorMath});
+      })
       .addPass(createHoistStaticallyBoundAllocationsPass)
       // Use `arith.minf/maxf` instead of `arith.minimumf/maximumf`.
       .addPredicatedPass(clHexagonUseFastMinMaxOps,

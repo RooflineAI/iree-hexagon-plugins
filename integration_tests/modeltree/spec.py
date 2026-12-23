@@ -148,8 +148,13 @@ class GenerationTurnSpec:
     vision_tolerances: Tolerances = dataclasses.field(
         default_factory=lambda: Tolerances(atol=0.2, rtol=0.05, relative_l2_percent=1.0)
     )
+    # Optional separate bounds on prefill logits at image positions.
+    # By default all real positions share the model's tolerances.
+    image_logit_tolerances: Tolerances | None = None
 
     def __post_init__(self) -> None:
+        if self.image_logit_tolerances is not None and self.image is None:
+            raise SpecError("generation: image_logit_tolerances requires an image")
         if not self.prompt.strip():
             raise SpecError("generation: 'prompt' must not be empty")
         if self.max_new_tokens <= 0:

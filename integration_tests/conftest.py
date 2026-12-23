@@ -179,6 +179,17 @@ def pytest_addoption(parser: pytest.Parser) -> None:
             "integration_tests/coverage_report.py."
         ),
     )
+    for tool in ("llvm-profdata", "llvm-cov"):
+        group.addoption(
+            f"--{tool}",
+            default=None,
+            metavar="PATH",
+            help=(
+                f"{tool} for the --coverage-dir report. Give both or neither. "
+                "Its LLVM must read the runtime's raw profile format "
+                "(version 10: LLVM 19 to 22). Default: the Android NDK's."
+            ),
+        )
     group.addoption(
         "--model",
         action="append",
@@ -338,6 +349,25 @@ _COVERAGE_PULLED = pytest.StashKey[bool]()
 _COVERAGE_SUMMARY = pytest.StashKey[list[tuple[str, bool]]]()
 
 
+def _coverage_tools(config: pytest.Config) -> coverage_report.Tools | None:
+    """--llvm-profdata and --llvm-cov, or None to use the NDK's."""
+    profdata = config.getoption("--llvm-profdata")
+    cov = config.getoption("--llvm-cov")
+    if not profdata and not cov:
+        return None
+    if not (profdata and cov):
+        raise coverage_report.CoverageReportError(
+            "give both --llvm-profdata and --llvm-cov, or neither"
+        )
+    tools = coverage_report.Tools(
+        profdata=Path(profdata).resolve(), cov=Path(cov).resolve()
+    )
+    for path in (tools.profdata, tools.cov):
+        if not path.exists():
+            raise coverage_report.CoverageReportError(f"{path} does not exist")
+    return tools
+
+
 def _write_coverage_report(
     config: pytest.Config, coverage_dir: Path
 ) -> list[coverage_report.Total]:
@@ -358,7 +388,7 @@ def _write_coverage_report(
         )
         return []
     try:
-        totals = coverage_report.generate(coverage_dir)
+        totals = coverage_report.generate(coverage_dir, _coverage_tools(config))
     except Exception as error:  # noqa: BLE001: never fail the session over it
         lines.append((f"no report: {error}", True))
         return []

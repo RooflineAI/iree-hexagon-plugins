@@ -25,7 +25,7 @@ func.func @unsupported_vtcm_footprint(%input: tensor<8x8xindex>) -> tensor<8x8xi
 // CHECK-DAG: #[[BUFFER_ROOT:.+]] = #iree_hexagon.lowering_config<cache_parallel = [8, 0], distribution = [0, 0], vector_common_parallel = [1, 8]>
 // CHECK-DAG: #[[BUFFER_TRANSLATION:.+]] = #iree_codegen.translation_info<pipeline = #iree_hexagon.pipeline<MultiTilingExpert>>
 // CHECK-DAG: #[[FULL_REDUCTION_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [256]>
-// CHECK-DAG: #[[OVERSIZED_ROOT:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0], vector_common_parallel = [4, 0], vector_reduction = [0, 8]>
+// CHECK-DAG: #[[OVERSIZED_ROOT:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0], vector_common_parallel = [1, 0], vector_reduction = [0, 32]>
 // CHECK-DAG: #[[ROW_ROOT:.+]] = #iree_hexagon.lowering_config<{{.*}}vtcm = [{{[0-9]+}}, 65536]>
 // CHECK: func.func @unsupported_vtcm_footprint(
 // CHECK-SAME: translation_info = #[[TRANSLATION]]

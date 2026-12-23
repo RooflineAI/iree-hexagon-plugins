@@ -67,6 +67,7 @@ repeatable filters), `--run-skipped`, `--keep-device-dir`,
 | `conftest.py` | options and fixtures, the only pytest glue |
 | `test_models.py` | the device test, parametrized over the tree |
 | `test_kv_cache.py` | a host test of `models/kv_cache/llm.py`, no device needed |
+| `test_generation_check.py` | a host test of the generation check in `stages/checking.py` |
 
 ## On the device
 
@@ -289,9 +290,15 @@ end. Its prompt token ids are checked against the reference's, so they check
 its chat template and image token expansion. It also writes the vision
 results out (`--vision_output_prefix`), and the test checks them first, against the eager
 encoder's within the prompt's `vision_tolerances` (default: atol 0.2, rtol
-0.05, 1% relative L2), so an encoder error shows as such. Then the
-generation is checked as above. Its prefill logits carry the encoder's error
-as well as the language model's, which the entry's `tolerances` allow for.
+0.05, 1% relative L2), so an encoder error shows as such. Image embeddings
+affect attention, the KV cache and subsequent tokens. Generation samples the
+last real prefill position first, but the test checks finite values and
+compares logits at **every** real position, including image tokens. Padding
+is excluded. By default the entry's `tolerances` apply to the whole prompt.
+If encoder error is amplified at image positions, a prompt can specify
+`image_logit_tolerances`. The test then checks image and text rows separately,
+using the entry's original limits for text. Justify both sets of limits with
+measurements and keep the independent vision and generated-token checks.
 
 The log has the text and, under `generation timings:`, the time of the whole
 `iree-run-llm` run (`generate`) and its own times of `prefill` and of one

@@ -12,8 +12,8 @@
   Qwen3-VL export's committed vlm.flags alone (fixed-size fit and pad, in
   f16), as the model tests run it, for images of several modes and sizes.
 * --hf_dir with the export's own flags has to give the same preprocessing as
-  the Qwen3-VL entry's committed vlm.flags: the model tests run without
-  --hf_dir.
+  the committed vlm.flags for Qwen3-VL and Gemma 4. The model tests run
+  without --hf_dir.
 * Its resize alone has to give PIL's Image.resize values exactly, bicubic and
   bilinear, downscaling and upscaling; this needs no HF files.
 
@@ -36,11 +36,11 @@ from integration_tests.tools.vlm_chat import snapshot
 pytestmark = pytest.mark.host
 
 _QWEN = ("Qwen/Qwen3-VL-2B-Instruct", "89644892e4d85e24eaac8bacfd4f463576704203")
-# The model entry whose committed vlm.flags hold our export's flags.
-_QWEN_EXPORT = (
-    Path(__file__).resolve().parents[1] / "models/Qwen/Qwen3-VL-2B-Instruct-kv-cache"
-)
-_GEMMA = ("google/gemma-3-4b-it", "093f9f388b31de276ce2de164bdc2081324b9767")
+_MODELS = Path(__file__).resolve().parents[1] / "models"
+_QWEN_EXPORT = _MODELS / "Qwen/Qwen3-VL-2B-Instruct-kv-cache"
+_GEMMA4 = ("google/gemma-4-E2B", "433813a669639fd7eaa83155828e9000ed357d53")
+_GEMMA4_EXPORT = _MODELS / "google/gemma-4-E2B-vlm-kv-cache"
+_GEMMA3 = ("google/gemma-3-4b-it", "093f9f388b31de276ce2de164bdc2081324b9767")
 
 # name, PIL mode, width, height
 _IMAGES = [
@@ -100,7 +100,7 @@ def test_gemma3_stretch_matches_hf(
         Gemma3ImageProcessorPil,
     )
 
-    hf_dir = snapshot(*_GEMMA)
+    hf_dir = snapshot(*_GEMMA3)
     with Image.open(images[name]) as image:
         reference = Gemma3ImageProcessorPil.from_pretrained(hf_dir)(
             images=image.convert("RGB"), return_tensors="np"
@@ -165,13 +165,21 @@ def _effective_image_flags(binary: Path, image: Path, flags: list[str]) -> list[
     ]
 
 
+@pytest.mark.parametrize(
+    "model,entry",
+    [
+        pytest.param(_QWEN, _QWEN_EXPORT, id="qwen3-vl"),
+        pytest.param(_GEMMA4, _GEMMA4_EXPORT, id="gemma4"),
+    ],
+)
 def test_hf_dir_matches_committed_flags(
-    iree_run_vlm: Path, images: dict[str, Path]
+    iree_run_vlm: Path,
+    images: dict[str, Path],
+    model: tuple[str, str],
+    entry: Path,
 ) -> None:
-    """--hf_dir with the Qwen3-VL entry's own flags (after "# Not from the HF
-    files:") gives the same preprocessing as its committed vlm.flags
-    alone."""
-    flagfile = _QWEN_EXPORT / "vlm.flags"
+    """Compare the committed image flags with HF plus the export's overrides."""
+    flagfile = entry / "vlm.flags"
     lines = flagfile.read_text().splitlines()
     kept = lines[lines.index("# Not from the HF files:") + 1 :]
     image = images["rgb_640x360"]
@@ -179,7 +187,7 @@ def test_hf_dir_matches_committed_flags(
         iree_run_vlm,
         image,
         [
-            f"--hf_dir={snapshot(*_QWEN)}",
+            f"--hf_dir={snapshot(*model)}",
             *(line for line in kept if line.startswith("--")),
         ],
     )

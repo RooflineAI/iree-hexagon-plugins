@@ -7,6 +7,7 @@ inside `third-party/`.
 
 - [IREE](iree/README.md): embedded Bazel builds, Hexagon integration and
   APIs needed by the plugin.
+- [LLVM](llvm-project/README.md): a miscompile in the Hexagon backend.
 - [Tracy](tracy/README.md): client bug fixes, applied to IREE's nested
   `third_party/tracy` checkout.
 - [torch-mlir](torch-mlir/README.md): torch input decomposition fixes (f16 layer norm, bool mask indexing) not yet upstream.

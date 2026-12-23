@@ -42,6 +42,13 @@ because `malloc` is served from the VTCM pool too. If the pool rounding in
 `plugins/runtime/hexagon/dsp/rt/vtcm_pool.cpp` or hexagon-mlir's
 `VTCMAllocation` changes, the pass has to follow.
 
+## Math
+
+`HexagonMathTransform.cpp` replaces `iree-codegen-math-transform` on Hexagon.
+It applies IREE's rewrites and approximations, and expands into HVX ops what
+LLVM would run lane by lane on a vector, such as `floor`, `fma` and `fdiv`,
+including the ops IREE's approximations are built from.
+
 ## Unused ukernel handling
 
 `HexagonTileAndFuseProducerConsumer.cpp` still treats

@@ -44,3 +44,28 @@ func.func @reject_s8_read_without_config(
       : !iree_hexagon.hmx.acc<64x32xi32>, memref<16x32x4xi32, 1>
   return
 }
+
+// -----
+
+// Both grids agree on 1025 K tiles, one more than the exact read-out supports.
+func.func @reject_s8_matmul_too_deep(
+    %lhs: tensor<1x1025x16x32x4xi8>, %rhs: tensor<1026x1x8x32x4xi8>,
+    %acc: tensor<1x1x16x32x4xi32>) {
+  // expected-error @+1 {{i8 matmul requires K <= 32768 for exact i32 read-out}}
+  %0 = iree_hexagon.hmx.tensor_matmul
+      ins(%lhs, %rhs : tensor<1x1025x16x32x4xi8>, tensor<1026x1x8x32x4xi8>)
+      outs(%acc : tensor<1x1x16x32x4xi32>) -> tensor<1x1x16x32x4xi32>
+  return
+}
+
+// -----
+
+func.func @reject_s8_buffer_matmul_too_deep(
+    %lhs: memref<1x1025x16x32x4xi8, 1>, %rhs: memref<1026x1x8x32x4xi8, 1>,
+    %acc: memref<16x32x4xi32, 1>) {
+  // expected-error @+1 {{i8 matmul requires K <= 32768 for exact i32 read-out}}
+  iree_hexagon.hmx.matmul
+      ins(%lhs, %rhs : memref<1x1025x16x32x4xi8, 1>, memref<1026x1x8x32x4xi8, 1>)
+      outs(%acc : memref<16x32x4xi32, 1>)
+  return
+}

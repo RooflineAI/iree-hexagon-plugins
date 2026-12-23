@@ -42,3 +42,16 @@ func.func @s8_tensor_ops(
       outs(%dest : tensor<65x33xi32>) <mode = accumulate> -> tensor<65x33xi32>
   return %r : tensor<65x33xi32>
 }
+
+// -----
+
+// CHECK-LABEL: func.func @s8_matmul_max_k(
+// CHECK: iree_hexagon.hmx.tensor_matmul
+func.func @s8_matmul_max_k(
+    %lhs: tensor<1x1024x16x32x4xi8>, %rhs: tensor<1025x1x8x32x4xi8>,
+    %acc: tensor<1x1x16x32x4xi32>) -> tensor<1x1x16x32x4xi32> {
+  %0 = iree_hexagon.hmx.tensor_matmul
+      ins(%lhs, %rhs : tensor<1x1024x16x32x4xi8>, tensor<1025x1x8x32x4xi8>)
+      outs(%acc : tensor<1x1x16x32x4xi32>) -> tensor<1x1x16x32x4xi32>
+  return %0 : tensor<1x1x16x32x4xi32>
+}

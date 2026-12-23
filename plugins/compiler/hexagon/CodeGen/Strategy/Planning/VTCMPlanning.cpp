@@ -232,10 +232,11 @@ struct ConsumerStore {
   SmallVector<int64_t> strides;
   // The other inputs of the consumer, e.g. the scales of a quantized result,
   // with their maps from the root's loops.
-  SmallVector<std::pair<OpOperand *, AffineMap>> otherInputs;
+  SmallVector<std::pair<unsigned, AffineMap>> otherInputs;
 };
 
-static SmallVector<ConsumerStore> getConsumerStores(linalg::LinalgOp root) {
+static FailureOr<SmallVector<ConsumerStore>>
+getConsumerStores(linalg::LinalgOp root) {
   SmallVector<ConsumerStore> stores;
   AffineMap rootOutput = root.getMatchingIndexingMap(root.getDpsInitOperand(0));
   for (OpOperand &use : root->getResult(0).getUses()) {
@@ -252,16 +253,25 @@ static SmallVector<ConsumerStore> getConsumerStores(linalg::LinalgOp root) {
       continue;
     AffineMap toRoot = inversePermutation(input).compose(rootOutput);
     AffineMap map = output.compose(toRoot);
-    SmallVector<std::pair<OpOperand *, AffineMap>> otherInputs;
-    for (OpOperand *other : user.getDpsInputOperands())
-      if (other != &use)
-        otherInputs.emplace_back(
-            other, user.getMatchingIndexingMap(other).compose(toRoot));
     for (Operation *sink : user->getResult(0).getUsers()) {
       auto store = dyn_cast<IREE::TensorExt::DispatchTensorStoreOp>(sink);
-      if (store || sink->hasTrait<OpTrait::ReturnLike>())
-        stores.push_back(
-            {dest, map, getStagingStrides(dest->get(), store), otherInputs});
+      if (!store && !sink->hasTrait<OpTrait::ReturnLike>())
+        continue;
+      ConsumerStore consumer{
+          dest, map, getStagingStrides(dest->get(), store), {}};
+      for (OpOperand *other : user.getDpsInputOperands()) {
+        if (other == &use)
+          continue;
+        Type type = other->get().getType();
+        auto bytes = ::mlir::hexagon::getElementSizeInBytes(type);
+        if (!bytes)
+          return user.emitError(
+                     "cannot size fused HMX consumer input for VTCM: ")
+                 << type;
+        consumer.otherInputs.emplace_back(
+            *bytes, user.getMatchingIndexingMap(other).compose(toRoot));
+      }
+      stores.push_back(std::move(consumer));
     }
   }
   return stores;
@@ -494,12 +504,12 @@ struct StagingLoops {
 
 // Gather the root's maps, strides and consumer stores once for the tile search.
 struct HmxStagingModel {
-  explicit HmxStagingModel(linalg::LinalgOp op)
+  HmxStagingModel(linalg::LinalgOp op, ArrayRef<ConsumerStore> stores)
       : op(op), maps(op.getIndexingMapsArray()),
         staticRanges(op.getStaticLoopRanges()),
         strides(llvm::map_to_vector(
             op->getOperands(), [](Value v) { return getStagingStrides(v); })),
-        consumerStores(getConsumerStores(op)),
+        consumerStores(stores),
         consumerElementBytes(getConsumerElementBytes(op, consumerStores)),
         forwardsReadout(forwardsNarrowStore(op, consumerStores)),
         directCopies(op->getNumOperands()) {
@@ -525,7 +535,7 @@ struct HmxStagingModel {
   SmallVector<AffineMap> maps;
   SmallVector<int64_t> staticRanges;
   SmallVector<SmallVector<int64_t>> strides;
-  SmallVector<ConsumerStore> consumerStores;
+  ArrayRef<ConsumerStore> consumerStores;
   std::optional<unsigned> consumerElementBytes;
   bool forwardsReadout;
   llvm::SmallBitVector directCopies;
@@ -605,11 +615,9 @@ HmxTileStaging HmxStagingModel::costTile(ArrayRef<int64_t> tiles,
     cost.trafficBytes += loop < 0 ? bytes : bytes * cost.numTiles;
   }
   for (const ConsumerStore &store : consumerStores) {
-    for (auto [input, map] : store.otherInputs) {
-      int64_t bytes = llvm::alignTo(
-          countElements(map) *
-              *::mlir::hexagon::getElementSizeInBytes(input->get().getType()),
-          HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES);
+    for (auto [elementBytes, map] : store.otherInputs) {
+      int64_t bytes = llvm::alignTo(countElements(map) * elementBytes,
+                                    HEXAGON_DSP_VTCM_MIN_ALLOCATION_BYTES);
       cost.estimate.staged.push_back(
           {bytes, loops.slots(getStagingLoop(map, tiles, ranges), options)});
     }
@@ -719,7 +727,8 @@ static void warnNonDMA(linalg::LinalgOp op, const HmxTileChoice &choice,
 /// single-descriptor transfers, then less staging and packing traffic.
 std::optional<SmallVector<int64_t>>
 selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
-                   ArrayRef<int64_t> ranges, VTCMPlan &plan) {
+                   ArrayRef<ConsumerStore> stores, ArrayRef<int64_t> ranges,
+                   VTCMPlan &plan) {
   FailureOr<linalg::ContractionDimensions> dimensions =
       linalg::inferContractionDims(op);
   if (failed(dimensions) || dimensions->m.size() != 1 ||
@@ -747,7 +756,7 @@ selectHmxTileSizes(const PlanningContext &context, linalg::LinalgOp op,
   constexpr int64_t kMaxBudgetOverrun = 2;
   const int64_t maxBytes =
       std::min(kMaxBudgetOverrun * budget, context.options.vtcmCapacityBytes);
-  HmxStagingModel staging(op);
+  HmxStagingModel staging(op, stores);
   std::optional<unsigned> batch;
   SmallVector<int64_t> batchTiles{1};
   if (!dimensions->batch.empty()) {
@@ -850,8 +859,13 @@ LogicalResult planVTCMTiling(const PlanningContext &context,
   // result in the dispatch plan.
   std::optional<SmallVector<int64_t>> tileSizes;
   VTCMPlan vtcm;
-  if (contract.hmx != LoopTilingScope::Unused)
-    tileSizes = selectHmxTileSizes(context, linalgOp, loopUpperBounds, vtcm);
+  if (contract.hmx != LoopTilingScope::Unused) {
+    auto stores = getConsumerStores(linalgOp);
+    if (failed(stores))
+      return failure();
+    tileSizes =
+        selectHmxTileSizes(context, linalgOp, *stores, loopUpperBounds, vtcm);
+  }
   if (!tileSizes)
     tileSizes = determineStagedTileSizes(context, linalgOp, loopUpperBounds);
   if (!tileSizes) {

@@ -392,6 +392,9 @@ LogicalResult verifyHmxMatmulContract(Operation *op, ShapedType lhsType,
   if (kTiles != rhsKTiles) {
     return op->emitOpError("lhs and rhs K tile counts must match");
   }
+  if (isS8 && kTiles > kHmxS8MaxK / kHmxLogicalTileSize)
+    return op->emitOpError() << "i8 matmul requires K <= " << kHmxS8MaxK
+                             << " for exact i32 read-out";
   bool singleTileAcc = allowSingleTileAccumulator && batchRank == 0 &&
                        accType.getRank() == kHmxTileRank;
   if (singleTileAcc) {

@@ -98,6 +98,8 @@ class GenerationTurn:
     # For a VLM's prompt with an image: its encoder, which computes what
     # prefill takes after input_length from the image, on the device first.
     vision: VisionFunction | None = None
+    # Identifies image rows when checking their prefill logits separately.
+    image_token_id: int | None = None
 
     @property
     def tokens(self) -> tuple[int, ...]:

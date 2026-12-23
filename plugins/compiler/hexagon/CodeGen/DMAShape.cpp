@@ -6,6 +6,8 @@
 
 #include "hexagon/CodeGen/DMAShape.h"
 
+#include "mlir/IR/BuiltinAttributes.h"
+
 namespace mlir::iree_compiler::hexagon::codegen {
 namespace {
 
@@ -16,12 +18,11 @@ namespace {
 constexpr int64_t kMax1DTransferBytes = 0xFFFFFF;
 constexpr int64_t kMax2DFieldValue = 0xFFFF;
 
-/// The elements of one row of `type`: its last dimension for rank 1 or 2, the
-/// product of every dimension after the first otherwise, or nullopt if one of
-/// those is dynamic.
+/// The elements of a row: all dimensions but the first, which counts the
+/// rows. A rank-1 memref has rows of one element, so its length may be
+/// dynamic like the number of rows of any other.
 std::optional<int64_t> getRowWidth(MemRefType type) {
-  ArrayRef<int64_t> shape = type.getShape();
-  ArrayRef<int64_t> row = type.getRank() == 1 ? shape : shape.drop_front();
+  ArrayRef<int64_t> row = type.getShape().drop_front();
   if (llvm::any_of(row, ShapedType::isDynamic))
     return std::nullopt;
   int64_t width = 1;
@@ -53,11 +54,33 @@ std::optional<int64_t> getRowStride(MemRefType type) {
   return strides.front();
 }
 
+/// `type` without its leading unit dimensions, which do not move the DMA's
+/// start address.
+MemRefType dropLeadingUnitDims(MemRefType type) {
+  unsigned leading = 0;
+  while (leading + 1 < type.getRank() && type.getDimSize(leading) == 1)
+    ++leading;
+  if (leading == 0)
+    return type;
+  SmallVector<int64_t> strides;
+  int64_t offset;
+  if (failed(type.getStridesAndOffset(strides, offset)))
+    return type;
+  MemRefLayoutAttrInterface layout;
+  ArrayRef<int64_t> innerStrides = ArrayRef(strides).drop_front(leading);
+  if (!type.getLayout().isIdentity())
+    layout = StridedLayoutAttr::get(type.getContext(), offset, innerStrides);
+  return MemRefType::get(type.getShape().drop_front(leading),
+                         type.getElementType(), layout, type.getMemorySpace());
+}
+
 } // namespace
 
 std::optional<DMAShape> getSingleDMAShape(MemRefType ddrType,
                                           MemRefType vtcmType,
                                           MemRefType bufferType) {
+  ddrType = dropLeadingUnitDims(ddrType);
+  vtcmType = dropLeadingUnitDims(vtcmType);
   for (MemRefType type : {ddrType, vtcmType}) {
     if (type.getRank() < 1 || !getRowWidth(type))
       return std::nullopt;

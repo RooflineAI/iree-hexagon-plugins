@@ -59,9 +59,11 @@ def grouped_query_attention(
 ) -> tuple[torch.Tensor, None]:
     """Folds the query heads that share a KV head into the M dim of one matmul.
 
+    Grouping avoids materializing repeated keys and values for each query head.
     Query head `h` attends to KV head `h // group_size`, as with `repeat_kv`.
     Matmuls stay in the model dtype, with the query scaled before QK^T so the
-    scores never exist unscaled; mask and softmax run in float32.
+    scores never exist unscaled. Mask and softmax run in float32. This can
+    round differently from CPU attention with float32 matmuls.
     """
     for ignored in ("position_ids", "sliding_window", "use_cache"):
         kwargs.pop(ignored, None)
@@ -100,12 +102,20 @@ class SliceUpdateKvCache(torch.nn.Module, Cache):
     def __init__(self, config: Any, context_size: int, dtype: torch.dtype) -> None:
         super().__init__()
         self.past_seen_tokens: int | torch.SymInt = 0
-        num_kv_heads = getattr(config, "num_key_value_heads", None)
-        num_kv_heads = num_kv_heads or config.num_attention_heads
-        head_dim = getattr(config, "head_dim", None)
-        head_dim = head_dim or config.hidden_size // config.num_attention_heads
-        shape = (BATCH_SIZE, num_kv_heads, context_size, head_dim)
-        for index in range(config.num_hidden_layers):
+        # Layers past this one reuse the keys and values of an earlier layer
+        # (Gemma 4's KV sharing) and never write to the cache.
+        num_layers = config.num_hidden_layers
+        num_cached = num_layers - (getattr(config, "num_kv_shared_layers", 0) or 0)
+        # Some models size attention per layer (Gemma 4: wider heads in the
+        # full-attention layers).
+        per_layer = getattr(config, "per_layer_config", None)
+        for index in range(num_cached):
+            layer = per_layer[index] if per_layer is not None else config
+            num_kv_heads = getattr(layer, "num_key_value_heads", None)
+            num_kv_heads = num_kv_heads or config.num_attention_heads
+            head_dim = getattr(layer, "head_dim", None)
+            head_dim = head_dim or config.hidden_size // config.num_attention_heads
+            shape = (BATCH_SIZE, num_kv_heads, context_size, head_dim)
             self.register_buffer(f"k_{index}", torch.zeros(shape, dtype=dtype))
             self.register_buffer(f"v_{index}", torch.zeros(shape, dtype=dtype))
 

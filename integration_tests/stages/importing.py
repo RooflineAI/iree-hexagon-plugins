@@ -30,8 +30,8 @@ Precision. The references come from torch running the model eagerly in its own
 dtype. For a float16 or bfloat16 tensor, torch's CPU kernels compute some ops
 in float32 and round the result once; the device computes what the MLIR says,
 in the dtype the MLIR says. Where the difference fails accuracy checks, the
-decomposition table below writes the op out with its float32 part explicit, so
-the MLIR asks the device for the same precision the reference had:
+decomposition table below makes selected float32 operations explicit.
+Attention still rounds differently from the CPU math kernel.
 
   * attention (`model_dtype_attention`): QK^T and the value matmul in the
     model dtype, scores, mask and softmax in float32;
@@ -130,15 +130,9 @@ DEFAULT_DECOMPOSITIONS = [
     # f32_gelu and "Precision" at the top of this file.
     _aten.silu.default,
     _aten.gelu.default,
-    # Attention masks are built from a boolean new_ones ANDed with the causal
-    # mask. Left alone, new_ones imports as a torch.vtensor.literal of
-    # tensor<i1> and __and__ as torch.aten.__and__.Tensor, neither of which
-    # torch-to-iree can legalize.
-    _aten.new_ones,
-    _aten.new_ones.default,
-    # The boolean AND the mask is built with. CompositeImplicitAutograd, so it
-    # only decomposes through the synthesis in build_decomposition_table below -
-    # torch's own tables have no entry for it.
+    # Combining the boolean and causal masks leaves torch.aten.__and__.Tensor
+    # in the graph, which torch-to-iree cannot legalize. Synthesize the
+    # CompositeImplicitAutograd decomposition in build_decomposition_table.
     _aten.__and__.Tensor,
     _aten._weight_norm.default,
     _aten._weight_norm_interface,
@@ -281,7 +275,7 @@ def build_decomposition_table(ops: list[Any]) -> dict[Any, Any]:
       * iree-turbine's own default table, which is what `aot.export` would have
         applied on its own.
       * `get_decompositions(ops)` for ops with a registered decomposition
-        (`aten.new_ones`, `aten._safe_softmax`);
+        (e.g. `aten._safe_softmax`);
       * `_get_decomp_for_cia(op)` for CompositeImplicitAutograd ops, which have
         no registry entry but do have an implementation the exporter can be told
         to inline (`aten.conv2d.default`, `aten.__and__.Tensor`).
@@ -810,6 +804,11 @@ def _generation_reference(
                 generated=tuple(generated),
                 prefill_logits_file=prefill_logits_file,
                 vision=visions[turn - 1],
+                image_token_id=(
+                    getattr(model, "image_token_id", None)
+                    if visions[turn - 1] is not None
+                    else None
+                ),
             )
         )
     reference = GenerationReference(

@@ -246,7 +246,7 @@ jobs:
         run: |
           # The output is kept for the performance check, which parses it.
           set -o pipefail
-          # if TEST_MARKS is unset (e.g. in test-bazel): run everything.
+          # if TEST_MARKS is unset (e.g. in the nightly): run everything.
           .venv/bin/pytest integration_tests/ -v -rA ${TEST_MARKS:+-m "$TEST_MARKS"} \
           --iree-compile=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-compile \
           --iree-encode-parameters=build-artifacts/hexagon_compiler_x86_64_linux/bin/iree-encode-parameters \
@@ -357,8 +357,7 @@ jobs:
       # our credentials. Forks still get the full build, just no device steps.
       PHONE_ACCESS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       # On PRs only the smoke set. The nightly runs the full suite.
-      # TEMPORARY, revert before merge: also run dispatch_set on this PR.
-      TEST_MARKS: ${{ github.event_name == 'pull_request' && 'smoke or dispatch_set' || '' }}
+      TEST_MARKS: ${{ github.event_name == 'pull_request' && 'smoke' || '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Download build artifacts

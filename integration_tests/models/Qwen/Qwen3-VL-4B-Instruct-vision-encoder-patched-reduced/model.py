@@ -34,5 +34,5 @@ def reduce_vision_blocks(visual: torch.nn.Module, blocks: list[int]) -> None:
 
 def get_model() -> torch.nn.Module:
     model = load_parent(PARENT).get_model()
-    reduce_vision_blocks(model.visual, [0, 1, 2, 3])
+    reduce_vision_blocks(model.visual.tower, [0, 1, 2, 3])
     return model

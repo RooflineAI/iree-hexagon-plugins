@@ -14,7 +14,7 @@ inputs:
     dtype: float16
     generator: image
     image: ../../../inputs/keyboard-256.png
-# Measured 2026-12-21 (hexagon-vtcm-hmx): relative L2 0.13 / 0.053 / 0.10 / 0.13%
+# Measured 2026-12-23 (hexagon-vtcm-hmx): relative L2 0.136 / 0.053 / 0.105 / 0.124%
 # per output, max abs 0.031.
 tolerances:
   atol: 1.0e-1

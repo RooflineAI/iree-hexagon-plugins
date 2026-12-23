@@ -84,6 +84,8 @@ inferConvolutionDistributionTile(const PlanningContext &context,
     int64_t target = dimension.position < preferred.size()
                          ? preferred[dimension.position]
                          : 1;
+    // Convolutions keep tiles that divide the extent: they cannot be masked
+    // and are not padded yet.
     tiles[dimension.position] =
         TileDecision{chooseStaticTilingFactor(dimension.staticExtent, target)};
   }

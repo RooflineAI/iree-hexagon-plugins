@@ -278,3 +278,122 @@ func.func @row_softmax_dispatch(%src: tensor<?x?xf32>) -> tensor<?x?xf32> attrib
 // CHECK: linalg.generic
 // CHECK-SAME: iterator_types = ["parallel", "parallel"]
 // CHECK-SAME: lowering_config = #[[NORM]]
+
+// -----
+
+// The sum of squares of an RMSNorm in decode: a full reduction, with no
+// parallel dimension. The reduction takes the vector.
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
+func.func @full_reduction_dispatch(%src: tensor<2048xf16>) -> tensor<f32> attributes {hal.executable.target = #target} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %empty = tensor.empty() : tensor<f32>
+  %init = linalg.fill ins(%cst : f32) outs(%empty : tensor<f32>) -> tensor<f32>
+  %sum = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>], iterator_types = ["reduction"]} ins(%src : tensor<2048xf16>) outs(%init : tensor<f32>) {
+  ^bb0(%in: f16, %out: f32):
+    %ext = arith.extf %in : f16 to f32
+    %sq = arith.mulf %ext, %ext : f32
+    %s = arith.addf %sq, %out : f32
+    linalg.yield %s : f32
+  } -> tensor<f32>
+  return %sum : tensor<f32>
+}
+// CHECK-DAG: #[[RED:.+]] = #iree_hexagon.lowering_config<distribution = [0], vector_reduction = [32], vtcm = [2048]>
+// CHECK: func.func @full_reduction_dispatch(
+// CHECK: linalg.generic
+// CHECK-SAME: iterator_types = ["reduction"]
+// CHECK-SAME: lowering_config = #[[RED]]
+
+// -----
+
+// A row of 52 f16 elements, computed in f32: no tile of whole registers divides
+// it, so the reduction takes one register (32 f32 lanes) and the vectorizer
+// masks the last tile, instead of taking 26 lanes.
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
+func.func @odd_row_reduction_dispatch(%src: tensor<728x52xf16>) -> tensor<728xf32> attributes {hal.executable.target = #target} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %empty = tensor.empty() : tensor<728xf32>
+  %init = linalg.fill ins(%cst : f32) outs(%empty : tensor<728xf32>) -> tensor<728xf32>
+  %sum = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>], iterator_types = ["parallel", "reduction"]} ins(%src : tensor<728x52xf16>) outs(%init : tensor<728xf32>) {
+  ^bb0(%in: f16, %out: f32):
+    %ext = arith.extf %in : f16 to f32
+    %exp = math.exp %ext : f32
+    %s = arith.addf %exp, %out : f32
+    linalg.yield %s : f32
+  } -> tensor<728xf32>
+  return %sum : tensor<728xf32>
+}
+// CHECK-DAG: #[[ODD:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0], vector_common_parallel = [1, 0], vector_reduction = [0, 32], vtcm = [728, 52]>
+// CHECK: func.func @odd_row_reduction_dispatch(
+// CHECK: linalg.generic
+// CHECK-SAME: lowering_config = #[[ODD]]
+
+// -----
+
+// A full reduction of 1000 elements: tiles of 32 lanes, the last one masked.
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
+func.func @odd_full_reduction_dispatch(%src: tensor<1000xf16>) -> tensor<f32> attributes {hal.executable.target = #target} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %empty = tensor.empty() : tensor<f32>
+  %init = linalg.fill ins(%cst : f32) outs(%empty : tensor<f32>) -> tensor<f32>
+  %sum = linalg.generic {indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> ()>], iterator_types = ["reduction"]} ins(%src : tensor<1000xf16>) outs(%init : tensor<f32>) {
+  ^bb0(%in: f16, %out: f32):
+    %ext = arith.extf %in : f16 to f32
+    %sq = arith.mulf %ext, %ext : f32
+    %s = arith.addf %sq, %out : f32
+    linalg.yield %s : f32
+  } -> tensor<f32>
+  return %sum : tensor<f32>
+}
+// CHECK-DAG: #[[ODDFULL:.+]] = #iree_hexagon.lowering_config<distribution = [0], vector_reduction = [32], vtcm = [1000]>
+// CHECK: func.func @odd_full_reduction_dispatch(
+// CHECK: linalg.generic
+// CHECK-SAME: lowering_config = #[[ODDFULL]]
+
+// -----
+
+// An all-equal check: the reduction is combined through i1 casts, which the
+// vectorizer does not match, so it cannot be masked and the tile still divides
+// the extent.
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
+func.func @unmaskable_odd_reduction_dispatch(%src: tensor<728x52xf16>) -> tensor<728xi8> attributes {hal.executable.target = #target} {
+  %cst = arith.constant 0.000000e+00 : f32
+  %one = arith.constant 1 : i8
+  %empty = tensor.empty() : tensor<728xi8>
+  %init = linalg.fill ins(%one : i8) outs(%empty : tensor<728xi8>) -> tensor<728xi8>
+  %all = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>], iterator_types = ["parallel", "reduction"]} ins(%src : tensor<728x52xf16>) outs(%init : tensor<728xi8>) {
+  ^bb0(%in: f16, %out: i8):
+    %x = arith.extf %in : f16 to f32
+    %b = arith.trunci %out : i8 to i1
+    %c = arith.cmpf oeq, %x, %cst : f32
+    %a = arith.andi %c, %b : i1
+    %y = arith.extui %a : i1 to i8
+    linalg.yield %y : i8
+  } -> tensor<728xi8>
+  return %all : tensor<728xi8>
+}
+// CHECK-DAG: #[[UNMASKABLE:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0], vector_common_parallel = [1, 0], vector_reduction = [0, 52], vtcm = [728, 52]>
+// CHECK: func.func @unmaskable_odd_reduction_dispatch(
+// CHECK: linalg.generic
+// CHECK-SAME: lowering_config = #[[UNMASKABLE]]
+
+// -----
+
+// A division in the body could divide by the padding of masked-off lanes, so
+// the tile divides the extent, as LLVMCPU peels such ops instead of masking.
+#target = #hal.executable.target<"hexagon", "embedded-elf-hexagon", {cpu = "hexagonv79", cpu_features = "+hvxv79,+hvx-length128b", data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", hexagon.version = "79", max_stack_allocation_size = 16384 : i64, native_vector_size = 128 : i64, target_triple = "hexagon-unknown-unknown-elf"}>
+func.func @division_odd_reduction_dispatch(%num: tensor<728x52xi32>, %den: tensor<728x52xi32>) -> tensor<728xi32> attributes {hal.executable.target = #target} {
+  %zero = arith.constant 0 : i32
+  %empty = tensor.empty() : tensor<728xi32>
+  %init = linalg.fill ins(%zero : i32) outs(%empty : tensor<728xi32>) -> tensor<728xi32>
+  %sum = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>], iterator_types = ["parallel", "reduction"]} ins(%num, %den : tensor<728x52xi32>, tensor<728x52xi32>) outs(%init : tensor<728xi32>) {
+  ^bb0(%n: i32, %d: i32, %out: i32):
+    %q = arith.divsi %n, %d : i32
+    %s = arith.addi %q, %out : i32
+    linalg.yield %s : i32
+  } -> tensor<728xi32>
+  return %sum : tensor<728xi32>
+}
+// CHECK-DAG: #[[DIVISION:.+]] = #iree_hexagon.lowering_config<distribution = [0, 0], vector_common_parallel = [1, 0], vector_reduction = [0, 26]
+// CHECK: func.func @division_odd_reduction_dispatch(
+// CHECK: linalg.generic
+// CHECK-SAME: lowering_config = #[[DIVISION]]

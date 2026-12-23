@@ -7,11 +7,14 @@
 #include "Strategy.h"
 #include "StrategySupport.h"
 
+#include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Linalg/Transforms/Transforms.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/bit.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
 
@@ -105,6 +108,82 @@ int64_t capBodyVectorWidth(const PlanningContext &context, linalg::GenericOp op,
   return cap;
 }
 
+// The lanes of one HVX register at the widest element type of `op`'s body and
+// operands.
+int64_t getRegisterLanes(const PlanningContext &context, linalg::GenericOp op) {
+  int64_t widestBits = 8;
+  auto widen = [&](Type type) {
+    Type element = getElementTypeOrSelf(type);
+    if (element.isIntOrFloat())
+      widestBits =
+          std::max<int64_t>(widestBits, element.getIntOrFloatBitWidth());
+  };
+  for (Value operand : op->getOperands())
+    widen(operand.getType());
+  op.getBody()->walk([&](Operation *nested) {
+    for (Type type : nested->getResultTypes())
+      widen(type);
+  });
+  return std::max<int64_t>(1,
+                           context.target.nativeVectorBytes * 8 / widestBits);
+}
+
+// Whether the vectorizer can vectorize, and so mask, every reduction of `op`.
+// As in its own precondition, each reduced init must be combined by a single
+// operation of a known kind.
+bool hasMaskableReductions(linalg::GenericOp op) {
+  for (OpOperand &init : op.getDpsInitsMutable()) {
+    if (op.getMatchingIndexingMap(&init).isPermutation())
+      continue;
+    unsigned position = init.getOperandNumber() - op.getNumDpsInputs();
+    SmallVector<Operation *, 4> combiners;
+    if (!matchReduction(op.getRegionOutputArgs(), position, combiners) ||
+        combiners.size() != 1 || !linalg::getCombinerOpKind(combiners.front()))
+      return false;
+  }
+  return true;
+}
+
+// Whether `op`'s body may have undefined behaviour in masked-off lanes, which
+// hold padding: division and remainder may divide by zero. The same list as
+// LLVMCPU's mayHaveUndefinedBehaviorInMasking, which also peels instead of
+// masking such ops.
+bool mayHaveUndefinedBehaviorInMasking(linalg::GenericOp op) {
+  return op.getBody()
+      ->walk([](Operation *nested) {
+        return isa<arith::RemSIOp, arith::RemUIOp, arith::DivSIOp,
+                   arith::DivUIOp, arith::CeilDivSIOp, arith::CeilDivUIOp,
+                   arith::FloorDivSIOp, arith::DivFOp, arith::RemFOp>(nested)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// The vector tile of a vectorized reduction dimension of `extent` elements.
+// A tile that divides the extent needs no remainder, so it is kept as long as
+// it fills whole registers. Otherwise the tile takes whole registers and does
+// not divide the extent: the vectorizer masks the last, partial tile. That
+// only applies when the vectorizer can mask the reduction, masking is safe for
+// the body, every lane is native (at most 32 bits) and the extent spans more
+// than one register.
+int64_t chooseReductionVectorTile(const PlanningContext &context,
+                                  linalg::GenericOp op, int64_t extent,
+                                  int64_t vectorWidth) {
+  int64_t registerLanes = getRegisterLanes(context, op);
+  int64_t nativeLanes =
+      context.target.nativeVectorBytes * 8 / context.target.maxNativeLaneBits;
+  if (ShapedType::isDynamic(extent) || registerLanes < nativeLanes ||
+      vectorWidth < registerLanes)
+    return chooseStaticTilingFactor(extent, vectorWidth);
+  if (extent % registerLanes == 0)
+    return chooseStaticTilingFactor(extent, vectorWidth, registerLanes);
+  if (extent < registerLanes || !hasMaskableReductions(op) ||
+      mayHaveUndefinedBehaviorInMasking(op))
+    return chooseStaticTilingFactor(extent, vectorWidth);
+  return std::min<int64_t>(vectorWidth, llvm::alignTo(extent, registerLanes));
+}
+
 DispatchStrategy makeBaseStrategy(const OpShape &shape) {
   DispatchStrategy strategy;
   strategy.pipeline = IREE::Hexagon::LoweringPipeline::MultiTilingExpert;
@@ -134,9 +213,9 @@ inferGenericComputeTile(const PlanningContext &context, const OpShape &shape,
   }
   // For softmax-like loops, the innermost reduction follows the contiguous
   // axis while the parallel dimensions would require strided/gather loads.
-  // Redirect the native vector width to that reduction.
+  // Redirect the native vector width to that reduction. A full reduction has
+  // no parallel dimension to vectorize, so the same applies.
   bool vectorizeReduction =
-      !parallelDimensions.empty() &&
       innermostReduction == static_cast<int64_t>(shape.dimensions.size() - 1);
   if (vectorizeReduction || !parallelDimensions.empty()) {
     unsigned vectorDim =
@@ -155,10 +234,11 @@ inferGenericComputeTile(const PlanningContext &context, const OpShape &shape,
                                                : std::min(bound, vectorWidth))};
   }
   if (innermostReduction >= 0) {
-    int64_t preferred =
-        vectorizeReduction ? vectorWidth : kGenericReductionTile;
-    tiles[innermostReduction] = TileDecision{chooseStaticTilingFactor(
-        shape.dimensions[innermostReduction].staticExtent, preferred)};
+    int64_t extent = shape.dimensions[innermostReduction].staticExtent;
+    tiles[innermostReduction] = TileDecision{
+        vectorizeReduction
+            ? chooseReductionVectorTile(context, op, extent, vectorWidth)
+            : chooseStaticTilingFactor(extent, kGenericReductionTile)};
   }
   return tiles;
 }

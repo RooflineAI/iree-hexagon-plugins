@@ -411,3 +411,22 @@ def test_unaligned_slice_offset_counts() -> None:
     assert _slice(1, element="i8") != _slice(2, element="i8")
     # 3 elements of i1 are not a whole number of bytes.
     assert "offsets = [0, 0, 0, 3]" in _slice(0, column=3, element="i1")
+
+
+def test_slice_alignment_with_dynamic_prompt_length() -> None:
+    def dynamic(layer: int, column: int = 0) -> str:
+        text = _SLICE.format(layer=layer, column=column, element="f16")
+        return normalize(text.replace("1x128x35", "1x?x35"))
+
+    assert dynamic(2) == dynamic(4)
+    assert dynamic(2) != _slice(2)
+    assert dynamic(2, column=1) != dynamic(4, column=1)
+
+
+def test_slice_with_dynamic_stride_keeps_offset() -> None:
+    def dynamic(layer: int) -> str:
+        text = _SLICE.format(layer=layer, column=0, element="f16")
+        return normalize(text.replace("35x256", "35x?"))
+
+    assert dynamic(2) != dynamic(4)
+    assert "offsets = [0, 0, 2, 0]" in dynamic(2)

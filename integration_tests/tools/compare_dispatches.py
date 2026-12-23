@@ -260,15 +260,22 @@ def _without_placement(text: str) -> str:
 
 def _slice_offset_bytes(offsets: list[int], tensor_type: str) -> int | None:
     """The byte offset of `offsets` into `tensor_type`, e.g. `1x128x35x256xf16`,
-    or None if a dimension is dynamic or the offset isn't a whole number of
-    bytes, e.g. 3 elements of i1. Used to calculate the alignment."""
+    or None if the byte offset is dynamic or fractional."""
     *dims, element = tensor_type.split("x")
     bits = re.search(r"\d+$", element)
-    if bits is None or any(not d.isdigit() for d in dims):
+    if bits is None or len(offsets) != len(dims):
         return None
     offset = 0
     for index, dim in zip(offsets, dims):
-        offset = offset * int(dim) + index
+        # A dynamic extent only affects the address when a preceding index
+        # is nonzero. For [0, 0, layer, 0] into 1x?x35x256xf16 the offset
+        # is always layer * 512 bytes, independent of the prompt length.
+        if dim == "?" and offset == 0:
+            offset = index
+        elif dim.isdigit():
+            offset = offset * int(dim) + index
+        else:
+            return None
     offset_bits = offset * int(bits.group())
     return offset_bits // 8 if offset_bits % 8 == 0 else None
 

@@ -19,6 +19,7 @@ import torch
 from integration_tests.models.layer_subset import keep_kv_cache_layers, load_parent
 
 PARENT = "Qwen/Qwen3-4B-kv-cache"
+ALSO_COVERS = ("Qwen/Qwen3-4B-Thinking-2507-kv-cache",)
 
 
 def get_model() -> torch.nn.Module:

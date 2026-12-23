@@ -53,7 +53,7 @@ def keep_layers(
     must be strictly increasing. The kept layers are renumbered 0..k-1: every
     submodule's `layer_idx`, which HF models use to pick a layer's KV cache.
     `config` (default: the config of the module that holds the list) gets the
-    new `num_hidden_layers`, and the kept entries of `layer_types`.
+    new `num_hidden_layers`, layer types and per-layer overrides.
 
     Attributes a layer computed from its index when it was built (e.g.
     gemma-4's KV sharing) are left alone; the reduced entry's `model.py` handles
@@ -81,7 +81,6 @@ def keep_layers(
         for module in layer.modules():
             if hasattr(module, "layer_idx"):
                 module.layer_idx = new_index
-    # update in-place
     setattr(owner, name, kept)
 
     for field in _PER_LAYER_FIELDS:
@@ -92,10 +91,19 @@ def keep_layers(
             raise ValueError(
                 f"config.{field} has {len(values)} entries for {len(old)} layers"
             )
-        # update in-place
         setattr(config, field, [values[index] for index in indices])
-    # update in-place
+
+    # Transformers indexes these overrides by layer number, independently of
+    # layer_types. Keep e.g. Gemma 4's wider heads on the full-attention layers.
+    overrides = {}
+    attributes = getattr(config, "per_layer_attributes", None)
+    if attributes:
+        for new_index, old_index in enumerate(indices):
+            layer = config.per_layer_config[old_index]
+            overrides[new_index] = {key: getattr(layer, key) for key in attributes}
     config.num_hidden_layers = len(indices)
+    if overrides:
+        config.per_layer_config = overrides
     return model
 
 
@@ -107,14 +115,19 @@ def keep_kv_cache_layers(
     The KV cache has one buffer per layer, sized when the `KvCacheLM` was
     built, so it is built again only for the kept layers.
     """
+    keep_layers(lm.model, layers, indices)
+    rebuild_kv_cache(lm)
+    return lm
+
+
+def rebuild_kv_cache(lm: torch.nn.Module) -> None:
+    """Allocate the cache after updating layer indices and any KV sharing."""
     # Imported here: it registers attention functions with transformers.
     from integration_tests.models.kv_cache.llm import KvCacheLM, SliceUpdateKvCache
 
     if not isinstance(lm, KvCacheLM):
         raise TypeError(f"expected a KvCacheLM, got a {type(lm).__name__}")
-    keep_layers(lm.model, layers, indices)
     context_size = lm.kv_cache.k_0.shape[2]
     lm.kv_cache = SliceUpdateKvCache(
         lm.model.config.get_text_config(), context_size, lm.model.dtype
     )
-    return lm

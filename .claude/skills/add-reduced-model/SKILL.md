@@ -15,10 +15,10 @@ that section first. This is the order of work.
    KV-shared layers, layers that take extra inputs (deepstack, per-layer
    embeddings), and vision or audio towers with their own blocks.
 2. **Check whether it needs one.** If another full entry with the same
-   architecture already has a reduced entry, set that reduced entry's `PARENT`
-   to the new model for one run of step 5. If nothing is missing, the
-   existing reduced entry covers both: set `PARENT` back and don't add a
-   second one.
+   architecture already has a reduced entry, add the new full entry to the
+   reduced entry's `ALSO_COVERS` tuple and run step 5. Keep the extra
+   comparison if it passes. If it fails, remove that tuple member and
+   add a dedicated reduced entry.
 3. **Pick the layers.** Keep a short run of layers that has
    - every kind of layer,
    - every pair of kinds that follow each other in the full model: a layer's

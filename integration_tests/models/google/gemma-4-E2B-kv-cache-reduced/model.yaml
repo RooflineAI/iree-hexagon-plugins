@@ -1,0 +1,27 @@
+# Copyright 2026 RooflineAI GmbH
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+dtype: float16
+inputs:
+  - shape: [1, 64]
+    dtype: int64
+    generator: uniform
+    low: 0
+    high: 255999
+    seed: 0
+# Measured 2026-12-23 across both prompts: prefill relative L2 up to 0.6411%,
+# max abs 0.492188. All generated tokens matched.
+tolerances:
+  atol: 1.5
+  rtol: 5.0e-2
+  relative_l2_percent: 2.0
+generation:
+  - prompt: "A, B, C, D, E, F,"
+    max_new_tokens: 2
+  - prompt: "\nHow are you?"
+    max_new_tokens: 5
+weights: [external]
+marks: [reduced]

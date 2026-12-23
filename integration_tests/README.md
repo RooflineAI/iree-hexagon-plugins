@@ -460,17 +460,16 @@ Tests carry pytest marks, which `-m` selects:
 * `smoke`: `micro`, `reduced` and `host` together, set by `conftest.py`. CI
   runs it on PRs (`pytest -m smoke` in `test-bazel`); `test-cmake` runs only
   `-m micro`. The nightly runs everything.
-* `dispatch_set`: `test_dispatch_set.py`, one test per reduced entry that
-  checks it against its parent (see [Checking it](#checking-it)). It runs on
-  the host but compiles the full parent, so it is not `host` and not in the
-  smoke set; the nightly runs it.
+* `dispatch_set`: a [comparison of compiled executables](#checking-that-a-reduced-model-can-stand-in-for-the-full-one)
+  for each full model covered by a reduced entry. These checks compile the
+  full models, so the nightly runs them outside the smoke set.
 
 ## Reduced entries
 
-A reduced entry `<org>/<name>-reduced` is the reduced model of its full parent entry
-`<org>/<name>`. Reduction is done by removing most of its repeated layers left out.
-Each kept layer has its real weights. It compiles to the same kernels as its parent, so a PR
-that breaks one of the parent's kernels breaks the reduced entry too, in a fraction of the time.
+A reduced entry `<org>/<name>-reduced` keeps a subset of the full model's
+layers with their original weights. Keep the first and last layer roles
+and the transitions between layer types. For example, a residual add can
+fuse with the following layer's normalization.
 
 Its `model.py` names the parent and the layers to keep, with
 `models/layer_subset.py`:
@@ -487,10 +486,13 @@ def get_model() -> torch.nn.Module:
 
 `keep_layers` replaces the `ModuleList` at the given path with the kept
 layers, renumbers their `layer_idx` and updates the config's
-`num_hidden_layers` and `layer_types`. For a `KvCacheLM`, use
-`keep_kv_cache_layers(lm, "model.layers", indices)`, which also rebuilds the
-KV cache for the kept layers. What else a layer derives from its index (e.g.
-gemma-4's KV sharing) is up to the entry's `model.py`.
+`num_hidden_layers`, `layer_types` and per-layer configuration overrides.
+For a `KvCacheLM`, use `keep_kv_cache_layers(lm, "model.layers", indices)`
+to rebuild the cache with the retained layers' head dimensions.
+For Gemma 4, call `reduce_decoder` from `models/google/gemma4_reduced.py`
+first. It updates which layers share keys and values and keeps the original
+per-layer embedding indices. Then call `rebuild_kv_cache` so only layers
+that write their own keys and values have buffers.
 
 ### Checking that a reduced model can stand in for the full one
 
@@ -500,8 +502,7 @@ bazel build //integration_tests:device_test_deps
 .venv/bin/pytest integration_tests/ -m dispatch_set --model=<org>/<name>-reduced  # one
 ```
 
-`test_dispatch_set.py` has one test per reduced entry; the nightly runs them.
-Each takes the compiles of the reduced entry and its parent from the
+Each nightly comparison takes both compiles from the
 prefetcher, which compiles every model with
 `--iree-hal-dump-executable-configurations-to`: one file per distinct
 executable, after the compiler picked its lowering strategy.
@@ -510,17 +511,18 @@ dispatch numbering and how buffer offsets arrive. The test fails if the
 reduced entry lacks any of the parent's executables and lists them: add the
 layers they come from.
 
-A full entry with the same architecture as one that has a reduced entry (e.g.
-other weights) may not need its own: point that entry's `PARENT` at it for one
-run. If nothing is missing, it covers both.
+If another full model can use the same reduced entry, list it in that
+entry's `ALSO_COVERS` tuple. For example, the Qwen3-4B KV-cache smoke test
+also represents Thinking-2507. The nightly checks the reduced entry against
+both full models. A skipped parent skips its comparison, so choose an active
+parent. The host suite checks that each active generation entry has a
+reduced generation test. Use separate entries for text and image generation
+when the vision tower or cache layout adds executables.
 
-### What a reduced model  does not catch
+### Limits of reduced models
 
-Reduced entries are small on purpose, so they do not catch what depends on
-the model's size or depth: allocations above the device's limits, long
-weight pushes, error that builds up over many layers, and the parent's run
-times. The nightly runs the full models for that.
-
+The nightly runs the full models to check allocation limits, long weight
+transfers, error accumulation across layers and full-model performance.
 
 ## Host and device overlap
 

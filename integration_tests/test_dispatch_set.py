@@ -6,7 +6,7 @@
 
 """Each reduced entry compiles every executable its parent compiles.
 
-One test per entry whose `model.py` sets `PARENT`, e.g.
+One test per full model covered by a reduced entry, e.g.
 `test_dispatch_set[HuggingFaceTB/SmolLM2-135M-reduced]`. It takes both
 models' compiles from the prefetcher, which dumps every compile's
 executables, and fails if the reduced entry lacks any of the parent's
@@ -25,30 +25,36 @@ from integration_tests.modeltree.spec import ModelSpec, load_model_source
 from integration_tests.prefetch import Prefetcher
 from integration_tests.tools.compare_dispatches import Comparison, read_executables
 
-pytestmark = pytest.mark.dispatch_set
 
-
-def _parent_of(spec: ModelSpec) -> str | None:
-    """The `PARENT` a reduced entry's `model.py` names, if any."""
-    return getattr(load_model_source(spec), "PARENT", None)
-
-
-def _pairs(config: pytest.Config) -> list[tuple[ModelSpec, ModelSpec]]:
-    """(parent, reduced entry) for every entry that sets `PARENT`.
-
-    With `--model`, only the pairs that one of the named entries is part of.
-    """
-    specs = {spec.name: spec for spec in discover.load_all()}
-    named = set(config.getoption("--model") or ())
+def _pairs(specs: dict[str, ModelSpec]) -> list[tuple[ModelSpec, ModelSpec]]:
+    """Pair each reduced entry with its parent and any additional full models."""
     pairs = []
     for spec in specs.values():
-        parent = _parent_of(spec)
-        if parent is None:
+        if "reduced" not in spec.marks:
             continue
-        if named and not named & {parent, spec.name}:
-            continue
-        pairs.append((specs[parent], spec))
+        source = load_model_source(spec)
+        for full in (source.PARENT, *getattr(source, "ALSO_COVERS", ())):
+            pairs.append((specs[full], spec))
     return pairs
+
+
+@pytest.mark.host
+def test_generation_smoke_coverage() -> None:
+    """Every active generation entry has a runnable smoke and dispatch pair."""
+    specs = {spec.name: spec for spec in discover.load_all()}
+    full = {
+        s.name
+        for s in specs.values()
+        if s.generation and s.skip is None and "reduced" not in s.marks
+    }
+    covered = {
+        parent.name
+        for parent, reduced in _pairs(specs)
+        if reduced.generation and reduced.skip is None
+    }
+    assert not full - covered, (
+        f"Missing reduced generation coverage: {sorted(full - covered)}"
+    )
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -56,7 +62,11 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         return
     run_skipped = metafunc.config.getoption("--run-skipped")
     params = []
-    for parent, reduced in _pairs(metafunc.config):
+    specs = {spec.name: spec for spec in discover.load_all()}
+    named = set(metafunc.config.getoption("--model") or ())
+    for parent, reduced in _pairs(specs):
+        if named and not named & {parent.name, reduced.name}:
+            continue
         skip = [s for s in (parent, reduced) if s.skip is not None]
         marks = [pytest.mark.models(parent.name, reduced.name)]
         if skip and not run_skipped:
@@ -70,10 +80,14 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         # Both need to be in the same weights mode (usually external).
         weights = parent.weights[0]
         compiles = ((parent, weights), (reduced, weights))
-        params.append(pytest.param(compiles, marks=marks, id=reduced.name))
+        case = reduced.name
+        if case != f"{parent.name}-reduced":
+            case += f"-covers-{parent.name}"
+        params.append(pytest.param(compiles, marks=marks, id=case))
     metafunc.parametrize("compiles", params)
 
 
+@pytest.mark.dispatch_set
 def test_dispatch_set(
     compiles: tuple[tuple[ModelSpec, str], tuple[ModelSpec, str]],
     prefetcher: Prefetcher,
